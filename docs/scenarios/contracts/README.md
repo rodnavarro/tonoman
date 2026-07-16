@@ -44,6 +44,7 @@ harness exercises. The whole suite runs with `npm test`; build with `npm run bui
 | **service** | [`service.md`](service.md) | self-channeled service agents `svc-*` (Tonoman boots; the agent owns its loop) | **free** (run-args unit) + live | SKIP |
 | **backend-hermes** | [`backend-hermes.md`](backend-hermes.md) | the Hermes runtime as a service backend `hermes-*` | **free** (spec unit) + live | SKIP |
 | **channel-teams** | [`channel-teams.md`](channel-teams.md) | MS Teams as a Tonoman-native connector `teams-*` (turn-driven, channel ⊥ harness) | **free** (connector unit, faked `fetch`) + live | SPEC |
+| **image-split** | [`image-split.md`](image-split.md) | separate gateway/agent images, a generic agent image, boot-tools `imgsplit-*` / `boottool-*` | **free** (role/manifest unit) + live migration | SPEC |
 
 The **substrate**, **health**, and **gateway** spines are verified by **unit /
 contract tests** (free); the brokered **devcontainerized** runtime is unit-tested and
@@ -198,6 +199,19 @@ prototype): **DONE** (passing test, unit and/or live) · **WIP** (partial) · **
 | `teams-config` | `teams` config block selects the channel; `validate()` requires Teams creds vs telegram.token; `resolveAgents`→`"teams"`; connector selected in `runAgent`; coexists with telegram + hermes-service | SPEC | unit |
 | `teams-delivery-resilient` | transient delivery retried (honors `Retry-After`); survived error is non-fatal — never aborts a turn | SPEC | unit |
 | `teams-outbound-observable` | an outbound auth/permission failure (bad secret, missing SP → AADSTS7000229, 401/403) is LOGGED with the fix + probed at boot — a turn-safety swallow never becomes a silent no-reply | SPEC | unit |
+| **image-split** (free unit + live migration) | | | image role + boot-tools manifest units |
+| `imgsplit-two-images` | gateway pod and agent pod run SEPARATE images (independent `gateway.image` / `agent.image`), not one image with two entrypoints | SPEC | unit |
+| `imgsplit-gateway-lean` | gateway image = base + `dist` only: no Claude Code CLI, no domain tools, no inference creds (drives the agent over HTTP, never execs a model) | SPEC | unit |
+| `imgsplit-gateway-shared` | one generic gateway image, fleet-wide; a connector/streaming fix rebuilds it ONCE and every agent bumps one (hoistable) tag — no per-agent rebuild | SPEC | unit + live |
+| `imgsplit-agent-generic` | agent image = the A11 per-runtime image; bakes no domain CLI, no per-agent identity; same image for every claude-code agent | SPEC | unit |
+| `boottool-declares` | an agent declares its domain tools in a boot-tools manifest (brain repo/config), harness-neutral intent — not a Dockerfile | SPEC | unit |
+| `boottool-installs-at-init` | runtime installs declared tools onto the config volume/PATH before serving turns; idempotent; off the persistent volume | SPEC | unit |
+| `boottool-pinned` | boot-tools are version/checksum-pinned + verified at install — no silent drift (the baked-`pup` checksum posture, moved to init) | SPEC | unit |
+| `boottool-fail-closed` | a missing/failed boot-tool blocks readiness (named in health), never a silent degrade to describing-instead-of-doing | SPEC | unit |
+| `boottool-extend-escape-hatch` | baking via `FROM tonoman/agent` stays allowed as explicit opt-in; boot-tools (default) and a baked layer resolve to the same on-PATH contract | SPEC | unit |
+| `boottool-composes-with-brain-clone` | boot-tool install + brain clone (identity/skills/memory) both complete before first-turn readiness, either order, no clobber | SPEC | unit |
+| `imgsplit-migration` | existing baked-per-agent agents move to {shared gateway, generic agent + boot-tools} with no loss of function; bespoke `deploy/<agent>-image/` retired; per-agent rollback | SPEC | live |
+| `imgsplit-tag-independence` | platform-transport / runtime / per-agent-tooling version on independent axes — a platform fix is no longer O(agents) rebuilds | SPEC | unit |
 
 ---
 
