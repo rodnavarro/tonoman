@@ -104,3 +104,7 @@ plug (roster), a per-agent browser over CDP (browser), and the **A13 brokered
 container-dev runtime** — policy engine (allowlist × path-rewrite × namespacing),
 host-side broker, and the file-based control channel (devcontainerized). See the status
 table in [`docs/scenarios/`](docs/scenarios/README.md).
+
+## License
+
+Tonoman is fair-code, under the [Sustainable Use License](LICENSE) (the license n8n uses). The source is open to read, and you can run and change it for free for personal, non-commercial or internal business use. You may not resell it or offer it to others as a paid service. For any other use, contact Rod Navarro.

@@ -2,7 +2,7 @@
   "name": "tonoman",
   "version": "0.1.0-dev",
   "description": "Control plane for AI agents — orchestrates harnesses (Claude Code, codex, hermes) in podman sandboxes over a shared substrate.",
-  "license": "Apache-2.0",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": "github:rodnavarro/tonoman",
   "type": "commonjs",
   "bin": {
