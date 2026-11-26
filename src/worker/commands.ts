@@ -217,6 +217,10 @@ export interface CommandDeps {
    *  line above says WHOSE; without this it does not say whose WHAT — and an agent quietly moved to
    *  the other provider reads identically to one that was not. */
   inferenceProvider?(agent: string): string;
+  /** Switch the plan this agent thinks with (INFER-CONNECT-PICKS-THE-PLAN in Tonoman Cloud): saved in
+   *  the registry and applied to the running agent. Null when done, else why not. Absent on a
+   *  deployment with no registry behind it. */
+  switchProvider?(agent: string, to: "claude" | "codex"): Promise<string | null>;
   /** Which model THIS conversation runs. Scoped to the conversation, never to the process: one
    *  worker serves every thread in the tenant, so a process-wide knob meant one person's `!model`
    *  changed the model under everybody else mid-conversation. */
@@ -348,8 +352,23 @@ export function splitConnector(arg: string): { which: string; rest: string } {
   const t = (arg ?? "").trim();
   if (!t) return { which: "", rest: "" };
   const i = t.search(/\s/);
-  if (i < 0) return { which: t.toLowerCase(), rest: "" };
-  return { which: t.slice(0, i).toLowerCase(), rest: t.slice(i + 1).trim() };
+  const word = (i < 0 ? t : t.slice(0, i)).toLowerCase();
+  // `chatgpt` is what a person calls the plan a Codex login signs into (INFER-FIRST-ASKS-WHICH-PLAN).
+  const which = CONNECTOR_ALIASES[word] ?? word;
+  return { which, rest: i < 0 ? "" : t.slice(i + 1).trim() };
+}
+
+const CONNECTOR_ALIASES: Record<string, string> = { chatgpt: "codex" };
+
+/** What an agent with no AI plan linked yet says to a message (INFER-FIRST-ASKS-WHICH-PLAN in Tonoman
+ *  Cloud): both plans, ChatGPT first, and what to send for each. Not a login for one provider, chosen
+ *  for the person before they said which plan they have. */
+export function noPlanNotice(): string {
+  return [
+    "I don't have an AI plan linked yet, so I can't answer. Link the plan you already pay for:",
+    "• ChatGPT: send `!connect chatgpt`",
+    "• Claude: send `!connect claude`",
+  ].join("\n");
 }
 
 /** What `!connect` ACTUALLY dispatches. Declared once, because the version of this that lived only
@@ -455,17 +474,15 @@ export async function run(
       // `!disconnect claude` has always existed, so the missing half read as a broken command.
       if ((INFERENCE_KINDS as readonly string[]).includes(which)) {
         if (!deps.connectClaude) return "I have no way to sign in to an inference provider on this deployment.";
-        // The plan an agent thinks with is chosen in Tonoman Cloud, and `!connect` signs in to that
-        // one. Asked for the other plan, say how to switch rather than open the wrong login
-        // (CONNECT-ASKS-THE-AGENTS-PLAN): `!connect codex` once opened a Claude login.
+        // `!connect claude` or `!connect codex` also picks the plan the agent thinks with
+        // (INFER-CONNECT-PICKS-THE-PLAN): sent to an agent on the other provider, it switches the
+        // agent first, then offers that provider's login. `!connect codex` once opened a Claude login.
         const has = deps.inferenceProvider?.(agent) === "Codex" ? "codex" : "claude";
         if (deps.inferenceProvider && which !== has) {
-          const [mine, other] = has === "codex" ? ["ChatGPT", "Claude"] : ["Claude", "ChatGPT"];
-          return (
-            `I think with a ${mine} plan, so \`!connect ${which}\` can't sign me in. ` +
-            `To use your ${other} plan instead, an owner picks *${other} plan* in Tonoman Cloud (Setup, step 2, or my page under Agents). ` +
-            `Then send \`!connect ${which}\` again.`
-          );
+          const plan = which === "codex" ? "ChatGPT" : "Claude";
+          if (!deps.switchProvider) return `I think with a ${has === "codex" ? "ChatGPT" : "Claude"} plan, and I can't switch to your ${plan} plan on this deployment.`;
+          const why = await deps.switchProvider(agent, which as "claude" | "codex");
+          if (why) return `I couldn't switch to your ${plan} plan: ${why}`;
         }
         return deps.connectClaude(agent, conversation, user);
       }

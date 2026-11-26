@@ -2395,6 +2395,32 @@ export async function run(
     // agent's own credential directory, trimmed to its first line — the point is to make "whose
     // subscription is this?" answerable from Slack, which it has never been.
     inferenceProvider: (name) => providerLabel(providerOf(wired.get(name)?.cfg)),
+    // `!connect chatgpt` on a Claude agent, or the other way round (INFER-CONNECT-PICKS-THE-PLAN): saved
+    // through the registry's own agent edit, then applied here as a reload would apply it, so the
+    // login offered next is the new provider's.
+    switchProvider: async (name, to) => {
+      const a = wired.get(name);
+      const base = process.env.TONOMANCLOUD_API_URL?.replace(/\/+$/, "");
+      if (!a || !base || !a.cfg.tenant || !a.cfg.guid) return "there is no Tonoman Cloud registry to save it in";
+      const r = await fetch(`${base}/v1/tenants/${encodeURIComponent(a.cfg.tenant)}/agents/${encodeURIComponent(a.cfg.guid)}`, {
+        method: "PATCH",
+        headers: { authorization: `Bearer ${process.env.TONOMANCLOUD_API_TOKEN ?? ""}`, "content-type": "application/json" },
+        body: JSON.stringify({ inferenceProvider: to }),
+        signal: AbortSignal.timeout(10_000),
+      }).catch((e: Error) => e);
+      if (r instanceof Error) return "Tonoman Cloud did not answer";
+      const j = (await r.json().catch(() => ({}))) as { agent?: { model?: string | null }; error?: string };
+      if (!r.ok) return j.error ?? `Tonoman Cloud answered ${r.status}`;
+      const cfg2: AgentConfig = { ...a.cfg, inference_provider: to, model: j.agent?.model ?? a.cfg.model, auth_state: "unconfigured" };
+      const runner = newRunnerFor(cfg2, defaultHarnesses());
+      if (runner) {
+        a.runner = runner;
+        a.run = runClosure(runner, cfg2, usersOfThisWorker());
+      }
+      a.cfg = cfg2;
+      console.log(`worker: ${name} switched to ${to} (${cfg2.model ?? "default model"})`);
+      return null;
+    },
     claudeAccount: async (name, user) => {
       // `claude auth status` answers in JSON — { loggedIn, email, subscriptionType, ... } — so the
       // first line of it is "{". Parsed, not scanned: reading this as text printed a lone brace
@@ -2838,6 +2864,8 @@ Record something and I'll pick it up within a couple of minutes - I'll post what
     ? policyGate({ baseUrl: process.env.TONOMANCLOUD_API_URL, token: process.env.TONOMANCLOUD_API_TOKEN ?? "" })
     : undefined;
   const policyNotice = noticeLimiter();
+  // An agent with no AI plan yet asks which one, at most once a minute per person and conversation.
+  const noPlanSaid = noticeLimiter(60 * 1000);
 
   // Slash commands and buttons (I have my code, Plaud, calendar) are wired with the pump, in ONE place
   // that boot and live reload both go through (RELOAD-WIRES-HANDLERS). Wired only at boot, an agent
@@ -3002,6 +3030,14 @@ Record something and I'll pick it up within a couple of minutes - I'll post what
             continue;
           }
         } else if (a.cfg.auth_state && a.cfg.auth_state !== "ok") {
+          // No plan linked: ask which one, ChatGPT first, rather than offer one provider's login
+          // chosen for the person (INFER-FIRST-ASKS-WHICH-PLAN). A login that expired or failed is
+          // offered again below, on the plan the agent already has.
+          if (a.cfg.auth_state === "unconfigured") {
+            if (noPlanSaid.shouldSay(name, env.conversation, env.user)) await a.conn.reply(env.conversation).send(cmds.noPlanNotice()).catch(() => {});
+            console.log(`worker: ${name} has no AI plan linked yet; asked which one`);
+            continue;
+          }
           const asked = await gate
             .ask(authDeps, name, a.cfg.displayName ?? a.cfg.name ?? name, env.conversation, undefined, env.user)
             .catch((e) => {

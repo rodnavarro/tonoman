@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { parse, run, splitConnector, type CommandDeps, undecorate, CONNECT_KINDS, mergeConnections, canonicalModel, unprefixSlash } from "./commands";
+import { parse, run, splitConnector, noPlanNotice, type CommandDeps, undecorate, CONNECT_KINDS, mergeConnections, canonicalModel, unprefixSlash } from "./commands";
 import type { StatusMode } from "../statusline";
 
 describe("unprefixSlash — /<app-name>-<command> routes to the command", () => {
@@ -296,6 +296,21 @@ describe("run — connecting a calendar provider", () => {
   });
 });
 
+describe("an agent with no AI plan yet (INFER-FIRST-ASKS-WHICH-PLAN in Tonoman Cloud)", () => {
+  it("offers both plans, ChatGPT first, and says what to send for each", () => {
+    const t = noPlanNotice();
+    expect(t).toContain("I don't have an AI plan linked yet");
+    expect(t).toContain("`!connect chatgpt`");
+    expect(t).toContain("`!connect claude`");
+    expect(t.indexOf("ChatGPT")).toBeLessThan(t.indexOf("Claude"));
+  });
+
+  it("`!connect chatgpt` is the ChatGPT plan's login, as `!connect codex` always was", () => {
+    expect(splitConnector("chatgpt")).toEqual({ which: "codex", rest: "" });
+    expect(splitConnector("ChatGPT again")).toEqual({ which: "codex", rest: "again" });
+  });
+});
+
 describe("every connector the agent offers is one it can actually run", () => {
   // THE bug this guards. `!connect claude` was refused with `I don't have a "claude" connector.
   // Today: plaud, google, outlook or claude.` — a sentence that lists the thing it is denying,
@@ -324,18 +339,27 @@ describe("every connector the agent offers is one it can actually run", () => {
     });
   }
 
-  it("CONNECT-ASKS-THE-AGENTS-PLAN `!connect codex` on an agent that thinks with Claude says how to switch, and opens no Claude login", async () => {
-    let opened = 0;
-    const on = (provider: string) => ({ ...deps, inferenceProvider: () => provider, connectClaude: async () => (opened++, "") }) as never;
-    const out = await run(on("Claude"), "lucario", "c", { name: "connect", arg: "codex" }, "U1");
-    expect(out).toContain("think with a Claude plan");
-    expect(out).toContain("ChatGPT plan");
-    expect(out).toContain("`!connect codex`");
-    expect(opened).toBe(0);
-    // The plan it has: its login opens, as before.
+  it("INFER-CONNECT-PICKS-THE-PLAN `!connect codex` on an agent that thinks with Claude switches it to Codex, then offers that login", async () => {
+    const calls: string[] = [];
+    const on = (provider: string, refuse?: string) =>
+      ({
+        ...deps,
+        inferenceProvider: () => provider,
+        switchProvider: async (_a: string, to: string) => (calls.push(`switch ${to}`), refuse ?? null),
+        connectClaude: async () => (calls.push("login"), ""),
+      }) as never;
+    expect(await run(on("Claude"), "lucario", "c", { name: "connect", arg: "codex" }, "U1")).toBe("");
+    expect(calls).toEqual(["switch codex", "login"]);
+    // The plan it has: no switch, its login opens as before.
+    calls.length = 0;
     expect(await run(on("Codex"), "lucario", "c", { name: "connect", arg: "codex" }, "U1")).toBe("");
     expect(await run(on("Claude"), "lucario", "c", { name: "connect", arg: "claude" }, "U1")).toBe("");
-    expect(opened).toBe(2);
+    expect(calls).toEqual(["login", "login"]);
+    // A switch the registry refuses opens no login, and says why.
+    calls.length = 0;
+    const out = await run(on("Claude", "the registry is not reachable"), "lucario", "c", { name: "connect", arg: "codex" }, "U1");
+    expect(out).toBe("I couldn't switch to your ChatGPT plan: the registry is not reachable");
+    expect(calls).toEqual(["switch codex"]);
   });
 
   it("DROPS-OWN-LOGIN `!connect lorealistar` opens the private dialog for it, and asks for nothing in the channel; `!disconnect lorealistar` forgets the SPEAKER's login", async () => {
