@@ -455,6 +455,18 @@ export async function run(
       // `!disconnect claude` has always existed, so the missing half read as a broken command.
       if ((INFERENCE_KINDS as readonly string[]).includes(which)) {
         if (!deps.connectClaude) return "I have no way to sign in to an inference provider on this deployment.";
+        // The plan an agent thinks with is chosen in Tonoman Cloud, and `!connect` signs in to that
+        // one. Asked for the other plan, say how to switch rather than open the wrong login
+        // (CONNECT-ASKS-THE-AGENTS-PLAN): `!connect codex` once opened a Claude login.
+        const has = deps.inferenceProvider?.(agent) === "Codex" ? "codex" : "claude";
+        if (deps.inferenceProvider && which !== has) {
+          const [mine, other] = has === "codex" ? ["ChatGPT", "Claude"] : ["Claude", "ChatGPT"];
+          return (
+            `I think with a ${mine} plan, so \`!connect ${which}\` can't sign me in. ` +
+            `To use your ${other} plan instead, an owner picks *${other} plan* in Tonoman Cloud (Setup, step 2, or my page under Agents). ` +
+            `Then send \`!connect ${which}\` again.`
+          );
+        }
         return deps.connectClaude(agent, conversation, user);
       }
 

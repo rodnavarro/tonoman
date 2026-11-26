@@ -324,6 +324,20 @@ describe("every connector the agent offers is one it can actually run", () => {
     });
   }
 
+  it("CONNECT-ASKS-THE-AGENTS-PLAN `!connect codex` on an agent that thinks with Claude says how to switch, and opens no Claude login", async () => {
+    let opened = 0;
+    const on = (provider: string) => ({ ...deps, inferenceProvider: () => provider, connectClaude: async () => (opened++, "") }) as never;
+    const out = await run(on("Claude"), "lucario", "c", { name: "connect", arg: "codex" }, "U1");
+    expect(out).toContain("think with a Claude plan");
+    expect(out).toContain("ChatGPT plan");
+    expect(out).toContain("`!connect codex`");
+    expect(opened).toBe(0);
+    // The plan it has: its login opens, as before.
+    expect(await run(on("Codex"), "lucario", "c", { name: "connect", arg: "codex" }, "U1")).toBe("");
+    expect(await run(on("Claude"), "lucario", "c", { name: "connect", arg: "claude" }, "U1")).toBe("");
+    expect(opened).toBe(2);
+  });
+
   it("DROPS-OWN-LOGIN `!connect lorealistar` opens the private dialog for it, and asks for nothing in the channel; `!disconnect lorealistar` forgets the SPEAKER's login", async () => {
     const calls: string[] = [];
     const d = {

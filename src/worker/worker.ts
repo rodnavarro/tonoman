@@ -2839,8 +2839,11 @@ Record something and I'll pick it up within a couple of minutes - I'll post what
     : undefined;
   const policyNotice = noticeLimiter();
 
-  // Interactions are wired per connector below, at construction.
-  for (const [name, a] of wired) {
+  // Slash commands and buttons (I have my code, Plaud, calendar) are wired with the pump, in ONE place
+  // that boot and live reload both go through (RELOAD-WIRES-HANDLERS). Wired only at boot, an agent
+  // that arrived by reload (every agent made after the worker started) took messages but ignored
+  // its buttons and slash commands.
+  const wireHandlers = (name: string, a: Wired): void => {
     // Slash commands answer through the SAME dispatcher as `!` — the connector hands us the
     // `!`-prefixed line, we parse and run it, and hand back the text for it to post ephemerally.
     // A slash always parses to a known command (Slack only delivers ones we registered), so it can
@@ -2883,7 +2886,7 @@ Record something and I'll pick it up within a couple of minutes - I'll post what
         .then((msg) => console.log(`worker: ${name} interaction — ${msg}`))
         .catch((e) => console.error(`worker: ${name} interaction failed: ${(e as Error).message}`));
     });
-  }
+  };
 
   const nativeConn = await NativeConnection.connect({ address: o.address });
   const worker = await Worker.create({
@@ -2917,6 +2920,7 @@ Record something and I'll pick it up within a couple of minutes - I'll post what
   // logic must be identical whether it is boot or reload that starts it.
   const pumps: Promise<void>[] = [];
   const startPump = (name: string, a: Wired): Promise<void> => {
+    wireHandlers(name, a);
     const ac = new AbortController();
     signal.addEventListener("abort", () => ac.abort(), { once: true });
     a.abort = ac;
