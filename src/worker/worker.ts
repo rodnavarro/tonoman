@@ -2955,6 +2955,12 @@ Record something and I'll pick it up within a couple of minutes - I'll post what
     a.abort = ac;
     const pump = (async () => {
       for await (const env of a.conn.receive(ac.signal)) {
+        // LOG-NARRATES: every message in, by who and where and how big, never its words. A command's
+        // name is said, since it is the action asked for.
+        const asCmd = cmds.parse(env.text);
+        console.log(
+          `worker: ${name} ← ${env.user} in ${env.conversation}: ${asCmd ? `command !${asCmd.name}${asCmd.arg ? " " + asCmd.arg.split(/\s+/)[0] : ""}` : `message (${env.text.length} chars${env.mediaPaths.length ? `, ${env.mediaPaths.length} file(s)` : ""})`}`,
+        );
         // Someone without access to the agent reaches nothing (AGENTACCOUNT-ACCESS-IS-GRANTED): not
         // a command, not a login prompt, not a turn. Checked first, from what the registry granted,
         // so it costs nothing; they are told their Slack id and whom to ask.
@@ -2998,9 +3004,11 @@ Record something and I'll pick it up within a couple of minutes - I'll post what
         const cmd = cmds.parse(env.text);
         if (cmd) {
           const out = await cmds.run(commandDeps, name, env.conversation, cmd, env.user).catch((e) => {
-            console.error(`worker: ${name} command ${cmd.name} failed: ${(e as Error).message}`);
+            console.error(`worker: ${name} command ${cmd.name} FAILED: ${(e as Error).message}`);
             return `I couldn't run that — ${String((e as Error)?.message ?? e).slice(0, 150)}`;
           });
+          // What the command answered, in its first words: a refusal shows here as one ("I couldn't…").
+          if (out !== null) console.log(`worker: ${name} → !${cmd.name} answered: ${out === "" ? "(its own message)" : JSON.stringify(out.split("\n")[0]!.replace(/https?:\/\/\S+/g, "<link>").slice(0, 120))}`);
           // Null means it is not one of ours. An unknown `!word` is far more likely to be
           // ordinary emphasis than a typo'd command, so it falls through to a real turn.
           if (out !== null) {

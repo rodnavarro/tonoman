@@ -601,7 +601,16 @@ export function makeActivities(deps: TurnDeps) {
       return serialize(`${input.agent}/${input.conversation}`, async () => {
         const sink = input.capture ? captureTurn() : undefined;
         const started = Date.now();
-        await oneTurn(deps, input, sink);
+        // LOG-NARRATES: each turn says when it starts, ends and fails, by who and where, never what was said.
+        const files = input.mediaPaths?.length ? `, ${input.mediaPaths.length} file(s)` : "";
+        console.log(`worker: ${input.agent} turn started for ${input.user} in ${input.conversation} (${input.text.length} chars${files})`);
+        try {
+          await oneTurn(deps, input, sink);
+        } catch (e) {
+          console.error(`worker: ${input.agent} turn FAILED for ${input.user} in ${input.conversation} after ${Math.round((Date.now() - started) / 1000)}s — ${String((e as Error)?.message ?? e).slice(0, 240)}`);
+          throw e;
+        }
+        console.log(`worker: ${input.agent} turn answered ${input.user} in ${input.conversation} in ${Math.round((Date.now() - started) / 1000)}s`);
         return sink?.transcript(Date.now() - started);
       });
     },
