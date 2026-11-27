@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { notLoggedInNotice, PLAN_GUIDE } from "../turnfailure";
-import { parse, run, splitConnector, type CommandDeps, undecorate, CONNECT_KINDS, mergeConnections, canonicalModel, unprefixSlash } from "./commands";
+import { parse, run, splitConnector, planSwitchRefusal, type CommandDeps, undecorate, CONNECT_KINDS, mergeConnections, canonicalModel, unprefixSlash } from "./commands";
 import type { StatusMode } from "../statusline";
 
 describe("unprefixSlash — /<app-name>-<command> routes to the command", () => {
@@ -362,6 +362,15 @@ describe("every connector the agent offers is one it can actually run", () => {
     const out = await run(on("Claude", "the registry is not reachable"), "lucario", "c", { name: "connect", arg: "codex" }, "U1");
     expect(out).toBe("I couldn't switch to your ChatGPT plan: the registry is not reachable");
     expect(calls).toEqual(["switch codex"]);
+  });
+
+  it("INFER-SWITCH-ONLY-WITHOUT-A-WORKING-PLAN one person's `!connect` never takes a working plan away from everyone", () => {
+    expect(planSwitchRefusal({ has: "claude", authState: "ok", perPerson: false })).toContain("`!disconnect claude` first");
+    expect(planSwitchRefusal({ has: "codex", authState: "ok", perPerson: false })).toContain("`!disconnect chatgpt` first");
+    for (const authState of ["unconfigured", "expired", "error", undefined]) {
+      expect(planSwitchRefusal({ has: "claude", authState, perPerson: false })).toBeNull();
+    }
+    expect(planSwitchRefusal({ has: "claude", authState: "unconfigured", perPerson: true })).toMatch(/owner in Tonoman Cloud/);
   });
 
   it("DROPS-OWN-LOGIN `!connect lorealistar` opens the private dialog for it, and asks for nothing in the channel; `!disconnect lorealistar` forgets the SPEAKER's login", async () => {

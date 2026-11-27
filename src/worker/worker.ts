@@ -2401,6 +2401,8 @@ export async function run(
       const a = wired.get(name);
       const base = process.env.TONOMANCLOUD_API_URL?.replace(/\/+$/, "");
       if (!a || !base || !a.cfg.tenant || !a.cfg.guid) return "there is no Tonoman Cloud registry to save it in";
+      const no = cmds.planSwitchRefusal({ has: providerOf(a.cfg), authState: a.cfg.auth_state, perPerson: a.cfg.inference_mode === "per_user" });
+      if (no) return no;
       const r = await fetch(`${base}/v1/tenants/${encodeURIComponent(a.cfg.tenant)}/agents/${encodeURIComponent(a.cfg.guid)}`, {
         method: "PATCH",
         headers: { authorization: `Bearer ${process.env.TONOMANCLOUD_API_TOKEN ?? ""}`, "content-type": "application/json" },

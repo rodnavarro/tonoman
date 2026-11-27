@@ -360,6 +360,17 @@ export function splitConnector(arg: string): { which: string; rest: string } {
 
 const CONNECTOR_ALIASES: Record<string, string> = { chatgpt: "codex" };
 
+/** Why `!connect` may not switch this agent to the other plan, or null when it may
+ *  (INFER-SWITCH-ONLY-WITHOUT-A-WORKING-PLAN). The plan is the whole agent's, so one person's
+ *  `!connect` never takes away a plan that works for everybody: a working plan is signed out first,
+ *  on purpose. A per-person agent's plan is everybody's own login, so it is changed in the Hub. */
+export function planSwitchRefusal(x: { has: string; authState?: string; perPerson: boolean }): string | null {
+  const plan = x.has === "codex" ? "ChatGPT" : "Claude";
+  if (x.perPerson) return `each person here signs in to their own ${plan} plan, so the plan is changed by an owner in Tonoman Cloud`;
+  if (x.authState === "ok") return `the ${plan} plan is signed in and working for everyone. To change plans, send \`!disconnect ${x.has === "codex" ? "chatgpt" : "claude"}\` first, then this again`;
+  return null;
+}
+
 /** What `!connect` ACTUALLY dispatches. Declared once, because the version of this that lived only
  *  inside a sentence disagreed with the code: `!connect claude` was refused with
  *  `I don't have a "claude" connector. Today: plaud, google, outlook or claude.` - a message that
