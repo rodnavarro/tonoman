@@ -275,6 +275,41 @@ export function createBroker(o: BrokerOptions) {
     return { bytes, name: plain };
   }
 
+  /** The vault a write goes to: one within reach that this person may write, made on its owner's first
+   *  use (BRAIN-REPO-ON-FIRST-USE). `bad` names what is wrong with the request itself, checked before
+   *  anything is made. */
+  async function writableBrain(
+    t: Turn,
+    reach: Reach,
+    body: Record<string, unknown>,
+    bad: () => string | null,
+  ): Promise<{ b: Reachable } | { status: number; text: string }> {
+    let b = pickBrain(reach.brains, body.brain);
+    if (!b) return { status: 404, text: `No vault called "${String(body.brain ?? "")}" is within reach.` };
+    if (b.mode !== "write") {
+      const writableBrains = reach.brains.filter((x) => x.mode === "write");
+      await mark(t, [b.id, ...writableBrains.map((x) => x.id)]);
+      const writable = writableBrains.map((x) => x.name);
+      return {
+        status: 403,
+        text: `${b.name} is read only for this person.${writable.length ? ` They can write to: ${writable.join(", ")}.` : " They cannot write to any vault."}`,
+      };
+    }
+    const why = bad();
+    if (why) return { status: 400, text: why };
+    await mark(t, [b.id]);
+    if (b.state === "not_created") {
+      if (!b.own) return { status: 409, text: `${b.name} has not been set up yet; only its owner's first note creates it.` };
+      try {
+        b = await provision(reach.tenant, b);
+      } catch (e) {
+        log(`brains: could not create ${b.id}: ${(e as Error).message}`);
+        return { status: 502, text: `I could not set up ${b.name} yet, so nothing was saved.` };
+      }
+    }
+    return { b };
+  }
+
   async function runOf(t: Turn, itemKey: string, ok: boolean, summary: string): Promise<void> {
     await o.recordRun?.({ agentGuid: t.agentGuid, slackUserId: t.slackUserId, skill: "receipts", version: t.receipts?.version ?? 1, itemKey, status: ok ? "done" : "failed", summary }).catch(() => {});
   }
@@ -592,32 +627,41 @@ export function createBroker(o: BrokerOptions) {
       return { status: 409, text: `Those words are in ${e.n} places in ${file}, so nothing was changed. Give more of the line — enough that it is found only once.` };
     },
 
+    // Keep a file the person sent — a photo, a scan, a PDF — in a vault, as it is (BRAIN-FILES-NOT-JUST-PAGES).
+    // The same checks as a page: a vault this person may write, made on its owner's first use.
+    async attach(t, reach, body) {
+      const file = await turnFile(t, body.file, { verb: "saved", done: "Not saved.", trouble: documentTrouble });
+      if (!("bytes" in file)) return file;
+      const picked = await writableBrain(t, reach, body, () => null);
+      if (!("b" in picked)) return picked;
+      const b = picked.b;
+      const asked = typeof body.path === "string" ? body.path.trim() : "";
+      const where = asked || `files/${new Date().toISOString().slice(0, 10)}-${file.name}`;
+      const r = await o.store.writeFiles({
+        brain: refOf(reach.tenant, b),
+        files: [{ path: where, content: file.bytes }],
+        note: typeof body.note === "string" && body.note ? body.note : `keep ${file.name}`,
+        who: t.who,
+        notify: { agentGuid: t.agentGuid, slackUserId: t.slackUserId },
+        authorize: async () => {
+          if (![...turns.values()].includes(t)) return false;
+          const now = await o.registry.reach(t.agentGuid, t.slackUserId);
+          return now.brains.some((x) => x.id === b.id && x.mode === "write");
+        },
+      });
+      if (r.ok) return { status: 200, text: `Saved to ${b.name}: ${where}. Link it from a page (e.g. ![](${where})) so it is found again.` };
+      if (r.reason === "bad-path") return { status: 400, text: `That file name is not allowed: ${r.detail}. Use a relative path like \`files/receipt.jpg\`.` };
+      return { status: 502, text: `Not saved: ${r.detail}. Say so; do not say it was saved.` };
+    },
+
     async write(t, reach, body) {
-      let b = pickBrain(reach.brains, body.brain);
-      if (!b) return { status: 404, text: `No vault called "${String(body.brain ?? "")}" is within reach.` };
-      if (b.mode !== "write") {
-        const writableBrains = reach.brains.filter((x) => x.mode === "write");
-        await mark(t, [b.id, ...writableBrains.map((x) => x.id)]);
-        const writable = writableBrains.map((x) => x.name);
-        return {
-          status: 403,
-          text: `${b.name} is read only for this person.${writable.length ? ` They can write to: ${writable.join(", ")}.` : " They cannot write to any vault."}`,
-        };
-      }
       const content = typeof body.content === "string" ? body.content : "";
       const note = typeof body.note === "string" ? body.note : "";
-      if (!content.trim()) return { status: 400, text: "content is required" };
-      if (Buffer.byteLength(content) > 200_000) return { status: 400, text: "that page is too large to write in one go" };
-      await mark(t, [b.id]);
-      if (b.state === "not_created") {
-        if (!b.own) return { status: 409, text: `${b.name} has not been set up yet; only its owner's first note creates it.` };
-        try {
-          b = await provision(reach.tenant, b);
-        } catch (e) {
-          log(`brains: could not create ${b.id}: ${(e as Error).message}`);
-          return { status: 502, text: `I could not set up ${b.name} yet, so nothing was saved.` };
-        }
-      }
+      const picked = await writableBrain(t, reach, body, () =>
+        !content.trim() ? "content is required" : Buffer.byteLength(content) > 200_000 ? "that page is too large to write in one go" : null,
+      );
+      if (!("b" in picked)) return picked;
+      const b = picked.b;
       const r = await o.store.write({
         brain: refOf(reach.tenant, b),
         path: String(body.path ?? ""),

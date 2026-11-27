@@ -84,6 +84,7 @@ const GROUPS = {
       search: { route: "brain/search", args: ["--query", "[--vault]"], about: "Lines containing all the words, across vaults or in one." },
       read: { route: "brain/read", args: ["--vault", "--path"], about: "Read one page; prints its revision, to pass back when you edit it." },
       edit: { route: "brain/edit", args: ["--vault", "--path", "--find", "--replace | --after", "[--note]"], about: "Change ONE place in a page or any text file, in place: --find the exact words (enough of the line to be found only once), then --replace them or add --after them. Everything else in the file stays as it is. Use this, not write, to correct or add to a long file such as a ledger or a log. Find the exact text first with search or read." },
+      attach: { route: "brain/attach", args: ["--vault", "--file", "[--path]", "[--note]"], about: "Keep a file the person sent (a photo, a scan, a PDF; a file in this turn's folder) in a vault, as it is. --path defaults to files/<date>-<name>. Then link it from a page, so it is found again." },
       write: { route: "brain/write", args: ["--vault", "--path", "--note", "--content (or the page on stdin)", "[--revision]"], about: "Create or replace one page and commit it. Pass --revision when editing. Also add the page to index.md or its topic's hub." },
     },
   },

@@ -230,6 +230,25 @@ describe("writing", () => {
     expect(back.text).toContain("# Jev");
   });
 
+  it("BRAIN-FILES-NOT-JUST-PAGES a photo the person sent is kept in their vault as it is, and only a file they sent", async () => {
+    const { token } = broker.startTurn({ agentGuid: "echo", slackUserId: ANA, who: "Ana" });
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
+    broker.attach(token, [{ name: "receipt.jpg", bytes: jpeg }]);
+    const r = await call(token, "attach", { brain: "Ana's brain", file: "receipt.jpg", path: "receipts/2026-11-27-cafe.jpg" });
+    expect(r.status).toBe(200);
+    expect(r.text).toContain("Saved to Ana's brain: receipts/2026-11-27-cafe.jpg.");
+    const clone = path.join(tmp, "check");
+    execFileSync("git", ["clone", "-q", anaPersonal.repoUrl!, clone]);
+    expect(execFileSync("git", ["-C", clone, "show", "HEAD:receipts/2026-11-27-cafe.jpg"]).equals(jpeg)).toBe(true);
+    // A file nobody sent in this conversation is refused, whatever it is called.
+    const other = await call(token, "attach", { brain: "Ana's brain", file: "/etc/passwd" });
+    expect(other.status).toBe(403);
+    // Where the person may only read, nothing is kept.
+    const ben = broker.startTurn({ agentGuid: "echo", slackUserId: BEN, who: "Ben" });
+    broker.attach(ben.token, [{ name: "receipt.jpg", bytes: jpeg }]);
+    expect((await call(ben.token, "attach", { brain: "Engineering", file: "receipt.jpg" })).status).toBe(403);
+  });
+
   it("BRAIN-READ-ONLY-REFUSAL writing where the person may only read is refused, naming where they can write", async () => {
     const { token } = broker.startTurn({ agentGuid: "echo", slackUserId: BEN, who: "Ben" });
     const r = await call(token, "write", { brain: "Engineering", path: "x.md", content: "x", note: "x" });
