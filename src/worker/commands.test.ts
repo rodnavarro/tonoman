@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { parse, run, splitConnector, noPlanNotice, type CommandDeps, undecorate, CONNECT_KINDS, mergeConnections, canonicalModel, unprefixSlash } from "./commands";
+import { notLoggedInNotice, PLAN_GUIDE } from "../turnfailure";
+import { parse, run, splitConnector, type CommandDeps, undecorate, CONNECT_KINDS, mergeConnections, canonicalModel, unprefixSlash } from "./commands";
 import type { StatusMode } from "../statusline";
 
 describe("unprefixSlash — /<app-name>-<command> routes to the command", () => {
@@ -297,9 +298,10 @@ describe("run — connecting a calendar provider", () => {
 });
 
 describe("an agent with no AI plan yet (INFER-FIRST-ASKS-WHICH-PLAN in Tonoman Cloud)", () => {
-  it("offers both plans, ChatGPT first, and says what to send for each", () => {
-    const t = noPlanNotice();
-    expect(t).toContain("I don't have an AI plan linked yet");
+  it("offers both plans, ChatGPT first, says what to send for each, and links the guide", () => {
+    const t = notLoggedInNotice();
+    expect(t).toContain("I'm not signed in to an AI plan");
+    expect(t).toContain(PLAN_GUIDE);
     expect(t).toContain("`!connect chatgpt`");
     expect(t).toContain("`!connect claude`");
     expect(t.indexOf("ChatGPT")).toBeLessThan(t.indexOf("Claude"));

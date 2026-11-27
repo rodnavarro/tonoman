@@ -54,7 +54,7 @@ import {
   type StatusMode,
   type UsageWindow,
 } from "../statusline";
-import { httpAuthOps, looksLoggedIn } from "../authflow";
+import { httpAuthOps, looksLoggedIn, notLoggedInNotice } from "../authflow";
 import * as gate from "./authgate";
 import { threadModels, perAgentConversation } from "./threadmodels";
 import * as secondbrain from "./secondbrain";
@@ -1964,7 +1964,6 @@ export async function run(
       reportAuthState(name, state, user, provider).catch((e) =>
         console.error(`worker: ${name} auth-state report failed — ${(e as Error).message}`),
       ),
-    providerLabel: (name: string): string => providerLabel(providerOf(wired.get(name)?.cfg)),
     skillConfig: (name: string, skill: string): Record<string, unknown> => {
       // By the instance's name first (SKILL-INSTANCE-NAMED), else the skill's first instance.
       const all = wired.get(name)?.cfg.skills ?? [];
@@ -3034,7 +3033,7 @@ Record something and I'll pick it up within a couple of minutes - I'll post what
           // chosen for the person (INFER-FIRST-ASKS-WHICH-PLAN). A login that expired or failed is
           // offered again below, on the plan the agent already has.
           if (a.cfg.auth_state === "unconfigured") {
-            if (noPlanSaid.shouldSay(name, env.conversation, env.user)) await a.conn.reply(env.conversation).send(cmds.noPlanNotice()).catch(() => {});
+            if (noPlanSaid.shouldSay(name, env.conversation, env.user)) await a.conn.reply(env.conversation).send(notLoggedInNotice()).catch(() => {});
             console.log(`worker: ${name} has no AI plan linked yet; asked which one`);
             continue;
           }

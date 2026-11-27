@@ -36,18 +36,22 @@ export function isNotLoggedInError(msg: string): boolean {
   );
 }
 
-/** What to say when there is no inference credential. Names the fix, because there is exactly one
- *  and the person cannot guess it — and deliberately does NOT say "try again", which is the one
- *  thing guaranteed not to work.
- *
- *  `connect` is the command for THIS agent's provider. It was hard-coded to `!connect claude`, which
- *  on a codex agent is an instruction to sign in to an account it does not use — and the person
- *  following it would have been told the login worked. */
-export function notLoggedInNotice(connect = "!connect claude"): string {
-  return (
-    "⚠️ I can't answer — I'm not signed in to an inference provider right now.\n" +
-    `Send \`${connect}\` and I'll walk you through it.`
-  );
+/** Where a person reads which AI plan to link: the runtime's own guide (docs/product/ai-plan.md),
+ *  published on tonoman.com. */
+export const PLAN_GUIDE = "https://tonoman.com/docs/guides/ai-plan";
+
+/** What to say when the agent has no working AI plan: none linked yet, signed out, or a login that
+ *  expired or failed (INFER-FIRST-ASKS-WHICH-PLAN). One message for all of them: both plans, ChatGPT
+ *  first, the command for each, and the guide. It names no plan for the person, because `!connect`
+ *  itself picks the plan (INFER-CONNECT-PICKS-THE-PLAN); the same command also signs a lapsed plan in
+ *  again. It does not say "try again", which is the one thing guaranteed not to work. */
+export function notLoggedInNotice(): string {
+  return [
+    "I'm not signed in to an AI plan, so I can't answer yet. Link the plan you already pay for:",
+    "• ChatGPT: send `!connect chatgpt`",
+    "• Claude: send `!connect claude`",
+    `Not sure which? ${PLAN_GUIDE}`,
+  ].join("\n");
 }
 
 /** PURE: what a not-logged-in turn failure says about the credential's STATE, in the registry's own

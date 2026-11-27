@@ -32,7 +32,7 @@ import type { BrainRef, BrainStore } from "../brains/store";
 import { randomMysticVerb, settledLine } from "../core/mystic";
 import type { CapabilityPlane } from "./capability-plane";
 import { isAuthError } from "../authflow";
-import { authFailureState, notLoggedInNotice, isNotLoggedInError } from "../turnfailure";
+import { authFailureState, isNotLoggedInError } from "../turnfailure";
 
 /** How the worker finds an agent's connector and runner. Injected at worker construction so this
  *  module holds no globals and can be unit-tested without Temporal. */
@@ -90,9 +90,6 @@ export interface TurnDeps {
      *  dropped (INFER-SWITCH-COUNTS-CURRENT); absent = the agent's current one. */
     provider?: "claude" | "codex",
   ): Promise<void>;
-  /** How this agent's provider is named to a person ("Claude" / "Codex"), for a notice that has to
-   *  tell somebody which login to start. */
-  providerLabel?(agent: string): string;
   /** The durable record of one item of one Skill run: opened before the run, closed either way.
    *
    *  Behind a hook rather than a direct database call for the same reason everything else here is:
@@ -611,18 +608,15 @@ export function makeActivities(deps: TurnDeps) {
 
 
     async postNotice(input: NoticeInput): Promise<void> {
-      // A turn that failed for want of an inference credential (W3). Two things happen here and both
-      // need the ROSTER, which the workflow does not have: the outcome is recorded against whoever
-      // the credential belongs to (the speaker on a per-person agent, the agent otherwise), and the
-      // notice is rewritten to name THIS agent's provider — the workflow's text says
-      // `!connect claude`, which on a codex agent sends somebody to an account it does not use.
+      // A turn that failed for want of an inference credential (W3). The outcome is recorded against
+      // whoever the credential belongs to (the speaker on a per-person agent, the agent otherwise),
+      // which needs the ROSTER the workflow does not have. The notice itself is the workflow's own
+      // (notLoggedInNotice: both plans, never one chosen for the person).
       //
-      // Both are best-effort and neither can stop the notice being posted: the turn has already
-      // failed, and the person is owed an explanation more than the Hub is owed a row.
-      let text = input.text;
+      // Best-effort: it cannot stop the notice being posted. The turn has already failed, and the
+      // person is owed an explanation more than the Hub is owed a row.
+      const text = input.text;
       if (input.authFailure) {
-        const label = deps.providerLabel?.(input.agent) ?? "Claude";
-        text = notLoggedInNotice(`!connect ${label.toLowerCase()}`);
         await deps
           .reportAuthState?.(
             input.agent,

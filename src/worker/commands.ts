@@ -360,17 +360,6 @@ export function splitConnector(arg: string): { which: string; rest: string } {
 
 const CONNECTOR_ALIASES: Record<string, string> = { chatgpt: "codex" };
 
-/** What an agent with no AI plan linked yet says to a message (INFER-FIRST-ASKS-WHICH-PLAN in Tonoman
- *  Cloud): both plans, ChatGPT first, and what to send for each. Not a login for one provider, chosen
- *  for the person before they said which plan they have. */
-export function noPlanNotice(): string {
-  return [
-    "I don't have an AI plan linked yet, so I can't answer. Link the plan you already pay for:",
-    "• ChatGPT: send `!connect chatgpt`",
-    "• Claude: send `!connect claude`",
-  ].join("\n");
-}
-
 /** What `!connect` ACTUALLY dispatches. Declared once, because the version of this that lived only
  *  inside a sentence disagreed with the code: `!connect claude` was refused with
  *  `I don't have a "claude" connector. Today: plaud, google, outlook or claude.` - a message that

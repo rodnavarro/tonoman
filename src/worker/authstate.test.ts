@@ -114,16 +114,13 @@ describe("authFailureState — what a failed turn is entitled to conclude (W3)",
 });
 
 describe("notLoggedInNotice — the fix it names is the one that works (W2/W3)", () => {
-  it("defaults to claude, exactly as before", () => {
-    expect(notLoggedInNotice()).toContain("`!connect claude`");
-  });
-
-  it("names the agent's own provider when there is one", () => {
-    // On a codex agent the old text told people to sign in to an account it does not use — and the
-    // login would have succeeded, so nothing would have looked wrong.
-    const t = notLoggedInNotice("!connect codex");
-    expect(t).toContain("`!connect codex`");
-    expect(t).not.toContain("claude");
+  it("names both plans, ChatGPT first, and never picks one for the person (INFER-FIRST-ASKS-WHICH-PLAN)", () => {
+    // A lapsed Claude login once said only `!connect claude`: the person was steered to one plan.
+    // `!connect` itself picks the plan, so the notice offers both.
+    const t = notLoggedInNotice();
+    expect(t).toContain("`!connect chatgpt`");
+    expect(t).toContain("`!connect claude`");
+    expect(t.indexOf("chatgpt")).toBeLessThan(t.indexOf("claude"));
   });
 
   it("still does not say 'try again', which is the one thing guaranteed not to work", () => {
