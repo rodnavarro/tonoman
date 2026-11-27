@@ -843,7 +843,7 @@ export function makeActivities(deps: TurnDeps) {
       await deps.ask?.(
         input.agent,
         input.notify,
-        `A recording has just finished processing and is filed in the context vault at ` +
+        `A recording has just finished processing and is filed in the ContextBrain at ` +
           `${where.page}: “${rec.title}”. Write a short message telling them it is ready ` +
           `and giving the three most useful things from it, in your own words, then offer to answer ` +
           `questions about it. The three: ${top.map((h, i) => `(${i + 1}) ${h}`).join(" ")}`,
@@ -931,7 +931,7 @@ export function makeActivities(deps: TurnDeps) {
         // Not when the run filed into a brain: the run record is read tenant-wide, and what was filed
         // is for the people who can read that brain (BRAIN-NO-DISCLOSURE). The record says only that.
         if (outcome.brains?.length) {
-          return { status: outcome.status, summary: "Filed into a context vault. Only people who can read it were told what." };
+          return { status: outcome.status, summary: "Filed into a ContextBrain. Only people who can read it were told what." };
         }
         return {
           status: outcome.status,
@@ -1379,7 +1379,7 @@ async function oneTurn(deps: TurnDeps, input: TurnInput, sink?: CaptureSink): Pr
         ? "(your previous answer was interrupted by a new message; continue from what the user now says)"
         : "",
       staleHistory
-        ? "(this conversation was restarted because the person's access to a context vault changed; you do not remember earlier messages — say so if they refer to them)"
+        ? "(this conversation was restarted because the person's access to a ContextBrain changed; you do not remember earlier messages — say so if they refer to them)"
         : "",
       // The runtime is not evidence about the person.
       //
@@ -1631,7 +1631,7 @@ async function oneTurn(deps: TurnDeps, input: TurnInput, sink?: CaptureSink): Pr
       const now = await brains.reach(input.agent, input.user).catch(() => null);
       // Everything the answer could draw on must still be the speaker's (BRAIN-GRANT-TIMING).
       if (!now || drawnOn.some((b) => !now.has(b))) {
-        final = "I can't share that answer: your access to a context vault it drew on changed while I was working. Ask me again.";
+        final = "I can't share that answer: your access to a ContextBrain it drew on changed while I was working. Ask me again.";
       }
     }
     if (brains && input.user && (drawnOn.length || finance) && audience.kind !== "self") {
@@ -1681,24 +1681,24 @@ function guidanceFor(
   const receiptsOn = !!receipts;
   const how =
     provider === "codex"
-      ? (web.search ? "Besides web search, you" : "You") + " have one tool, `tonoman`: pass the command's arguments as a list, e.g. [\"vault\",\"list\"]. Start with [\"--help\"] to see its groups, and [\"vault\",\"--help\"] for a group's commands."
+      ? (web.search ? "Besides web search, you" : "You") + " have one tool, `tonoman`: pass the command's arguments as a list, e.g. [\"brain\",\"list\"]. Start with [\"--help\"] to see its groups, and [\"brain\",\"--help\"] for a group's commands."
       : CLI_NOTE;
   return [
     how,
     ...webNotes(web),
     // BRAIN-CAPTURE-BY-DEFAULT: an agent builds the person's ContextBrain from what they send, unasked.
-    "You build this person's ContextBrain: their second brain, a private set of pages (a git repository) made from what they send you, so they can ask about it at any time. `tonoman vault` reaches it: their own vault, and any shared with them. Nothing else of theirs is on this machine.",
+    "You build this person's ContextBrain: their second brain, a private set of pages (a git repository) made from what they send you, so they can ask about it at any time. `tonoman brain` reaches it: their own ContextBrain, and any shared with them. Nothing else of theirs is on this machine.",
     "- Asked what you can do: say that they can send you notes, ideas, links, photos and documents during the day; you keep them in their ContextBrain and answer from it later, with sources.",
-    "- Something they send to keep (a note, an idea, a decision, a link, a photo, a document) goes into their OWN vault without being asked. Say in one short line what you kept and where. Greetings, small talk and questions to you are not kept.",
-    "- A file they send: keep it with `tonoman vault attach`, then write or update a page that says what it is and links it.",
+    "- Something they send to keep (a note, an idea, a decision, a link, a photo, a document) goes into their OWN ContextBrain without being asked. Say in one short line what you kept and where. Greetings, small talk and questions to you are not kept.",
+    "- A file they send: keep it with `tonoman brain attach`, then write or update a page that says what it is and links it.",
     "- A link: open it if you can, and keep the link with a short summary; if you cannot open it, keep the link and their words about it.",
-    "- When they ask you to keep track of something (receipts, a running total, a list), keep one page for it and update that page each time with `tonoman vault edit`.",
-    "- Start with `tonoman vault list`: each vault, its index.md, and the map Tonoman keeps (topics and their hub pages). Follow those, then search.",
-    "- For what a folder holds, or the newest pages on something, use `tonoman vault pages` with that folder — one call, never guess paths.",
-    "- Read only what the question needs. Name the vault and page each fact came from.",
-    "- If you do not know what something is or where it belongs, ask — or research it when asked — and never file a guess. A vault shared with others gets only what the person asks to put there.",
-    "  Prefer an existing page (read it first and pass its revision); add a new page to the index or its topic's hub. Say which vault and page, and only once the write says it is saved.",
-    "- If a vault is read only, say so. If something was cut or could not be reached, say what you could not look at.",
+    "- When they ask you to keep track of something (receipts, a running total, a list), keep one page for it and update that page each time with `tonoman brain edit`.",
+    "- Start with `tonoman brain list`: each ContextBrain, its index.md, and the map Tonoman keeps (topics and their hub pages). Follow those, then search.",
+    "- For what a folder holds, or the newest pages on something, use `tonoman brain pages` with that folder — one call, never guess paths.",
+    "- Read only what the question needs. Name the ContextBrain and page each fact came from.",
+    "- If you do not know what something is or where it belongs, ask — or research it when asked — and never file a guess. A ContextBrain shared with others gets only what the person asks to put there.",
+    "  Prefer an existing page (read it first and pass its revision); add a new page to the index or its topic's hub. Say which ContextBrain and page, and only once the write says it is saved.",
+    "- If a ContextBrain is read only, say so. If something was cut or could not be reached, say what you could not look at.",
     ...(receiptsOn ? ["", RECEIPTS_NOTE, receipts?.entities?.length ? `This tenant's legal entities, one of which every receipt names: ${receipts.entities.join(", ")}. If it is not clear which, ask — naming these.` : ""] : []),
     // Each tool the Cloud serves says, in a few lines, how to use it (D-CLOUD-TOOLS).
     ...cloudTools.flatMap((t) => (t.note ? ["", t.note] : [])),
@@ -1712,7 +1712,7 @@ function guidanceFor(
  *  not reach the web goes on believing it unless told otherwise. */
 function webNotes(web: { search: boolean; fetch: boolean }): string[] {
   const out: string[] = [];
-  if (web.search) out.push("You can search the web and open public pages (your web search tool). Use it when asked about something that is not in the context vaults — a person's public profile, a company, a page someone links. Never say you cannot reach the web.");
+  if (web.search) out.push("You can search the web and open public pages (your web search tool). Use it when asked about something that is not in the ContextBrains — a person's public profile, a company, a page someone links. Never say you cannot reach the web.");
   if (web.fetch) out.push("When your web search cannot open a page (some sites refuse it — LinkedIn among them), open it with `tonoman web fetch --url <address>`: it reads the page from here, the way a browser does. If that is refused too, say so and ask the person for what you need.");
   else if (web.search) out.push("Some sites (LinkedIn among them) refuse your web search; then say so and ask the person for what you need.");
   if (!web.search && !web.fetch) out.push("You have no web access. If asked to look something up online, say so.");
@@ -1724,7 +1724,7 @@ const RECEIPTS_NOTE = [
   "Receipts is on: a receipt, invoice or statement the person sends — a photo or a PDF, even with no words — is filed with `tonoman receipts file`.",
   "Read the date, vendor, gross amount and document type from it; pick the category and the legal entity it belongs to. If any of these is unclear, ask — never guess.",
   "One document with several payments, or a statement whose payments may already have been sent as receipts, is NOT filed until the person says which rows it stands for: ask first, so nothing is counted twice.",
-  "To add a note to a receipt ALREADY filed, or put right what it was for, edit the vault: find its row in the year's ledger with `tonoman vault search`, then `tonoman vault edit` that row — its note only, never its amount, vendor or file. Do not rewrite the ledger with `vault write`: it is too long to read whole.",
+  "To add a note to a receipt ALREADY filed, or put right what it was for, edit the ContextBrain: find its row in the year's ledger with `tonoman brain search`, then `tonoman brain edit` that row — its note only, never its amount, vendor or file. Do not rewrite the ledger with `ContextBrain write`: it is too long to read whole.",
   "More photos of a payment already filed go with `--extra`. A refund, a zero or a foreign amount is asked about, not filed.",
   "For a business, the note says the expense is ordinary and necessary. Report only what the command returned — never an amount, a path or 'filed' of your own. `tonoman receipts --help` has the details.",
 ].join("\n");
