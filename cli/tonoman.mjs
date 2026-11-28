@@ -77,9 +77,11 @@ function openBrowser(url) {
 
 /** `tonoman login <address>`: starts a helper that waits for the browser's answer, opens the browser,
  *  prints the link and returns at once, so an agent's command time limit never cuts a sign-in short. */
-async function login(address) {
-  const api = address || load().api || DEFAULT_API;
-  save({ api: new URL(api).toString(), pending: true });
+async function login(address, docs) {
+  const was = load();
+  const api = address || was.api || DEFAULT_API;
+  // --docs names the site with this Tonoman's docs (a local stack); tonoman.com otherwise.
+  save({ api: new URL(api).toString(), pending: true, ...(docs || was.docs ? { docs: docs || was.docs } : {}) });
   const child = spawn(process.execPath, [SELF, "__await-login"], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
   const url = await new Promise((resolve, reject) => {
     let out = "";
@@ -202,6 +204,48 @@ async function brainId(named) {
   return id;
 }
 
+/** Where Tonoman's docs are: the site the login named (a local stack), else tonoman.com. */
+const docsSite = () => (load().docs || process.env.TONOMAN_DOCS_URL || "https://tonoman.com").replace(/\/+$/, "");
+
+const fetchText = async (url) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: ${r.status}`);
+  return r.text();
+};
+
+/** PURE: the docs and guides an index (llms.txt) lists, as {title, url, gist}. */
+export function docsIndex(llms) {
+  const out = [];
+  let on = false;
+  for (const line of llms.split("\n")) {
+    if (line.startsWith("## ")) on = /^## (Docs|Guides)\b/.test(line);
+    const m = on && /^- \[([^\]]+)\]\((\S+?\.md)\)(?::\s*(.*))?$/.exec(line);
+    if (m) out.push({ title: m[1], url: m[2], gist: m[3] ?? "" });
+  }
+  return out;
+}
+
+/** PURE: how well a page answers the words asked: each word found counts, in the title most. */
+export function docsScore(words, title, text) {
+  const t = title.toLowerCase();
+  const b = text.toLowerCase();
+  return words.reduce((n, w) => n + (t.includes(w) ? 10 : 0) + Math.min(b.split(w).length - 1, 20), 0);
+}
+
+/** `tonoman explain [topic or question]`, as kubectl explain: Tonoman's own docs, the same pages as
+ *  tonoman.com/docs. No words: the list of topics. Words: the pages that answer them best. */
+async function explain(words) {
+  const index = docsIndex(await fetchText(`${docsSite()}/llms.txt`));
+  if (!index.length) fail(`No docs found at ${docsSite()}`);
+  if (!words.length) return `Tonoman's docs (tonoman explain <topic or question>):\n\n${index.map((d) => `- ${d.title}${d.gist ? `: ${d.gist}` : ""}`).join("\n")}`;
+  const asked = words.join(" ").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2);
+  const pages = await Promise.all(index.map(async (d) => ({ ...d, text: await fetchText(d.url).catch(() => "") })));
+  const best = pages.map((p) => ({ ...p, score: docsScore(asked, p.title, p.text) })).filter((p) => p.score > 0).sort((x, y) => y.score - x.score).slice(0, 2);
+  if (!best.length) return `Nothing in the docs about "${words.join(" ")}". Run tonoman explain for the list of topics.`;
+  const cap = 12_000;
+  return best.map((p) => `${p.text.length > cap ? `${p.text.slice(0, cap)}\n\n[…cut: the whole page is ${p.url}]` : p.text}\n\n(from ${p.url.replace(/\.md$/, "")})`).join("\n\n---\n\n");
+}
+
 const stdin = async () => {
   if (process.stdin.isTTY) return "";
   let s = "";
@@ -234,8 +278,12 @@ Policies
   tonoman get policies
   tonoman draft policy <slug> -c <brain>      tonoman publish policy <slug> -c <brain>
 
+How Tonoman works
+  tonoman explain                    the topics of Tonoman's docs
+  tonoman explain <topic or question>   the docs pages that answer it, e.g. tonoman explain where is my SecondBrain kept
+
 Anything else
-  tonoman tools                      every tool your Tonoman offers
+  tonoman tools                     every tool your Tonoman offers
   tonoman call <tool> --<arg> <value> …
 `;
 
@@ -251,7 +299,7 @@ async function main() {
     case "__await-login":
       return awaitLogin();
     case "login":
-      return login(rest[0]);
+      return login(rest[0], flags.docs);
     case "logout":
       save({});
       return out("Signed out on this computer.");
@@ -299,6 +347,9 @@ async function main() {
     case "publish":
       if (res === "policy") return out(await call(verb === "draft" ? "policy_draft" : "policy_publish", { policy: name, vault: await brainId(c), ...(flags.folder ? { folder: flags.folder } : {}) }));
       break;
+    case "explain":
+    case "docs":
+      return out(await explain(rest));
     case "tools":
       return out(await tools());
     case "call": {
@@ -314,4 +365,5 @@ async function main() {
   fail(`Unknown command: tonoman ${process.argv.slice(2).join(" ")}\n\n${HELP}`, 2);
 }
 
-main().catch((e) => fail(e.message ?? String(e)));
+// Run as a command; imported (by its tests), it only offers its pure parts.
+if (process.argv[1] && fileURLToPath(import.meta.url) === (await import("node:fs")).realpathSync(process.argv[1])) main().catch((e) => fail(e.message ?? String(e)));
