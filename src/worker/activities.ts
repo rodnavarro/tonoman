@@ -1,3 +1,4 @@
+import { selfIntro } from "./selfname.js";
 import type { CloudTool } from "../brains/broker";
 // The turn, as a Temporal activity.
 //
@@ -1414,7 +1415,9 @@ async function oneTurn(deps: TurnDeps, input: TurnInput, sink?: CaptureSink): Pr
       `tonoman-turn-${input.agent.replace(/[^A-Za-z0-9_-]/g, "")}-${Date.now()}-${Math.random().toString(36).slice(2)}.md`,
     );
     // Private from its first byte, and never over a file that is already there: /tmp is everyone's.
-    await fs.writeFile(turnSystemFile, `${identity ? `${identity}\n\n` : ""}${speaker.system}\n`, { mode: 0o600, flag: "wx" });
+    // Its own name first, whatever the identity file says (AGENT-KNOWS-ITS-NAME).
+    const intro = selfIntro(found.cfg.displayName);
+    await fs.writeFile(turnSystemFile, `${intro ? `${intro}\n\n` : ""}${identity ? `${identity}\n\n` : ""}${speaker.system}\n`, { mode: 0o600, flag: "wx" });
 
     // The session this thread continues in. Claimed, not peeked at: `--session-id` creates and
     // may be used once, every later turn resumes, and the one thing that can go wrong with that —
