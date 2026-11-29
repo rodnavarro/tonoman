@@ -1,0 +1,21 @@
+// The readers of the `agent` table that serve a pool's workers and jobs. An agent that the Cloud roster no longer
+// names is disabled (`enabled = false`): it is not in the worker roster and takes no job. One place, so no reader forgets.
+import type { Pool } from "pg";
+
+/** The agents a pool's workers are told about, with their config. The version counts disabled agents too: a removal changes it. */
+export async function rosterAgents(db: Pool, poolId: string): Promise<{ id: string; config: unknown; config_version: number }[]> {
+  return (await db.query("SELECT id, config, config_version FROM agent WHERE pool_id = $1 AND enabled ORDER BY id", [poolId])).rows;
+}
+
+export async function rosterVersion(db: Pool, poolId: string): Promise<number> {
+  return (await db.query("SELECT coalesce(max(config_version), 0)::int AS v FROM agent WHERE pool_id = $1", [poolId])).rows[0].v;
+}
+
+/** The config of an agent that may take a job on this pool, or nothing. */
+export async function agentConfigForJobs(db: Pool, poolId: string, agentId: string): Promise<unknown | undefined> {
+  return (await db.query("SELECT config FROM agent WHERE id = $1 AND pool_id = $2 AND enabled", [agentId, poolId])).rows[0]?.config;
+}
+
+export async function agentTakesJobs(db: Pool, poolId: string, agentId: string): Promise<boolean> {
+  return (await agentConfigForJobs(db, poolId, agentId)) !== undefined;
+}

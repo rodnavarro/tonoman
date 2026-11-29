@@ -4,26 +4,33 @@
 import type { Pool } from "pg";
 import { enqueueMessage } from "../queue/conversation";
 import type { CloudClient, SyncAnswer } from "./client";
-import { enrol } from "./client";
+import { CloudError, enrol } from "./client";
 import { seal, unseal } from "./seal";
 
 export const UNSTORED_PAUSE_MS = 5000;
 
 type Item = SyncAnswer["items"][number];
 
-/** Stores the roster. An agent's config is exactly the JSON Cloud serves a v1 worker. Returns how many agents changed. */
+/** Stores the roster. An agent's config is exactly the JSON Cloud serves a v1 worker. Returns how many agents changed.
+ *  An agent that came from Cloud follows it: it is added, changed, taken over from another pool of this runtime when it
+ *  moved, and DISABLED when the roster no longer names it (a deleted or moved agent must not keep taking jobs here).
+ *  An agent from the standalone file (`source = 'file'`) is never changed or disabled by Cloud. */
 export async function applyRoster(db: Pool, poolId: string, roster: NonNullable<SyncAnswer["roster"]>): Promise<number> {
   let changed = 0;
   for (const a of roster.agents) {
     const r = await db.query(
-      `INSERT INTO agent (id, pool_id, config) VALUES ($1, $2, $3)
-       ON CONFLICT (id) DO UPDATE SET config = excluded.config, config_version = agent.config_version + 1
-         WHERE agent.pool_id = $2 AND agent.config IS DISTINCT FROM excluded.config`,
+      `INSERT INTO agent (id, pool_id, config, source) VALUES ($1, $2, $3, 'cloud')
+       ON CONFLICT (id) DO UPDATE SET pool_id = excluded.pool_id, config = excluded.config, enabled = true, config_version = agent.config_version + 1
+         WHERE agent.source = 'cloud' AND (agent.pool_id IS DISTINCT FROM excluded.pool_id OR agent.config IS DISTINCT FROM excluded.config OR NOT agent.enabled)`,
       [a.guid, poolId, JSON.stringify(a)],
     );
     changed += r.rowCount ?? 0;
   }
-  return changed;
+  const gone = await db.query(
+    "UPDATE agent SET enabled = false, config_version = config_version + 1 WHERE pool_id = $1 AND source = 'cloud' AND enabled AND id <> ALL($2::text[])",
+    [poolId, roster.agents.map((a) => a.guid)],
+  );
+  return changed + (gone.rowCount ?? 0);
 }
 
 /** Stores one inbound item. Returns false for a kind this runtime does not handle yet (it is not acknowledged). */
@@ -44,8 +51,9 @@ export async function applyItem(db: Pool, poolId: string, item: Item, answerTrac
     return true;
   }
   if (item.kind === "skill_run" && item.agentId) {
+    // Lane A's shape (the worker's `run-skill` body): the agent goes in the input, with what Cloud sent. The item id is the work id.
     await db.query("INSERT INTO work (id, kind, pool_id, payload) VALUES ($1, 'skill_run', $2, $3) ON CONFLICT (id) DO NOTHING", [
-      item.id, poolId, JSON.stringify({ ...p, agentId: item.agentId }),
+      item.id, poolId, JSON.stringify({ body: "run-skill", input: { ...p, agent: item.agentId }, agentId: item.agentId }),
     ]);
     return true;
   }
@@ -88,29 +96,51 @@ async function cursor(db: Pool, poolId: string, name: string): Promise<string> {
 const setCursor = (db: Pool, poolId: string, name: string, value: string) =>
   db.query("INSERT INTO cloud_cursor (pool_id, name, value) VALUES ($1,$2,$3) ON CONFLICT (pool_id, name) DO UPDATE SET value = excluded.value", [poolId, name, value]);
 
-/** Sends the trace events written since the last push, grouped by work item, for the Hub's live view. */
+/** The events of a Hub chat that leave the runtime: the answer (`reply`) and a failure (`error`). A trace stays here
+ *  (`POOL-TRACES-STAY-HOME`): a prompt, a tool call and its output are asked for on demand, never pushed. */
+const PUSHED_KINDS = new Set(["reply", "error"]);
+
+/** A group Cloud refused for good (404: an agent that is not this pool's there) is skipped. Any other failure stops the push. */
+const refused = (e: unknown) => e instanceof CloudError && e.status === 404;
+
+/** Sends the answers of Hub chats written since the last push, grouped by work item, for the Hub's live view. Events of a
+ *  Slack or Teams turn, a job or a skill run are never sent. The cursor moves past every row scanned; a send that fails for
+ *  another reason than a refusal keeps it before that group, and the error is thrown after the rest was sent. */
 export async function pushEvents(db: Pool, poolId: string, client: Pick<CloudClient, "events">): Promise<number> {
   const after = Number((await cursor(db, poolId, "events")) || 0);
   const r = await db.query(
-    `SELECT e.id, e.work_id, e.seq, e.kind, e.body, COALESCE(j.agent_id, c.agent_id) AS agent_id, c.id AS conversation_id
+    `SELECT e.id, e.work_id, e.seq, e.kind, e.body, c.agent_id, c.id AS conversation_id, c.channel
        FROM run_event e JOIN work w ON w.id = e.work_id
-       LEFT JOIN job j ON j.work_id = w.id
        LEFT JOIN conversation c ON w.kind = 'turn' AND c.id = w.ref_id
       WHERE w.pool_id = $1 AND e.id > $2 ORDER BY e.id LIMIT 500`,
     [poolId, after],
   );
-  const byItem = new Map<string, { agent: string | null; conversation: string | null; events: Array<{ seq: number; kind: string; body: unknown }> }>();
+  const byItem = new Map<string, { first: number; agent: string; conversation: string; events: Array<{ seq: number; kind: string; body: unknown }> }>();
   for (const e of r.rows) {
-    const g = byItem.get(e.work_id) ?? { agent: e.agent_id as string | null, conversation: (e.conversation_id as string | null) ?? null, events: [] as Array<{ seq: number; kind: string; body: unknown }> };
+    if (e.channel !== "hub" || !e.agent_id || !PUSHED_KINDS.has(e.kind)) continue;
+    const g = byItem.get(e.work_id) ?? { first: Number(e.id), agent: e.agent_id as string, conversation: e.conversation_id as string, events: [] };
     g.events.push({ seq: e.seq, kind: e.kind, body: e.body });
     byItem.set(e.work_id, g);
   }
-  for (const [item, g] of byItem) if (g.agent) await client.events(g.agent, item, g.events, g.conversation ?? undefined);
-  if (r.rows.length) await setCursor(db, poolId, "events", String(r.rows[r.rows.length - 1].id));
+  let failure: unknown;
+  let stopBefore: number | null = null;
+  for (const [item, g] of byItem) {
+    try {
+      await client.events(g.agent, item, g.events, g.conversation);
+    } catch (e) {
+      if (refused(e)) continue;
+      failure ??= e;
+      stopBefore = stopBefore === null ? g.first : Math.min(stopBefore, g.first);
+    }
+  }
+  const to = stopBefore !== null ? stopBefore - 1 : r.rows.length ? Number(r.rows[r.rows.length - 1].id) : after;
+  if (to > after) await setCursor(db, poolId, "events", String(to));
+  if (failure) throw failure;
   return r.rows.length;
 }
 
-/** Sends a summary of each run that changed since the last push. No message text. */
+/** Sends a summary of each run that changed since the last push, one call per agent. No message text. A refused agent is
+ *  skipped; any other failure keeps the cursor before that agent's oldest run, and the error is thrown after the rest was sent. */
 export async function pushRuns(db: Pool, poolId: string, client: Pick<CloudClient, "runs">): Promise<number> {
   const after = (await cursor(db, poolId, "runs")) || "1970-01-01T00:00:00Z";
   const r = await db.query(
@@ -124,27 +154,43 @@ export async function pushRuns(db: Pool, poolId: string, client: Pick<CloudClien
       ORDER BY changed LIMIT 200`,
     [poolId, after],
   );
-  const runs = r.rows
-    .filter((x) => x.agent_id)
-    .map((x) => {
-      const u = (x.usage ?? {}) as Record<string, number>;
-      return {
-        key: x.id,
-        agent: x.agent_id,
-        conversation: x.kind === "turn" ? x.ref_id : undefined,
-        user: x.user_id ?? undefined,
-        kind: x.kind,
-        state: x.state,
-        startedAt: x.started_at?.toISOString(),
-        finishedAt: x.ended_at?.toISOString(),
-        tokensIn: x.usage ? u.inputTokens ?? 0 : undefined,
-        tokensOut: x.usage ? u.outputTokens ?? 0 : undefined,
-        costUsd: x.usage ? u.costUsd ?? 0 : undefined,
-      };
+  const byAgent = new Map<string, { oldest: Date; runs: unknown[] }>();
+  for (const x of r.rows) {
+    if (!x.agent_id) continue;
+    const u = (x.usage ?? {}) as Record<string, number>;
+    const g = byAgent.get(x.agent_id) ?? { oldest: new Date(x.changed), runs: [] };
+    g.runs.push({
+      key: x.id,
+      agent: x.agent_id,
+      conversation: x.kind === "turn" ? x.ref_id : undefined,
+      user: x.user_id ?? undefined,
+      kind: x.kind,
+      state: x.state,
+      startedAt: x.started_at?.toISOString(),
+      finishedAt: x.ended_at?.toISOString(),
+      tokensIn: x.usage ? u.inputTokens ?? 0 : undefined,
+      tokensOut: x.usage ? u.outputTokens ?? 0 : undefined,
+      costUsd: x.usage ? u.costUsd ?? 0 : undefined,
     });
-  if (runs.length) await client.runs(runs);
-  if (r.rows.length) await setCursor(db, poolId, "runs", new Date(r.rows[r.rows.length - 1].changed).toISOString());
-  return runs.length;
+    byAgent.set(x.agent_id, g);
+  }
+  let failure: unknown;
+  let stopBefore: Date | null = null;
+  let sent = 0;
+  for (const g of byAgent.values()) {
+    try {
+      await client.runs(g.runs);
+      sent += g.runs.length;
+    } catch (e) {
+      if (refused(e)) continue;
+      failure ??= e;
+      if (stopBefore === null || g.oldest < stopBefore) stopBefore = g.oldest;
+    }
+  }
+  const to = stopBefore ? new Date(stopBefore.getTime() - 1) : r.rows.length ? new Date(r.rows[r.rows.length - 1].changed) : null;
+  if (to && to.toISOString() > new Date(after).toISOString()) await setCursor(db, poolId, "runs", to.toISOString());
+  if (failure) throw failure;
+  return sent;
 }
 
 /** The load the heartbeat reports. A worker counts as alive for 90 s after it was last seen. */
@@ -163,44 +209,58 @@ export async function loadOf(db: Pool, poolId: string) {
 // --- the loop ----------------------------------------------------------------------------------
 
 /** One round: sync (waiting up to `wait` s), store, acknowledge, push. Returns the version held, and how many
- *  items it could not store (a kind this runtime does not handle yet). Those are not acknowledged and not dropped. */
-export async function round(db: Pool, poolId: string, client: CloudClient, since: string, wait: number, signal?: AbortSignal): Promise<{ version: string; unstored: number }> {
+ *  items it could not store (a kind this runtime does not handle yet). Those are not acknowledged and not dropped.
+ *  A push that fails is logged and tried again next round: it never costs the version, so the roster is not pulled again. */
+export async function round(db: Pool, poolId: string, client: CloudClient, since: string, wait: number, signal?: AbortSignal, log: (s: string) => void = () => {}): Promise<{ version: string; unstored: number }> {
   const a = await client.sync(since, wait, signal);
   if (a.roster) await applyRoster(db, poolId, a.roster);
   const stored: string[] = [];
   for (const item of a.items) if (await applyItem(db, poolId, item, (id, t) => client.trace(id, t))) stored.push(item.id);
   if (stored.length) await client.ack(stored);
-  await pushRuns(db, poolId, client);
-  await pushEvents(db, poolId, client);
+  for (const [name, push] of [["runs", () => pushRuns(db, poolId, client)], ["events", () => pushEvents(db, poolId, client)]] as const) {
+    try {
+      await push();
+    } catch (e) {
+      log(`cloud link ${poolId}: pushing ${name}: ${(e as Error).message}`);
+    }
+  }
   return { version: a.version, unstored: a.items.length - stored.length };
 }
 
-/** Starts the loop of every pool that holds a Cloud credential. Returns the way to stop. */
+/** Starts the loop of every pool that holds a Cloud credential. Each pool's heartbeat has its own timer and its own try,
+ *  so a round that keeps failing does not take the pool offline (a quiet pool loses its Teams messages after 2 minutes). Returns the way to stop. */
 export async function startCloudLink(
   db: Pool,
-  o: { sealKey?: string; version: string; log?: (s: string) => void },
+  o: { sealKey?: string; version: string; heartbeatMs?: number; log?: (s: string) => void },
   make: (credential: string) => CloudClient,
 ): Promise<() => void> {
   const log = o.log ?? (() => {});
   const pools = await db.query("SELECT pool_id, sealed FROM sealed_credential WHERE name = 'cloud'");
   const ac = new AbortController();
+  const timers: NodeJS.Timeout[] = [];
   for (const row of pools.rows) {
     const poolId = row.pool_id as string;
     const client = make(unseal(row.sealed, o.sealKey));
+    const beat = async () => {
+      try {
+        await client.heartbeat({ version: o.version, ...(await loadOf(db, poolId)) });
+      } catch (e) {
+        log(`cloud link ${poolId}: heartbeat: ${(e as Error).message}`);
+      }
+    };
+    void beat();
+    const timer = setInterval(() => void beat(), o.heartbeatMs ?? 30_000);
+    timer.unref();
+    timers.push(timer);
     void (async () => {
       let since = "";
-      let beat = 0;
       while (!ac.signal.aborted) {
         try {
-          const r = await round(db, poolId, client, since, 25, ac.signal);
+          const r = await round(db, poolId, client, since, 25, ac.signal, log);
           since = r.version;
           // Cloud answers `sync` at once while an item is pending. An item this runtime cannot store stays
           // pending, so wait before asking again, or the loop would call Cloud as fast as it can.
           if (r.unstored > 0) await new Promise((res) => setTimeout(res, UNSTORED_PAUSE_MS));
-          if (Date.now() - beat > 30_000) {
-            beat = Date.now();
-            await client.heartbeat({ version: o.version, ...(await loadOf(db, poolId)) });
-          }
         } catch (e) {
           if (ac.signal.aborted) return;
           log(`cloud link ${poolId}: ${(e as Error).message}`);
@@ -209,7 +269,10 @@ export async function startCloudLink(
       }
     })();
   }
-  return () => ac.abort();
+  return () => {
+    ac.abort();
+    for (const t of timers) clearInterval(t);
+  };
 }
 
 /** For each pool that names an enrolment token and holds no Cloud credential yet: exchanges the token and seals the credential. */

@@ -8,6 +8,14 @@ export interface SyncAnswer {
   items: Array<{ id: string; kind: "chat" | "teams" | "skill_run" | "trace_request" | "schedules_request"; agentId: string | null; payload: Record<string, any>; createdAt: string }>;
 }
 
+/** A call Cloud refused or could not answer. `status` tells a refusal that will not change (404) from a fault that may pass (5xx). */
+export class CloudError extends Error {
+  constructor(readonly status: number, what: string) {
+    super(`cloud ${what}: ${status}`);
+    this.name = "CloudError";
+  }
+}
+
 export class CloudClient {
   constructor(private readonly base: string, private readonly credential: string, private readonly fetchFn: typeof fetch = fetch) {}
 
@@ -18,7 +26,7 @@ export class CloudClient {
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: signal ?? AbortSignal.timeout(timeoutMs),
     });
-    if (!r.ok) throw new Error(`cloud ${method} ${path}: ${r.status}`);
+    if (!r.ok) throw new CloudError(r.status, `${method} ${path}`);
     return (await r.json()) as T;
   }
 

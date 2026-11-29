@@ -1,6 +1,7 @@
 // Jobs an app starts and waits for (docs/v2/contract.md, "Jobs an app starts and waits for").
 // POST /v1/jobs, GET /v1/jobs/:id?wait=30, POST /v1/jobs/:id/cancel. Auth: the pool's app token.
 import { createHash, randomUUID } from "node:crypto";
+import { agentConfigForJobs } from "../db/agents";
 import Ajv2020 from "ajv/dist/2020";
 import type { Pool } from "pg";
 import { parseWait, type Route, type Reply } from "../api/server";
@@ -164,9 +165,9 @@ async function create(db: Pool, poolId: string, body: unknown): Promise<Reply> {
   const existing = await db.query("SELECT id, request_hash FROM job WHERE pool_id = $1 AND idempotency_key = $2", [poolId, key]);
   if (existing.rows[0]) return same(db, poolId, existing.rows[0], hash);
 
-  const agent = await db.query("SELECT config FROM agent WHERE id = $1 AND pool_id = $2", [b.agent, poolId]);
-  if (!agent.rows[0]) return err(404, "unknown_agent", `no agent "${b.agent}" in this pool`);
-  const cfg = agent.rows[0].config as { instructions?: string; model?: string | null };
+  const agentConfig = await agentConfigForJobs(db, poolId, b.agent);
+  if (agentConfig === undefined) return err(404, "unknown_agent", `no agent "${b.agent}" in this pool`);
+  const cfg = agentConfig as { instructions?: string; model?: string | null };
 
   const jobId = randomUUID();
   const workId = randomUUID();
