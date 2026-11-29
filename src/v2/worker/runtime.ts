@@ -18,10 +18,11 @@ import type { TurnUsage } from "../../core/contracts";
 import { EventRecorder } from "./events";
 import { ToolTracker, traced } from "./trace";
 import { admit } from "../../worker/admit";
-import { queueConversation } from "../channels/keys";
-import { makeItemScope } from "./itemscope";
 import { scheduleSpecs, scheduleRows, factsFor } from "../../worker/schedulespec";
 import { dropWatch } from "../../worker/skills/drop-watch";
+import { queueConversation } from "../channels/keys";
+import { makeChannelScope } from "./channelview";
+import { makeItemScope } from "./itemscope";
 import { HubConnector } from "../channels/hub";
 import type { ApiClient } from "./client";
 import type { TurnRuntime } from "./turns";
@@ -112,7 +113,9 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     const only = new Set<string>();
     // The Hub chat is a channel of the v2 runtime only. Its replies are events of the turn's recorder.
     const hub = new HubConnector();
-    const wired = wire(cfg, only, { hub: () => hub });
+    const own = wire(cfg, only, { hub: () => hub });
+    // An agent answers each conversation through the connector of that conversation's channel (channelview.ts).
+    const wired = channels.view(own, { hub });
     const store = tokenstore.chooseStore(process.env, (name) => wired.get(name)?.cfg.guid);
     tokenstore.useStore(store);
     // The schedules a Skill needs are rows of the `schedule` table (the v2 home of v1's Temporal schedules). The
@@ -204,9 +207,11 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
   };
   // Inside a work item, `current` is the runtime the item took when it started (itemscope.ts).
   const { current, scope } = makeItemScope(refresh);
+  // The item's channel and the view that follows it (channelview.ts). `build` reads `channels` only when it runs.
+  const channels = makeChannelScope(scope);
 
   return {
-    scope,
+    scope: channels.scope,
     async adopt(agent: string, conversation: string, channelRef: unknown) {
       (await current()).wired.get(agent)?.conn.adopt?.(conversation, channelRef);
     },
