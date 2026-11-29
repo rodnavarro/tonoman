@@ -262,3 +262,7 @@ A run is one work item. Its trace is the `run_event` rows that the worker posted
 - Not yet: `skill_run` items, and filling the `schedule` table.
 
 **Events of a turn.** A turn posts the same kinds as a job, through the same recorder: `prompt` (the whole prompt the harness got), `text`, `tool`, `usage`, `done`, `error`. For Claude Code, a `tool` event has `{tool, input, output, isError, inputCut, outputCut}`: one event for each call, made when the tool answers (a call that never answers is recorded at the end, with `output: null`). Input and output are cut at 8,000 characters. For another harness, a `tool` event has `{tool, input: <preview>, output: null}`. A turn shows in `GET /v1/runs` with `kind: "turn"` and the agent from its payload. Its `usage` is the usage of the turn.
+
+## `wait` and liveness
+- `wait` on `GET /v1/work` and `GET /v1/jobs/:id` is a whole number of seconds from 0 to 30. No `wait` means 0. Anything else (`31`, `-1`, `abc`, `1.5`) answers `400 bad_request`. The check runs before any lookup.
+- Worker liveness: the worker touches a file each time runtime-api answers it: a poll (a work item or "nothing yet") or the heartbeat of a running item (about each second, so a job of 900 s keeps it fresh): `$TONOMAN_ALIVE_FILE`, else `$HOME/.tonoman-alive`. A worker that cannot reach runtime-api stops touching it. `tonoman worker --v2 --alive <maxAgeSeconds>` starts nothing. It exits 0 when the file is that fresh, 1 when it is older or missing, and 2 for a bad argument. A chart probes it with an exec probe.
