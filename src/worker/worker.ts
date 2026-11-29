@@ -57,6 +57,7 @@ import {
 import { httpAuthOps, looksLoggedIn } from "../authflow";
 import * as gate from "./authgate";
 import { admit, type AdmitDeps } from "./admit";
+import { scheduleSpecs, factsFor, type SkillsPlan, type DropsPlan } from "./schedulespec";
 import { threadModels, perAgentConversation } from "./threadmodels";
 import * as secondbrain from "./secondbrain";
 import { brainCredential, makesBrains, type LegacySource } from "../brains/credential";
@@ -1209,6 +1210,29 @@ export async function startSkillPlane(deps: object, signal: AbortSignal): Promis
     console.error(`worker: capability plane failed to start: ${String(e)}`);
     return undefined;
   }
+}
+
+/** The Temporal schedule of an agent's one clock, from its plan (`scheduleSpecs`). */
+export function skillsTemporalSchedule(plan: SkillsPlan, o: { taskQueue: string }, agent: string) {
+  const spec = {
+    ...(plan.recapEverySeconds ? { intervals: [{ every: `${plan.recapEverySeconds} seconds` as Duration }] } : {}),
+    ...(plan.times.length ? { calendars: plan.times.map((t) => ({ hour: t.hour, minute: t.minute })) } : {}),
+    timezone: plan.timezone,
+  };
+  const action = { type: "startWorkflow" as const, workflowType: skillsTickWorkflow, taskQueue: o.taskQueue, args: [{ agent }] as [SkillsTickInput] };
+  // SKIP: a firing that lands while the last is still looking has nothing new to add. A brief is
+  // about the moment it was due, so after downtime only half an hour is caught up.
+  const policies = { overlap: ScheduleOverlapPolicy.SKIP, catchupWindow: "30 minutes" as Duration };
+  return { scheduleId: plan.id, spec, action, policies };
+}
+
+/** The Temporal schedule of the drop watcher, from its plan. */
+export function dropsTemporalSchedule(plan: DropsPlan, o: { taskQueue: string }, agent: string) {
+  const spec = { intervals: [{ every: `${plan.everyMinutes} minutes` as Duration }], jitter: "60 seconds" as Duration };
+  const action = { type: "startWorkflow" as const, workflowType: dropsPollWorkflow, taskQueue: o.taskQueue, args: [{ agent, version: plan.version, channel: plan.channel }] as [DropsPollInput] };
+  // A look is about now: after downtime nothing is caught up, the next look simply happens.
+  const policies = { overlap: ScheduleOverlapPolicy.SKIP, catchupWindow: "1 minute" as Duration };
+  return { scheduleId: plan.id, spec, action, policies };
 }
 
 /** What `buildTurnDeps` needs from whoever runs the worker. v1 runs it under Temporal and v2 under
@@ -3365,14 +3389,8 @@ export async function run(
     } catch {
       /* nothing running under that id */
     }
-    const recipient = v?.notifyUser ?? "";
-    const reach = !!v && (!!recipient || !!v.notifyChannel);
-    const grants = (a?.cfg.skills ?? []).filter((t) => t.schedule_enabled !== false);
-    const secs = v?.pollSeconds ?? 300;
-    const recaps = reach && secs > 0 ? grants.filter((t) => t.name === meetingRecap.name) : [];
-    const times = new Map<string, { hour: number; minute: number }>();
-    if (reach) for (const g of grants.filter((t) => t.name === agendaBrief.name)) for (const t of parseAgendaTimes(g.config?.times)) times.set(`${t.hour}:${t.minute}`, t);
-    if (!a || (!recaps.length && !times.size)) {
+    const plan = scheduleSpecs(factsFor(name, a?.cfg, v, 0)).skills;
+    if (!plan) {
       try {
         await client.schedule.getHandle(scheduleId).delete();
         console.log(`worker: ${name} has nothing on a schedule — its schedule is removed`);
@@ -3381,17 +3399,10 @@ export async function run(
       }
       return;
     }
-    const timezone = a.cfg.timezone || "UTC";
-    const spec = {
-      ...(recaps.length ? { intervals: [{ every: `${secs} seconds` as Duration }] } : {}),
-      ...(times.size ? { calendars: [...times.values()].map((t) => ({ hour: t.hour, minute: t.minute })) } : {}),
-      timezone,
-    };
-    const action = { type: "startWorkflow" as const, workflowType: skillsTickWorkflow, taskQueue: o.taskQueue, args: [{ agent: name }] as [SkillsTickInput] };
-    // SKIP: a firing that lands while the last is still looking has nothing new to add. A brief is
-    // about the moment it was due, so after downtime only half an hour is caught up.
-    const policies = { overlap: ScheduleOverlapPolicy.SKIP, catchupWindow: "30 minutes" as Duration };
-    const what = [recaps.length ? `recordings every ${secs}s (${recaps.map((t) => t.instance ?? t.name).join(", ")})` : "", times.size ? `briefs at ${[...times.values()].map((t) => `${String(t.hour).padStart(2, "0")}:${String(t.minute).padStart(2, "0")}`).join(", ")} ${timezone}` : ""].filter(Boolean).join("; ");
+    const { spec, action, policies } = skillsTemporalSchedule(plan, o, name);
+    const timezone = plan.timezone;
+    const secs = plan.recapEverySeconds;
+    const what = [plan.recaps.length ? `recordings every ${secs}s (${plan.recaps.join(", ")})` : "", plan.times.length ? `briefs at ${plan.times.map((t) => `${String(t.hour).padStart(2, "0")}:${String(t.minute).padStart(2, "0")}`).join(", ")} ${timezone}` : ""].filter(Boolean).join("; ");
     try {
       await client.schedule.create({ scheduleId, spec, policies, action });
       console.log(`worker: ${name} schedule created — ${what}`);
@@ -3423,7 +3434,8 @@ export async function run(
     const scheduleId = `drops:${a?.cfg.guid ?? name}`;
     const grant = a?.cfg.skills?.find((t) => t.name === dropWatch.name);
     const connected = a && grant ? await drops.users(name).catch(() => []) : [];
-    if (!a || !grant || !connected.length) {
+    const plan = scheduleSpecs(factsFor(name, a?.cfg, undefined, connected.length)).drops;
+    if (!plan) {
       try {
         await client.schedule.getHandle(scheduleId).delete();
         console.log(`worker: ${name} drop schedule removed`);
@@ -3432,11 +3444,8 @@ export async function run(
       }
       return;
     }
-    const minutes = dropEveryMinutes(grant.config?.every_minutes);
-    const spec = { intervals: [{ every: `${minutes} minutes` as Duration }], jitter: "60 seconds" as Duration };
-    const action = { type: "startWorkflow" as const, workflowType: dropsPollWorkflow, taskQueue: o.taskQueue, args: [{ agent: name, version: dropWatch.version, channel: dropChannel(grant.config?.output_channel) }] as [DropsPollInput] };
-    // A look is about now: after downtime nothing is caught up, the next look simply happens.
-    const policies = { overlap: ScheduleOverlapPolicy.SKIP, catchupWindow: "1 minute" as Duration };
+    const minutes = plan.everyMinutes;
+    const { spec, action, policies } = dropsTemporalSchedule(plan, o, name);
     try {
       await client.schedule.create({ scheduleId, spec, policies, action });
       console.log(`worker: ${name} drop schedule created — every ${minutes} min, ${connected.length} connected`);
@@ -3445,7 +3454,7 @@ export async function run(
       await client.schedule.getHandle(scheduleId).update((prev) => ({ ...prev, spec, action, policies: { ...prev.policies, ...policies } }));
       console.log(`worker: ${name} drop schedule updated — every ${minutes} min, ${connected.length} connected`);
     }
-    await applyScheduleSwitch(name, scheduleId, grant.schedule_enabled !== false, "drops");
+    await applyScheduleSwitch(name, scheduleId, plan.enabled, "drops");
   }
 
   for (const [name, v] of voiceCreds) await ensureVoiceSchedule(name, v);
