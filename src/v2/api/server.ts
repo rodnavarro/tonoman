@@ -5,7 +5,8 @@ import * as http from "node:http";
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { issueToken } from "../gateway/gateway";
-import { claimWork, releaseWork, heartbeatWork, finishWork, getWork } from "../queue/work";
+import { claimNext, endTurn } from "../queue/conversation";
+import { releaseWork, heartbeatWork, finishWork, getWork } from "../queue/work";
 
 export const hashToken = (t: string): string => createHash("sha256").update(t).digest("hex");
 
@@ -96,7 +97,7 @@ export function createApi(opts: ApiOptions): http.Server {
       res.on("close", () => ac.abort());
       for (;;) {
         await db.query("UPDATE worker SET last_seen_at = now() WHERE id = $1", [workerId]);
-        const w = await claimWork(db, { poolId, workerId });
+        const w = await claimNext(db, { poolId, workerId });
         if (w && ac.signal.aborted) {
           // The worker went away while we claimed. Nobody will run this item, so give it back.
           await releaseWork(db, w.id, workerId);
@@ -133,6 +134,7 @@ export function createApi(opts: ApiOptions): http.Server {
       const b = (body ?? {}) as { state?: string; result?: unknown; error?: string; usage?: unknown };
       if (b.state !== "done" && b.state !== "cancelled" && b.state !== "failed") return err(400, "bad_request", "state must be done, cancelled or failed");
       const ok = await finishWork(db, id, workerId, { state: b.state, result: b.result, usage: b.usage, error: b.error });
+      if (ok && w.kind === "turn") await endTurn(db, id, { state: b.state, partial: (b as { partial?: string }).partial, error: b.error });
       return ok ? json(200, { ok: true }) : err(409, "lease_lost", "this worker no longer owns the item");
     }
 

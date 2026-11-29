@@ -45,9 +45,23 @@ export async function enqueueWork(db: Pool, w: { kind: string; poolId: string; p
 export async function failExhausted(db: Pool, poolId?: string): Promise<number> {
   const r = await db.query(
     `UPDATE work SET state = 'failed', error = 'worker_lost', ended_at = now(), lease_owner = NULL
-     WHERE state = 'running' AND lease_until < now() AND attempts >= $1 AND ($2::text IS NULL OR pool_id = $2)`,
+     WHERE state = 'running' AND lease_until < now() AND attempts >= $1 AND ($2::text IS NULL OR pool_id = $2)
+     RETURNING id, kind`,
     [MAX_ATTEMPTS, poolId ?? null],
   );
+  const turns = r.rows.filter((x) => x.kind === "turn").map((x) => x.id as string);
+  if (turns.length) {
+    // A lost turn fails, frees its conversation, and asks a worker to tell the channel (the v1 restart notice).
+    await db.query("UPDATE turn SET state = 'failed', error = 'worker_lost', ended_at = now(), attempts = $2 WHERE id = ANY($1) AND state = 'running'", [turns, MAX_ATTEMPTS]);
+    await db.query("UPDATE conversation SET open_turn_id = NULL WHERE open_turn_id = ANY($1)", [turns]);
+    await db.query(
+      `INSERT INTO work (id, kind, pool_id, ref_id, payload)
+       SELECT gen_random_uuid()::text, 'notice', w.pool_id, c.id,
+              jsonb_build_object('conversation', c.id, 'agent', c.agent_id, 'channel', c.channel, 'notice', 'restart')
+       FROM work w JOIN conversation c ON c.id = w.ref_id WHERE w.id = ANY($1)`,
+      [turns],
+    );
+  }
   return r.rowCount ?? 0;
 }
 
@@ -64,6 +78,9 @@ export async function claimWork(db: Pool, o: { poolId: string; workerId: string;
        WHERE pool_id = $1 AND attempts < $4 AND cancel_requested = false
          AND ($5::text[] IS NULL OR kind = ANY($5))
          AND (state = 'queued' OR (state = 'running' AND lease_until < now()))
+         AND (kind <> 'turn' OR (
+           (state <> 'queued' OR EXISTS (SELECT 1 FROM conversation c WHERE c.id = work.ref_id AND (c.ready_at IS NULL OR c.ready_at <= now())))
+           AND NOT EXISTS (SELECT 1 FROM work o WHERE o.kind = 'turn' AND o.ref_id = work.ref_id AND o.id <> work.id AND o.state = 'running' AND o.lease_until >= now())))
        ORDER BY created_at, id
        FOR UPDATE SKIP LOCKED LIMIT 1)
      RETURNING id, kind, attempts, lease_until, payload, ref_id`,

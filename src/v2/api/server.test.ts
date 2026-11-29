@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { makeTestDb, type TestDb } from "../db/testdb";
 import { enqueueWork } from "../queue/work";
+import { enqueueMessage } from "../queue/conversation";
 import { createApi, hashToken } from "./server";
 import { verifyToken } from "../gateway/gateway";
 
@@ -24,7 +25,7 @@ afterAll(async () => {
   await t.drop();
 });
 beforeEach(async () => {
-  for (const tb of ["run_event", "work", "worker", "agent", "pool"]) await t.pool.query(`DELETE FROM ${tb}`);
+  for (const tb of ["run_event", "message", "turn", "work", "conversation", "worker", "agent", "pool"]) await t.pool.query(`DELETE FROM ${tb}`);
   await t.pool.query("INSERT INTO pool (id, name, token_hash) VALUES ('p1','one',$1), ('p2','two',$2)", [hashToken(TOKEN), hashToken("other")]);
 });
 
@@ -114,5 +115,19 @@ describe("api", () => {
     expect(verifyToken("s3", w.payload.gatewayToken)).toBe(id);
     srv2.closeAllConnections();
     srv2.close();
+  });
+
+  it("a turn goes through the api: claim builds the payload, steer shows on the heartbeat, result ends the turn", async () => {
+    const { workerId } = await (await post("/v1/workers/hello", { version: "x", slots: 1 })).json();
+    const wh = { ...H, "x-worker-id": workerId };
+    const m = { conversationId: "C1", agentId: "bot", poolId: "p1", channel: "slack", userId: "U1" };
+    await enqueueMessage(t.pool, { ...m, text: "hi" });
+    await t.pool.query("UPDATE conversation SET ready_at = now() - interval '1 second'");
+    const w = await (await fetch(base + "/v1/work?wait=0", { headers: wh })).json();
+    expect(w).toMatchObject({ kind: "turn", payload: { text: "hi", user: "U1", sessionKey: "C1#U1", resume: false } });
+    await enqueueMessage(t.pool, { ...m, text: "no, wait" });
+    expect(await (await post(`/v1/work/${w.id}/heartbeat`, {}, wh)).json()).toEqual({ cancel: true });
+    expect((await post(`/v1/work/${w.id}/result`, { state: "cancelled", partial: "I was" }, wh)).status).toBe(200);
+    expect((await t.pool.query("SELECT state, partial, error FROM turn WHERE id=$1", [w.id])).rows[0]).toEqual({ state: "cancelled", partial: "I was", error: "steered" });
   });
 });
