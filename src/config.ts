@@ -354,7 +354,7 @@ export async function load(path: string): Promise<Config> {
   return c;
 }
 
-function applyDefaults(c: Config): void {
+export function applyDefaults(c: Config): void {
   c.stream ??= { cursor: "", edit_interval_ms: 0 };
   if (!c.stream.cursor) c.stream.cursor = " 🤖"; // typing cue that renders everywhere
   if (!c.stream.edit_interval_ms || c.stream.edit_interval_ms <= 0) c.stream.edit_interval_ms = 900;

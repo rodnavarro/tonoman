@@ -104,7 +104,8 @@ Auth: `Authorization: Bearer <worker token>`. After `hello`, a worker sends `x-w
 | `POST /v1/work/:id/heartbeat` | `{note?}` → `{cancel: boolean}` |
 | `POST /v1/work/:id/events` | `[{seq, kind, body}]` → `{cancel: boolean}`. `seq` makes a retry safe. |
 | `POST /v1/work/:id/result` | `{state: done|cancelled|failed, partial?, error?, usage?}` |
-| `GET /v1/roster?since=<version>` | the pool's agents and config; `304` when not changed |
+| `GET /v1/roster?since=<version>` | the pool's agents and config; `304` when not changed |
+| `POST /v1/messages` | `{agent, conversation, channel, user?, text, media?, fromSystem?, drewOn?}` → `202 {kind: "message", messageId, steered}`, or `{kind: "command", command, cancelledRunning}` for `/stop` and `/new`. The inbound route of the queue: it calls `enqueueMessage` for an agent of the worker's pool. The worker uses it for a Skill's steer (`ask`). Channels inside runtime-api call `enqueueMessage` directly. `404 unknown_agent` |
 
 ## Hop 2: runtime-api → Cloud (lane C)
 Auth: the pool's Cloud credential (see Credentials). All calls go out from runtime-api.
@@ -194,13 +195,15 @@ A runtime that is not enrolled in Cloud reads its pools and agents from one JSON
     { "name": "default", "slots": 2, "appTokenEnv": "TONOMAN_POOL_TOKEN", "workerTokenEnv": "TONOMAN_WORKER_TOKEN" }
   ],
   "agents": [
-    { "id": "example-agent", "pool": "default", "instructions": "What the agent does.", "model": "us.anthropic.claude-haiku-4-5-20251001-v1:0", "tools": false }
+    { "id": "example-agent", "pool": "default", "instructions": "What the agent does.", "model": "us.anthropic.claude-haiku-4-5-20251001-v1:0", "tools": false },
+    { "id": "chat-agent", "pool": "default", "config": { "channel": "slack", "displayName": "Chat agent" } }
   ]
 }
 ```
 - A token is never in the file. The file names the environment variable that holds it.
 - `appTokenEnv`: the credential an app sends to `/v1/jobs`. `workerTokenEnv`: the token the pool's workers send on hop 1.
 - `model` is optional; the default is `TONOMAN_DEFAULT_MODEL`. `tools` is `false` by default.
+- `instructions` is for jobs. `config` is the agent's full v1 configuration (`AgentConfig`: channel, principals, `inference_mode`, skills, brains and so on): the value that `wire()` takes, and what Cloud's roster gives the v1 worker. An agent **with** `config` can take turns. An agent **without** it is job-only. An agent needs `instructions` or `config`. runtime-api stores the whole entry in `agent.config` as `{instructions, model, tools, config?}`, and `GET /v1/roster` returns it. Cloud's sync (lane C) will fill the same shape, with `config` mapped by the same code that v1's registry control plane uses.
 
 **runtime-api** (`tonoman api`):
 | Variable | Meaning |
@@ -251,3 +254,9 @@ A run is one work item. Its trace is the `run_event` rows that the worker posted
 - `GET /v1/runs?limit=50&before=<ISO time>&state=&kind=&agent=`: newest first. Answers `{runs: [...], next}`. `next` is the `before` value for the next page, or `null`. `limit` is 1-200.
 - `GET /v1/runs/:id`: one run with its `events: [{seq, at, kind, body}]` in order.
 - A run: `{id, kind, agent, jobId, state, attempts, model, createdAt, startedAt, endedAt, tokens: {input, output, cacheRead, cacheWrite}, costUsd, error?}`. `state` is `queued | running | succeeded | failed | cancelled`. For a job, `id` is the job's `traceId`.
+
+## Turns and notices on the worker
+- A `turn` item: the worker reads the roster (`GET /v1/roster`, again when its version changes), builds the agents with `wire()` and the turn deps with `buildTurnDeps()` (`src/worker/worker.ts`; v1 calls the same function), then: `admit()` (a message it stops ends the item `done` with no turn), then `runTurn` inside `runInTurn`, then `POST /v1/work/:id/result`. A cancel (from a heartbeat) aborts the turn code. A turn that throws tells the channel (as v1's workflow does) and ends `failed`. A turn runs at most 20 minutes.
+- Sessions: the queue owns them. The turn code asks for a session by its v1 key. The worker answers from the payload: the id comes from `sessionKey` (a hash of it, in the shape of a UUID), and `isNew` is `!resume`.
+- A `notice` item: the worker posts `RESTART_NOTE` (`src/turnfailure.ts`) to the conversation through the agent's connector, and ends the item `done`.
+- Not yet: `skill_run` items, and filling the `schedule` table.

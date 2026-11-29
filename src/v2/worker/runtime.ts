@@ -1,0 +1,113 @@
+// The real TurnRuntime of the v2 worker: the roster from runtime-api, built the way v1 builds it.
+//   roster -> Config -> wire() -> buildTurnDeps() -> makeActivities()
+// `buildTurnDeps` is the same function v1's `run()` calls. Only the hooks that were Temporal's differ.
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
+import type { Config, AgentConfig } from "../../config";
+import { applyDefaults } from "../../config";
+import type { Envelope } from "../../core/contracts";
+import * as tokenstore from "../../worker/tokenstore";
+import { buildTurnDeps, wire } from "../../worker/worker";
+import { makeActivities, type TurnInput } from "../../worker/activities";
+import { admit } from "../../worker/admit";
+import type { ApiClient } from "./client";
+import type { TurnRuntime } from "./turns";
+
+/** PURE: the Claude session id of a session key. The queue holds the key, so the id comes from it. */
+export function sessionIdOf(key: string): string {
+  const h = createHash("sha256").update(key).digest("hex");
+  // The shape of a UUID, which `claude --session-id` needs.
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
+/** PURE: the roster rows that can take turns (they have a `config`), as the Config `wire` takes. */
+export function configFromRoster(agents: { id: string; config: Record<string, unknown> }[]): Config {
+  const cfg = {
+    agents: agents
+      .filter((a) => a.config && typeof a.config.config === "object" && a.config.config)
+      .map((a) => ({ ...(a.config.config as object), name: a.id }) as AgentConfig),
+  } as Config;
+  applyDefaults(cfg);
+  return cfg;
+}
+
+interface Built {
+  version: number;
+  wired: ReturnType<typeof wire>;
+  admitDeps: Awaited<ReturnType<typeof buildTurnDeps>>["admitDeps"];
+  activities: ReturnType<typeof makeActivities>;
+}
+
+export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, log: (s: string) => void = () => {}): Promise<TurnRuntime> {
+  /** What the queue says about the session of the turn that is running. */
+  const sessions = new AsyncLocalStorage<{ key: string; resume: boolean }>();
+  let built: Built | undefined;
+  let building: Promise<Built> | undefined;
+
+  const build = async (): Promise<Built> => {
+    const roster = await client.roster();
+    if (!roster) throw new Error("the roster did not answer");
+    const cfg = configFromRoster(roster.agents);
+    const only = new Set<string>();
+    const wired = wire(cfg, only);
+    const store = tokenstore.chooseStore(process.env, (name) => wired.get(name)?.cfg.guid);
+    tokenstore.useStore(store);
+    const b = await buildTurnDeps({
+      cfg,
+      signal,
+      only,
+      wired,
+      store,
+      // A Skill's steer for a person is a message in the queue.
+      ask: (agent, conversation, user, text, drewOn) =>
+        client.sendMessage({ agent, conversation, channel: wired.get(agent)?.cfg.channel ?? "slack", user, text, fromSystem: true, drewOn }),
+      startSkill: async () => {
+        throw new Error("the v2 worker does not run Skills yet");
+      },
+      schedules: { ensureDrop: async () => {}, ensureVoice: async () => {}, ensureAgenda: async () => {}, pauseVoice: async () => {} },
+    });
+    // The queue owns sessions. `key` is what the turn code asked for (v1's `<conversation>#<user>`,
+    // plus `@codex`); the queue's key adds `~<n>` after a `/new`.
+    const queueKey = (key: string): string => {
+      const s = sessions.getStore();
+      if (!s) return key;
+      const base = s.key.replace(/~\d+$/, "");
+      return key.startsWith(base) ? s.key + key.slice(base.length) : key;
+    };
+    const deps = {
+      ...b.deps,
+      claimSession: async (_agent: string, key: string) => ({ id: sessionIdOf(queueKey(key)), isNew: !(sessions.getStore()?.resume ?? false) }),
+      // The repair after a resume that found no session: a new one, which the next turn will not find
+      // by its key. It is rare, and costs one more repair.
+      resetSession: async (_agent: string, key: string) => ({ id: sessionIdOf(`${queueKey(key)}:${Date.now()}`), isNew: true }),
+    };
+    log(`roster ${roster.version}: ${wired.size} agent(s) can take turns`);
+    return { version: roster.version, wired, admitDeps: b.admitDeps, activities: makeActivities(deps as typeof b.deps) };
+  };
+
+  /** The runtime of the current roster. It is built again when the roster version changes. */
+  const current = async (): Promise<Built> => {
+    if (built) {
+      const r = await client.roster(built.version).catch(() => null); // 304 or a failure: keep what we have
+      if (!r) return built;
+    }
+    building ??= build().finally(() => (building = undefined));
+    built = await building;
+    return built;
+  };
+
+  return {
+    async admit(agent: string, env: Envelope) {
+      const b = await current();
+      const a = b.wired.get(agent);
+      return a ? admit(b.admitDeps, agent, a, env) : null;
+    },
+    async runTurn(input: TurnInput, session) {
+      const b = await current();
+      return sessions.run(session, () => b.activities.runTurn(input));
+    },
+    async postNotice(input) {
+      return (await current()).activities.postNotice(input);
+    },
+  };
+}

@@ -546,8 +546,8 @@ export interface NoticeInput {
 /** Slack rate-limits an edit to roughly one call per second per channel, and a burst 429s the whole
  *  stream. Editing slower than the model produces is the correct trade. */
 const EDIT_INTERVAL_MS = 1200;
-/** Left on a turn the worker's own stopping cut short (CONVO-RESTART-SAYS-SO). */
-export const RESTART_NOTE = "_— cut short by a restart on my side, not by you. Please send your message again._";
+import { RESTART_NOTE } from "../turnfailure";
+export { RESTART_NOTE };
 
 /** How often the work log re-renders.
  *

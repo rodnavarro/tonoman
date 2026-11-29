@@ -49,4 +49,10 @@ describe("config", () => {
     const f = await write({ pools: [{ name: "p" }], agents: [{ id: "a", pool: "nope", instructions: "x" }] });
     await expect(readConfig(f)).rejects.toThrow(/nope/);
   });
+
+  it("keeps the full config of an agent for turns, and an agent with a config needs no instructions", async () => {
+    const f = await write({ pools: [{ name: "p", workerTokenEnv: "WORK_T" }], agents: [{ id: "chat", pool: "p", config: { channel: "slack", displayName: "Chat" } }] });
+    await applyConfig(t.pool, await readConfig(f), { WORK_T: "w" }, "m");
+    expect((await t.pool.query("SELECT config FROM agent WHERE id='chat'")).rows[0].config).toEqual({ instructions: "", model: "m", tools: false, config: { channel: "slack", displayName: "Chat" } });
+  });
 });

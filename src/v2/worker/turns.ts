@@ -1,0 +1,108 @@
+// Runs `turn` and `notice` work items (docs/v2/contract.md, "Seam 1" and "Seam 2").
+//
+// A turn goes: the gates (`admit`), then the v1 turn code (`runTurn`) inside `runInTurn`, then the
+// result. The turn code is the same code v1 runs under Temporal. Here the cancel signal and the
+// heartbeat come from the worker's loop. A message that `admit` stops ends the item `done` with no turn.
+import type { Envelope } from "../../core/contracts";
+import { failureReason, isNotLoggedInError, notLoggedInNotice, RESTART_NOTE } from "../../turnfailure";
+import { runInTurn, type TurnContext } from "../../worker/turncontext";
+import type { Admission } from "../../worker/admit";
+import type { NoticeInput, TurnInput } from "../../worker/activities";
+import type { WorkItem, WorkResult } from "./client";
+import type { HandlerContext } from "./loop";
+
+/** What a turn needs from the worker's runtime. `createTurnRuntime` makes the real one. */
+export interface TurnRuntime {
+  /** Runs the gates for one message. `null` when the agent is not in the roster. */
+  admit(agent: string, env: Envelope): Promise<Admission | null>;
+  /** Runs one turn. `session` is what the queue says: the key, and whether to resume it. */
+  runTurn(input: TurnInput, session: { key: string; resume: boolean }): Promise<unknown>;
+  postNotice(input: NoticeInput): Promise<void>;
+}
+
+/** The longest a turn may run. v1's activity had the same limit (`startToCloseTimeout`). */
+export const TURN_TIMEOUT_MS = 20 * 60_000;
+
+interface TurnPayload {
+  agent: string;
+  conversation: string;
+  channel: string;
+  user: string | null;
+  text: string;
+  fromSystem?: boolean;
+  mediaPaths?: string[];
+  drewOn?: string[];
+  sessionKey: string;
+  resume: boolean;
+  afterInterruption?: boolean;
+}
+
+interface NoticePayload {
+  agent: string;
+  conversation: string;
+  channel: string;
+  notice: "restart";
+}
+
+/** The context the turn code sees: no heartbeat of its own (the loop sends one each second), and the loop's cancel. */
+function contextFor(signal: AbortSignal): TurnContext {
+  const cancelled = new Promise<never>((_resolve, reject) => {
+    const stop = () => reject(new Error("cancelled"));
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
+  });
+  cancelled.catch(() => {}); // a turn that never listens must not end the process
+  return { heartbeat: () => {}, cancellationSignal: signal, cancelled };
+}
+
+export async function runTurnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext): Promise<WorkResult> {
+  if (item.kind === "notice") {
+    const n = item.payload as NoticePayload;
+    await rt.postNotice({ agent: n.agent, conversation: n.conversation, channel: n.channel, text: RESTART_NOTE });
+    return { state: "done" };
+  }
+
+  const p = item.payload as TurnPayload;
+  const env: Envelope = { channel: p.channel, conversation: p.conversation, user: p.user ?? "", text: p.text, mediaPaths: p.mediaPaths ?? [] };
+  const admission = await rt.admit(p.agent, env);
+  if (!admission) return { state: "failed", error: `harness_error: no agent "${p.agent}" in the roster` };
+  // A message the gates stopped starts no turn. The gate has said what it had to say in the channel.
+  if (!admission.admitted) return { state: "done" };
+
+  const timeout = AbortSignal.timeout(TURN_TIMEOUT_MS);
+  const signal = AbortSignal.any([ctx.signal, timeout]);
+  const input: TurnInput = {
+    agent: p.agent,
+    conversation: p.conversation,
+    channel: p.channel,
+    text: p.text,
+    user: p.user ?? "",
+    mediaPaths: p.mediaPaths?.length ? p.mediaPaths : undefined,
+    afterInterruption: p.afterInterruption,
+    fromSystem: p.fromSystem,
+    drewOn: p.drewOn?.length ? p.drewOn : undefined,
+  };
+  try {
+    await runInTurn(contextFor(signal), () => rt.runTurn(input, { key: p.sessionKey, resume: p.resume }));
+    // The turn code may end quietly after a cancel (it leaves the partial answer in the channel). It was still cancelled.
+    return ctx.signal.aborted ? { state: "cancelled" } : { state: "done" };
+  } catch (e) {
+    // Cancelled by a new message, `/stop` or a stop of the worker: the turn code already left what it
+    // had said in the channel. Nothing more is owed.
+    if (ctx.signal.aborted) return { state: "cancelled" };
+    if (timeout.aborted) return { state: "failed", error: `timeout: the turn ran longer than ${TURN_TIMEOUT_MS / 60_000} minutes` };
+    // Never die silently: a turn that failed still owes the person an explanation (as v1's workflow does).
+    const why = failureReason(e);
+    const authFailure = isNotLoggedInError(why);
+    await rt
+      .postNotice({
+        agent: p.agent,
+        conversation: p.conversation,
+        channel: p.channel,
+        text: authFailure ? notLoggedInNotice() : `⚠️ I hit an error and couldn't finish that — ${why.slice(0, 200)}`,
+        authFailure: authFailure ? { user: p.user ?? undefined, reason: why } : undefined,
+      })
+      .catch(() => {});
+    return { state: "failed", error: `harness_error: ${why.slice(0, 500)}` };
+  }
+}
