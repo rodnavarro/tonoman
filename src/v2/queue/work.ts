@@ -58,7 +58,7 @@ export async function failExhausted(db: Pool, poolId?: string): Promise<number> 
 export async function claimWork(db: Pool, o: { poolId: string; workerId: string; kinds?: string[] }): Promise<Claimed | null> {
   await failExhausted(db, o.poolId);
   const r = await db.query(
-    `UPDATE work SET state = 'running', lease_owner = $2, lease_until = now() + make_interval(secs => $3), attempts = attempts + 1
+    `UPDATE work SET state = 'running', started_at = COALESCE(started_at, now()), lease_owner = $2, lease_until = now() + make_interval(secs => $3), attempts = attempts + 1
      WHERE id = (
        SELECT id FROM work
        WHERE pool_id = $1 AND attempts < $4 AND cancel_requested = false

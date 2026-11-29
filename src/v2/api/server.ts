@@ -12,6 +12,8 @@ export const hashToken = (t: string): string => createHash("sha256").update(t).d
 export interface Ctx {
   db: Pool;
   poolId: string; // the pool the bearer token names
+  /** Which credential the token is: a pool's worker token (hop 1) or its app token (/v1/jobs). */
+  credential: "worker" | "app";
   workerId: string | null; // from the x-worker-id header
   url: URL;
   body: unknown;
@@ -62,15 +64,18 @@ const sleep = (ms: number, signal: AbortSignal) =>
 export function createApi(opts: ApiOptions): http.Server {
   const { db } = opts;
 
-  async function poolOfToken(req: http.IncomingMessage): Promise<string | null> {
+  async function whoseToken(req: http.IncomingMessage): Promise<{ poolId: string; credential: "worker" | "app" } | null> {
     const m = /^Bearer (.+)$/.exec(req.headers.authorization ?? "");
     if (!m) return null;
-    const r = await db.query("SELECT id FROM pool WHERE token_hash = $1", [hashToken(m[1])]);
-    return r.rows[0]?.id ?? null;
+    const h = hashToken(m[1]);
+    const r = await db.query("SELECT id, token_hash FROM pool WHERE token_hash = $1 OR app_token_hash = $1", [h]);
+    const row = r.rows[0];
+    return row ? { poolId: row.id, credential: row.token_hash === h ? "worker" : "app" } : null;
   }
 
   const hop1: Route = async (req, ctx, res) => {
     const { url, poolId, workerId, body } = ctx;
+    if (ctx.credential !== "worker") return null;
     const p = url.pathname;
     const method = req.method;
 
@@ -155,11 +160,11 @@ export function createApi(opts: ApiOptions): http.Server {
         return send(json(200, { ok: true }));
       }
       if (opts.gateway && url.pathname.startsWith("/v1/llm/") && (await opts.gateway(req, res))) return;
-      const poolId = await poolOfToken(req);
-      if (!poolId) return send(err(401, "unauthorized", "send a valid bearer token"));
+      const who = await whoseToken(req);
+      if (!who) return send(err(401, "unauthorized", "send a valid bearer token"));
       const body = req.method === "POST" || req.method === "PUT" ? await readBody(req) : undefined;
       const wid = req.headers["x-worker-id"];
-      const ctx: Ctx = { db, poolId, workerId: typeof wid === "string" ? wid : null, url, body };
+      const ctx: Ctx = { db, poolId: who.poolId, credential: who.credential, workerId: typeof wid === "string" ? wid : null, url, body };
       for (const r of routes) {
         const out = await r(req, ctx, res);
         if (out) return send(out);

@@ -61,7 +61,8 @@ All ids are text (UUID or the channel's own key). All times are `timestamptz`.
 - `conversation (id, agent_id, pool_id, channel, ready_at, lease_owner, lease_until, open_turn_id)`: `id` is the v1 conversation key. One row per conversation. `lease_*` is set while a turn of it runs.
 - `message (id, conversation_id, user_id, text, media jsonb, from_system, received_at, turn_id null)`: `turn_id` is set when a turn takes the message.
 - `turn (id, conversation_id, pool_id, user_id, state, attempts, session_key, partial, error, created_at, started_at, ended_at, worker_id)`: `state` is `queued | running | done | cancelled | failed`.
-- `work (id, kind, pool_id, ref_id, state, lease_owner, lease_until, attempts, cancel_requested, payload jsonb, result jsonb, usage jsonb, error, created_at, ended_at)`: `kind` is `turn | skill_run | reload | job`. `state` is `queued | running | done | cancelled | failed`. The claim reads this table only.
+- `work (id, kind, pool_id, ref_id, state, lease_owner, lease_until, attempts, cancel_requested, payload jsonb, result jsonb, usage jsonb, error, created_at, started_at, ended_at)`: `kind` is `turn | skill_run | reload | job`. `state` is `queued | running | done | cancelled | failed`. The claim reads this table only.
+- `job (id, pool_id, agent_id, idempotency_key, request_hash, work_id, metadata jsonb, created_at)`: one row per `POST /v1/jobs`. `(pool_id, idempotency_key)` is unique. The job's state, result and usage are read from its `work` row.
 - `run_event (id bigserial, work_id, seq, at, kind, body jsonb)`: the trace. `kind` is `text | tool | done | error | usage | prompt`.
 - `schedule (id, agent_id, pool_id, skill, cron, tz, next_run_at, last_work_id, enabled)`
 - `skill_run (id, schedule_id null, agent_id, skill, state, created_at, ended_at)`

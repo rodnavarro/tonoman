@@ -8,6 +8,7 @@ import { ApiClient } from "./client";
 import { runWorkerLoop, type Handler } from "./loop";
 import { dropAwsCredentials, type Inference } from "./harnessenv";
 import { HarnessFailure, runHarnessJob, type JobDeps, type JobPayload } from "./job";
+import { checkJobResult } from "./jobresult";
 
 const VERSION = "0.1.0-dev";
 
@@ -16,8 +17,13 @@ export function makeHandler(deps: JobDeps): Handler {
   return async (item: WorkItem, ctx): Promise<WorkResult> => {
     if (item.kind !== "job") return { state: "failed", error: `this worker cannot run work of kind "${item.kind}"` };
     try {
-      const out = await runHarnessJob(deps, item.id, item.payload as JobPayload, ctx.signal);
-      return { state: "done", result: { text: out.text }, usage: out.usage };
+      const payload = item.payload as JobPayload & { resultSchema?: object };
+      const out = await runHarnessJob(deps, item.id, payload, ctx.signal);
+      const usage = out.usage && { inputTokens: out.usage.inputTokens, outputTokens: out.usage.outputTokens, cacheReadTokens: out.usage.cacheReadTokens, cacheWriteTokens: out.usage.cacheWriteTokens, costUsd: out.usage.costUsd ?? 0 };
+      // A job whose answer does not match its schema fails. It does not run again.
+      const checked = checkJobResult(out.text, payload.resultSchema ?? {});
+      if (!checked.ok) return { state: "failed", error: `schema_mismatch: ${checked.message}`, usage };
+      return { state: "done", result: checked.value, usage };
     } catch (e) {
       if (e instanceof HarnessFailure) return { state: e.code === "cancelled" ? "cancelled" : "failed", error: `${e.code}: ${e.message}` };
       throw e;
