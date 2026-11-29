@@ -145,6 +145,156 @@ export interface RegistryOptions {
   fetchImpl?: typeof fetch;
 }
 
+/** The name a registry agent has inside the worker: its stable guid, else the tenant-prefixed name. */
+export function agentLocalName(a: RegistryAgent): string {
+  return a.guid || `${a.tenant}-${a.name}`;
+}
+
+/**
+ * PURE: the AgentConfig of one agent that Cloud's roster serves (a `RegistryAgent`). Both workers use it: the v1 worker
+ * (`RegistryControlPlane.roster`) and the v2 worker, which reads the same entry from its runtime database. What needs I/O
+ * is given in: the two channel tokens (read from their refs) and the identity file (written from the identity text).
+ */
+export function agentConfigFromRegistry(a: RegistryAgent, r: { botToken: string; appToken: string; identityFile?: string }): AgentConfig {
+  const localName = agentLocalName(a);
+  const teams = a.channel === "teams";
+  const { botToken, appToken, identityFile } = r;
+  return {
+    guid: a.guid,
+    name: localName,
+    // The tenant's own name for the agent, unprefixed — what it calls itself. `name` above is
+    // now the guid; this is the one a person set and can rename, and the same whitelist hazard
+    // applies: added at both ends, dropped here, it would vanish.
+    displayName: a.name,
+    // The tenant slug, carried so the worker can render the readable `${tenant}-${displayName}`
+    // label in logs and match TONOMAN_AGENTS — the human-facing name that `name` used to be.
+    tenant: a.tenant,
+    // Empty on purpose: no per-agent container, because the pod is the sandbox. The harness
+    // reads this to choose local-exec over `podman exec`.
+    container: "",
+    role: a.role ?? undefined,
+    harness: (a.harness as AgentConfig["harness"]) ?? "claude-code",
+    model: a.model ?? undefined,
+    max_turns: a.maxTurns ?? undefined,
+    system_prompt_file: identityFile,
+    // Carried through so the runtime can refuse a turn and ask for a login, rather than
+    // spending one to discover there is no credential.
+    auth_state: (a.authState as AgentConfig["auth_state"]) ?? "unconfigured",
+    // Shared unless the registry says per-person, so an agent with no opinion (and every
+    // file-roster agent) keeps the single shared login.
+    inference_mode: a.inferenceMode === "per_user" ? "per_user" : "shared",
+    // Claude unless the registry says codex, so an agent with no opinion (and every file-roster
+    // agent) keeps answering exactly as it does today. Same whitelist hazard as everything else
+    // here: dropped from this map, a provider set in the Hub would silently do nothing.
+    inference_provider: a.inferenceProvider === "codex" ? "codex" : "claude",
+    principals: a.principals ?? [],
+    // The tools granted to the agent (TOOL-WEB-SEARCH, TOOL-WEB-FETCH). Mapped explicitly like the rest.
+    granted_tools: a.tools ?? [],
+    // The tools the Cloud serves it (D-CLOUD-TOOLS), the tenant's website among them.
+    cloud_tools: a.cloudTools ?? [],
+    // The tenant's own skills, from its repository (SKILL-FROM-YOUR-REPO).
+    repo_skills: a.repoSkills ?? [],
+    flows: a.flows ?? {},
+    // Mapped EXPLICITLY, like everything else here. This mapping is a whitelist by design — the
+    // runtime takes only what it understands — and the cost of that is real: a field added to
+    // the roster and to the worker, but not to this list, is silently dropped in between. The
+    // recap simply came out with no Alignment section, which looks exactly like a model
+    // declining to judge.
+    mission: a.mission ?? "",
+    // Mapped here too, and this is the field that taught the lesson: `mission` was added to the
+    // registry, the roster and the voice flow, and dropped in this whitelist in between.
+    timezone: a.timezone ?? "UTC",
+    // Same whitelist, same hazard: the voice flow finds its Skill by NAME among these grants,
+    // so a Skill that arrives on the roster but is dropped here would leave the voice flow with
+    // no grant and silently idle. A Skill is code, so only name/version/config travel.
+    // `talents` is the same list from a Cloud not yet past the rename (D-TALENT-IS-SKILL).
+    skills: (a.skills ?? a.talents ?? []).map((s) => ({
+      name: s.name,
+      version: s.version,
+      config: s.config,
+      // The schedule switch. Mapped like the rest: a field dropped here is a switch that does nothing.
+      schedule_enabled: s.scheduleEnabled,
+      // Which instance, and what its tools use (SKILL-INSTANCE-NAMED, SKILL-BINDING-PER-TOOL).
+      instance: s.instance ?? s.name,
+      since: s.since ?? undefined,
+      bindings: Object.fromEntries(
+        Object.entries(s.bindings ?? {}).map(([tool, b]) => [
+          tool,
+          {
+            mode: b.mode,
+            // Which copy of the tool this is (D-TOOL-COPIES in Tonoman Cloud): `plaud-2` reads its own logins.
+            copy: b.copy,
+            credentials: (b.credentials ?? []).map((c) => {
+              const shared = (c.accounts ?? []).find((x) => (x.accountId ?? null) === null) ?? c.accounts?.[0];
+              return {
+                id: c.id,
+                kind: c.kind,
+                alias: c.alias,
+                label: c.label ?? undefined,
+                scope: c.scope,
+                secret_ref: shared?.secretRef ?? undefined,
+                status: shared?.status ?? undefined,
+                // Each person's own login under it, by reference — never the value.
+                accounts: (c.accounts ?? []).filter((x) => x.secretRef).map((x) => ({ secret_ref: x.secretRef ?? undefined, status: x.status ?? undefined })),
+              };
+            }),
+          },
+        ]),
+      ),
+    })),
+    // Present only when the tool is granted — the registry decides, not the runtime.
+    secondbrain: (a.secondbrain ?? []).map((s) => ({
+      id: s.id,
+      label: s.label,
+      repo_url: s.repoUrl,
+      branch: s.branch,
+      subpath: s.subpath,
+      auth_kind: s.authKind,
+      secret_ref: s.secretRef,
+      read_only: s.readOnly,
+    })),
+    // A connection is a definition; its accounts arrive in `accounts`. The FLAT fields below
+    // carry the SHARED account (the one every member uses, `accountId` null), which is every
+    // connection today — so the calendar loop, contextNote and the `!connect` roster patch keep
+    // reading `secret_ref`/`status` unchanged. `scope` and the full `accounts` ride along for
+    // the per-member voice flow. Same whitelist hazard as everything else here: an account field
+    // added to the roster and dropped in this map vanishes with no error.
+    credentials: (a.credentials ?? []).map((c) => {
+      const accounts = c.accounts ?? [];
+      const shared = accounts.find((x) => (x.accountId ?? null) === null) ?? accounts[0];
+      return {
+        id: c.id,
+        kind: c.kind,
+        alias: c.alias,
+        label: c.label ?? undefined,
+        external_account: shared?.externalAccount ?? undefined,
+        secret_ref: shared?.secretRef ?? undefined,
+        status: shared?.status ?? undefined,
+        expires_at: shared?.expiresAt ?? undefined,
+        scope: c.scope,
+        accounts: accounts.map((x) => ({
+          account_id: x.accountId ?? null,
+          external_account: x.externalAccount ?? undefined,
+          secret_ref: x.secretRef ?? undefined,
+          status: x.status ?? undefined,
+          expires_at: x.expiresAt ?? undefined,
+        })),
+      };
+    }),
+    ...(teams
+      ? { channel: "teams", teams: { app_id: appToken, app_password: botToken, tenant_id: a.teamId } }
+      : {
+          channel: "slack",
+          slack: {
+            team_id: a.teamId,
+            app_token: appToken,
+            bot_token: botToken,
+            allowed_users: a.allowedUsers ?? [],
+          },
+        }),
+  } as AgentConfig;
+}
+
 export class RegistryControlPlane implements ControlPlane {
   constructor(private readonly o: RegistryOptions) {}
 
@@ -240,7 +390,7 @@ export class RegistryControlPlane implements ControlPlane {
       // itself (displayName). The tenant-prefixed name lives on as `label`, for logs and the
       // TONOMAN_AGENTS filter, where a human — not the machine — is the reader.
       const label = `${a.tenant}-${a.name}`;
-      const localName = a.guid || label;
+      const localName = agentLocalName(a);
 
       if (a.channel !== "slack" && a.channel !== "teams") {
         console.error(`registry: skipping ${label} — channel "${a.channel}" is not wired here yet`);
@@ -264,140 +414,7 @@ export class RegistryControlPlane implements ControlPlane {
 
       const identityFile = await this.writeIdentity(localName, a.identity ?? "");
 
-      agents.push({
-        guid: a.guid,
-        name: localName,
-        // The tenant's own name for the agent, unprefixed — what it calls itself. `name` above is
-        // now the guid; this is the one a person set and can rename, and the same whitelist hazard
-        // applies: added at both ends, dropped here, it would vanish.
-        displayName: a.name,
-        // The tenant slug, carried so the worker can render the readable `${tenant}-${displayName}`
-        // label in logs and match TONOMAN_AGENTS — the human-facing name that `name` used to be.
-        tenant: a.tenant,
-        // Empty on purpose: no per-agent container, because the pod is the sandbox. The harness
-        // reads this to choose local-exec over `podman exec`.
-        container: "",
-        role: a.role ?? undefined,
-        harness: (a.harness as AgentConfig["harness"]) ?? "claude-code",
-        model: a.model ?? undefined,
-        max_turns: a.maxTurns ?? undefined,
-        system_prompt_file: identityFile,
-        // Carried through so the runtime can refuse a turn and ask for a login, rather than
-        // spending one to discover there is no credential.
-        auth_state: (a.authState as AgentConfig["auth_state"]) ?? "unconfigured",
-        // Shared unless the registry says per-person, so an agent with no opinion (and every
-        // file-roster agent) keeps the single shared login.
-        inference_mode: a.inferenceMode === "per_user" ? "per_user" : "shared",
-        // Claude unless the registry says codex, so an agent with no opinion (and every file-roster
-        // agent) keeps answering exactly as it does today. Same whitelist hazard as everything else
-        // here: dropped from this map, a provider set in the Hub would silently do nothing.
-        inference_provider: a.inferenceProvider === "codex" ? "codex" : "claude",
-        principals: a.principals ?? [],
-        // The tools granted to the agent (TOOL-WEB-SEARCH, TOOL-WEB-FETCH). Mapped explicitly like the rest.
-        granted_tools: a.tools ?? [],
-        // The tools the Cloud serves it (D-CLOUD-TOOLS), the tenant's website among them.
-        cloud_tools: a.cloudTools ?? [],
-        // The tenant's own skills, from its repository (SKILL-FROM-YOUR-REPO).
-        repo_skills: a.repoSkills ?? [],
-        flows: a.flows ?? {},
-        // Mapped EXPLICITLY, like everything else here. This mapping is a whitelist by design — the
-        // runtime takes only what it understands — and the cost of that is real: a field added to
-        // the roster and to the worker, but not to this list, is silently dropped in between. The
-        // recap simply came out with no Alignment section, which looks exactly like a model
-        // declining to judge.
-        mission: a.mission ?? "",
-        // Mapped here too, and this is the field that taught the lesson: `mission` was added to the
-        // registry, the roster and the voice flow, and dropped in this whitelist in between.
-        timezone: a.timezone ?? "UTC",
-        // Same whitelist, same hazard: the voice flow finds its Skill by NAME among these grants,
-        // so a Skill that arrives on the roster but is dropped here would leave the voice flow with
-        // no grant and silently idle. A Skill is code, so only name/version/config travel.
-        // `talents` is the same list from a Cloud not yet past the rename (D-TALENT-IS-SKILL).
-        skills: (a.skills ?? a.talents ?? []).map((s) => ({
-          name: s.name,
-          version: s.version,
-          config: s.config,
-          // The schedule switch. Mapped like the rest: a field dropped here is a switch that does nothing.
-          schedule_enabled: s.scheduleEnabled,
-          // Which instance, and what its tools use (SKILL-INSTANCE-NAMED, SKILL-BINDING-PER-TOOL).
-          instance: s.instance ?? s.name,
-          since: s.since ?? undefined,
-          bindings: Object.fromEntries(
-            Object.entries(s.bindings ?? {}).map(([tool, b]) => [
-              tool,
-              {
-                mode: b.mode,
-                // Which copy of the tool this is (D-TOOL-COPIES in Tonoman Cloud): `plaud-2` reads its own logins.
-                copy: b.copy,
-                credentials: (b.credentials ?? []).map((c) => {
-                  const shared = (c.accounts ?? []).find((x) => (x.accountId ?? null) === null) ?? c.accounts?.[0];
-                  return {
-                    id: c.id,
-                    kind: c.kind,
-                    alias: c.alias,
-                    label: c.label ?? undefined,
-                    scope: c.scope,
-                    secret_ref: shared?.secretRef ?? undefined,
-                    status: shared?.status ?? undefined,
-                    // Each person's own login under it, by reference — never the value.
-                    accounts: (c.accounts ?? []).filter((x) => x.secretRef).map((x) => ({ secret_ref: x.secretRef ?? undefined, status: x.status ?? undefined })),
-                  };
-                }),
-              },
-            ]),
-          ),
-        })),
-        // Present only when the tool is granted — the registry decides, not the runtime.
-        secondbrain: (a.secondbrain ?? []).map((s) => ({
-          id: s.id,
-          label: s.label,
-          repo_url: s.repoUrl,
-          branch: s.branch,
-          subpath: s.subpath,
-          auth_kind: s.authKind,
-          secret_ref: s.secretRef,
-          read_only: s.readOnly,
-        })),
-        // A connection is a definition; its accounts arrive in `accounts`. The FLAT fields below
-        // carry the SHARED account (the one every member uses, `accountId` null), which is every
-        // connection today — so the calendar loop, contextNote and the `!connect` roster patch keep
-        // reading `secret_ref`/`status` unchanged. `scope` and the full `accounts` ride along for
-        // the per-member voice flow. Same whitelist hazard as everything else here: an account field
-        // added to the roster and dropped in this map vanishes with no error.
-        credentials: (a.credentials ?? []).map((c) => {
-          const accounts = c.accounts ?? [];
-          const shared = accounts.find((x) => (x.accountId ?? null) === null) ?? accounts[0];
-          return {
-            id: c.id,
-            kind: c.kind,
-            alias: c.alias,
-            label: c.label ?? undefined,
-            external_account: shared?.externalAccount ?? undefined,
-            secret_ref: shared?.secretRef ?? undefined,
-            status: shared?.status ?? undefined,
-            expires_at: shared?.expiresAt ?? undefined,
-            scope: c.scope,
-            accounts: accounts.map((x) => ({
-              account_id: x.accountId ?? null,
-              external_account: x.externalAccount ?? undefined,
-              secret_ref: x.secretRef ?? undefined,
-              status: x.status ?? undefined,
-              expires_at: x.expiresAt ?? undefined,
-            })),
-          };
-        }),
-        ...(teams
-          ? { channel: "teams", teams: { app_id: appToken, app_password: botToken, tenant_id: a.teamId } }
-          : {
-              channel: "slack",
-              slack: {
-                team_id: a.teamId,
-                app_token: appToken,
-                bot_token: botToken,
-                allowed_users: a.allowedUsers ?? [],
-              },
-            }),
-      } as AgentConfig);
+      agents.push(agentConfigFromRegistry(a, { botToken, appToken, identityFile }));
     }
 
     return {
