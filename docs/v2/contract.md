@@ -67,6 +67,7 @@ All ids are text (UUID or the channel's own key). All times are `timestamptz`.
 - `schedule (id, agent_id, pool_id, skill, cron, tz, next_run_at, last_work_id, enabled)`
 - `skill_run (id, schedule_id null, agent_id, skill, state, created_at, ended_at)`
 - `sealed_credential (pool_id, name, sealed bytea)`
+- `cloud_cursor (pool_id, name, value)`: where the push to Cloud stopped (`events`: the last `run_event` id; `runs`: the last run time sent).
 
 ## Queue rules (lane A; each rule has a test on a real Postgres)
 - **Enqueue a message:** one transaction, serialized per conversation. It upserts `conversation`, inserts `message`, sets `ready_at = least(now() + 1.5 s, first_unread_at + 8 s)`, and makes sure the conversation has one queued `turn` work item (`ref_id` = the conversation id; at most one queued per conversation).
