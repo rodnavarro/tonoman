@@ -22,6 +22,8 @@ export interface TurnRuntime {
    */
   runTurn(input: TurnInput, session: { key: string; resume: boolean; post: (batch: PostedEvent[]) => Promise<void> }): Promise<{ usage?: TurnUsage } | void>;
   postNotice(input: NoticeInput): Promise<void>;
+  /** Builds the runtime if it is not built, or again if the roster changed. */
+  refresh?(): Promise<void>;
 }
 
 /** The longest a turn may run. v1's activity had the same limit (`startToCloseTimeout`). */

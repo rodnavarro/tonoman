@@ -4,7 +4,9 @@
 // `next_run_at`. A run that was missed for a long time runs once; it does not catch up.
 import { randomUUID } from "node:crypto";
 import { CronExpressionParser } from "cron-parser";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
+
+type Db = Pick<Pool, "query">;
 
 export const TICK_MS = 15_000;
 
@@ -26,7 +28,7 @@ export interface ScheduleInput {
 }
 
 /** Creates or updates a schedule. The next run is set when the schedule is new or its cron or zone changed. */
-export async function upsertSchedule(db: Pool, s: ScheduleInput): Promise<void> {
+export async function upsertSchedule(db: Db, s: ScheduleInput): Promise<void> {
   const tz = s.tz ?? "UTC";
   const next = nextRun(s.cron, tz, new Date()); // throws first, so a bad cron is never stored
   await db.query(
@@ -48,8 +50,7 @@ export async function tickSchedules(db: Pool, now: Date = new Date()): Promise<n
     await c.query("BEGIN");
     const due = (
       await c.query(
-        `SELECT s.id, s.agent_id, s.pool_id, s.skill, s.cron, s.tz, s.input,
-                EXISTS (SELECT 1 FROM work w WHERE w.id = s.last_work_id AND w.state IN ('queued','running')) AS open
+        `SELECT s.id, s.agent_id, s.pool_id, s.skill, s.cron, s.tz, s.input, s.next_run_at AS scheduled
          FROM schedule s WHERE s.enabled AND s.next_run_at IS NOT NULL AND s.next_run_at <= $1
          ORDER BY s.next_run_at FOR UPDATE OF s SKIP LOCKED`,
         [now],
@@ -64,7 +65,19 @@ export async function tickSchedules(db: Pool, now: Date = new Date()): Promise<n
         await c.query("UPDATE schedule SET enabled = false WHERE id = $1", [s.id]);
         continue;
       }
-      if (s.open) {
+      // One tick of a kind at a time for an agent, whichever row it comes from (an agent has a row on an
+      // interval and a row for each brief time; v1 had one schedule that skipped an overlap). The lock makes
+      // two runtime-api instances do not make a run for the same agent and body at the same time.
+      // The lock is tried, never waited for: two instances that took the locks of two agents in opposite order would
+      // wait on each other. A row whose lock another instance holds is left as it is; the next tick finds it still due.
+      const got = await c.query("SELECT pg_try_advisory_xact_lock(hashtext($1)) AS got", [`${s.agent_id} / ${s.skill}`]);
+      if (!got.rows[0].got) continue;
+      const open = await c.query(
+        `SELECT 1 FROM work w WHERE w.kind = 'skill_run' AND w.state IN ('queued','running')
+           AND w.payload->>'body' = $1 AND w.payload->>'agent' = $2 LIMIT 1`,
+        [s.skill, s.agent_id],
+      );
+      if (open.rowCount) {
         await c.query("UPDATE schedule SET next_run_at = $2 WHERE id = $1", [s.id, next]);
         continue;
       }
@@ -72,7 +85,7 @@ export async function tickSchedules(db: Pool, now: Date = new Date()): Promise<n
       const workId = randomUUID();
       await c.query("INSERT INTO skill_run (id, schedule_id, agent_id, skill) VALUES ($1, $2, $3, $4)", [runId, s.id, s.agent_id, s.skill]);
       await c.query("INSERT INTO work (id, kind, pool_id, ref_id, payload) VALUES ($1, 'skill_run', $2, $3, $4)", [
-        workId, s.pool_id, runId, JSON.stringify({ schedule: s.id, skillRun: runId, agent: s.agent_id, skill: s.skill, body: s.skill, input: s.input ?? { agent: s.agent_id } }),
+        workId, s.pool_id, runId, JSON.stringify({ schedule: s.id, skillRun: runId, agent: s.agent_id, skill: s.skill, body: s.skill, input: s.input ?? { agent: s.agent_id }, scheduledAt: new Date(s.scheduled).toISOString() }),
       ]);
       await c.query("UPDATE schedule SET last_work_id = $2, next_run_at = $3 WHERE id = $1", [s.id, workId, next]);
       made++;
@@ -85,6 +98,29 @@ export async function tickSchedules(db: Pool, now: Date = new Date()): Promise<n
     c.release();
   }
   return made;
+}
+
+/**
+ * Sets the rows of one agent's group (`skills` or `drops`): the rows in `rows` are created or updated, and the
+ * agent's other rows of that group are removed. A row that did not change keeps its next run. All or nothing.
+ */
+export async function replaceSchedules(db: Pool, o: { poolId: string; agentId: string; group: "skills" | "drops"; rows: (ScheduleInput & { enabled?: boolean })[] }): Promise<void> {
+  for (const r of o.rows) {
+    if (!r.id.startsWith(`${o.group}:`)) throw new Error(`schedule ${r.id} is not in the group "${o.group}"`);
+    if (r.agentId !== o.agentId || r.poolId !== o.poolId) throw new Error(`schedule ${r.id} is not for this agent`);
+  }
+  const c: PoolClient = await db.connect();
+  try {
+    await c.query("BEGIN");
+    await c.query("DELETE FROM schedule WHERE pool_id = $1 AND agent_id = $2 AND id LIKE $3 AND NOT (id = ANY($4))", [o.poolId, o.agentId, `${o.group}:%`, o.rows.map((r) => r.id)]);
+    for (const r of o.rows) await upsertSchedule(c, r);
+    await c.query("COMMIT");
+  } catch (e) {
+    await c.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    c.release();
+  }
 }
 
 /** Stores how a skill run ended. `workId` is the id of its work item. */

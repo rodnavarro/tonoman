@@ -203,3 +203,48 @@ describe("skill_run items on the worker", () => {
     await w.stop();
   });
 });
+
+describe("PUT /v1/schedules/:agent", () => {
+  const put = (agent: string, body: unknown, headers = H) => fetch(`${base}/v1/schedules/${agent}`, { method: "PUT", headers, body: JSON.stringify(body) });
+  const row = (id: string, o: Record<string, unknown> = {}) => ({ id, skill: "skills-tick", cron: "*/5 * * * *", tz: "UTC", input: { agent: "bot" }, ...o });
+
+  it("sets the agent's rows of a group with the pool from the token, and replaces them next time", async () => {
+    expect((await put("bot", { group: "skills", rows: [row("skills:g1:every"), row("skills:g1:at:09:00", { cron: "0 9 * * *" })] })).status).toBe(200);
+    expect((await t.pool.query("SELECT id, pool_id, agent_id FROM schedule ORDER BY id")).rows).toEqual([
+      { id: "skills:g1:at:09:00", pool_id: "p1", agent_id: "bot" },
+      { id: "skills:g1:every", pool_id: "p1", agent_id: "bot" },
+    ]);
+    await put("bot", { group: "skills", rows: [row("skills:g1:every")] });
+    expect((await t.pool.query("SELECT count(*)::int n FROM schedule")).rows[0].n).toBe(1);
+  });
+
+  it("the body cannot name another pool or agent", async () => {
+    await put("bot", { group: "skills", rows: [row("skills:g1:every", { poolId: "p9", agentId: "other" })] });
+    expect((await t.pool.query("SELECT pool_id, agent_id FROM schedule")).rows).toEqual([{ pool_id: "p1", agent_id: "bot" }]);
+  });
+
+  it("answers 404 for an unknown agent, 400 for a bad cron or group, and 401 without the worker token", async () => {
+    expect((await put("nope", { group: "skills", rows: [] })).status).toBe(404);
+    expect((await put("bot", { group: "skills", rows: [row("skills:g1:every", { cron: "nope" })] })).status).toBe(400);
+    expect((await put("bot", { group: "skills", rows: [row("drops:g1:every")] })).status).toBe(400);
+    expect((await put("bot", { group: "other", rows: [] })).status).toBe(400);
+    expect((await put("bot", { group: "skills", rows: [] }, { "content-type": "application/json" })).status).toBe(401);
+  });
+});
+
+describe("a tick that is claimed late still runs for its scheduled time", () => {
+  it("skillsDue gets the time of the schedule, not the time of the claim", async () => {
+    let seen = 0;
+    const calls: unknown[][] = [];
+    const act = new Proxy({}, { get: (_t, name: string) => (name === "then" ? undefined : async (...a: unknown[]) => (calls.push([name, ...a]), name === "skillsDue" ? ((seen = (a[0] as { at: number }).at), { notify: "U1", recaps: [], agendas: [], agendaVersion: 1 }) : undefined)) });
+    const client = new ApiClient(base, WORKER);
+    const rt = { admit: async () => null, runTurn: async () => {}, postNotice: async () => {}, skillActs: async () => act as never, startSkillRun: (w: string, r: Record<string, unknown>) => client.startSkillRun(w, r) } as TurnRuntime & SkillRuntime;
+    await t.pool.query(`INSERT INTO work (id, kind, pool_id, ref_id, payload) VALUES ('late','skill_run','p1','r','{"body":"skills-tick","agent":"bot","input":{"agent":"bot"},"scheduledAt":"2026-11-29T09:00:00.000Z"}')`);
+    const ac = new AbortController();
+    const done = runWorkerLoop({ client, slots: 1, version: "t", pollWaitSeconds: 1, handler: makeHandler({ inference: "subscription", apiUrl: base }, rt) }, ac.signal);
+    await until(async () => (await t.pool.query("SELECT state FROM work WHERE id='late'")).rows[0].state === "done");
+    ac.abort();
+    await done;
+    expect(seen).toBe(Date.parse("2026-11-29T09:00:00.000Z"));
+  });
+});

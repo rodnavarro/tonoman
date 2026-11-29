@@ -55,4 +55,14 @@ describe("config", () => {
     await applyConfig(t.pool, await readConfig(f), { WORK_T: "w" }, "m");
     expect((await t.pool.query("SELECT config FROM agent WHERE id='chat'")).rows[0].config).toEqual({ instructions: "", model: "m", tools: false, config: { channel: "slack", displayName: "Chat" } });
   });
+
+  it("an agent that left the file loses its schedules", async () => {
+    const env = { WORK_T: "w" };
+    const cfg = { pools: [{ name: "p", workerTokenEnv: "WORK_T" }], agents: [{ id: "a", pool: "p", instructions: "x" }, { id: "b", pool: "p", instructions: "y" }] };
+    await applyConfig(t.pool, await readConfig(await write(cfg)), env, "m");
+    await t.pool.query("INSERT INTO schedule (id, agent_id, pool_id, skill, cron, tz) VALUES ('s-a','a','p','skills-tick','* * * * *','UTC'), ('s-b','b','p','skills-tick','* * * * *','UTC')");
+    cfg.agents = [cfg.agents[0]];
+    await applyConfig(t.pool, await readConfig(await write(cfg)), env, "m");
+    expect((await t.pool.query("SELECT id FROM schedule ORDER BY id")).rows.map((r) => r.id)).toEqual(["s-a"]);
+  });
 });

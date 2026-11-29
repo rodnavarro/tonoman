@@ -6,7 +6,10 @@ import { describe, it, expect } from "vitest";
 import { agendaBrief, parseAgendaTimes } from "./skills/agenda-brief";
 import { meetingRecap } from "./skills/meeting-recap";
 import { dropWatch, dropEveryMinutes, dropChannel } from "./skills/drop-watch";
+import { ScheduleOverlapPolicy } from "@temporalio/client";
 import { scheduleSpecs, scheduleRows, cronEvery, type ScheduleFacts } from "./schedulespec";
+import { skillsTemporalSchedule, dropsTemporalSchedule } from "./worker";
+import { skillsTickWorkflow, dropsPollWorkflow } from "./workflows";
 
 type Grant = NonNullable<ScheduleFacts["agent"]>["skills"] extends (infer G)[] | undefined ? G : never;
 type Voice = ScheduleFacts["voice"];
@@ -39,6 +42,30 @@ function oldDrops(a: { skills?: Grant[] } | undefined, connected: number) {
     version: dropWatch.version,
     channel: dropChannel(grant.config?.output_channel),
     enabled: grant.schedule_enabled !== false,
+  };
+}
+// The whole Temporal schedule the old code built: id, spec, action (with its arguments) and policies.
+function oldTemporalSkills(a: { guid?: string; timezone?: string; skills?: Grant[] } | undefined, v: Voice, name: string, taskQueue: string) {
+  const o = oldSkills(a, v);
+  if (!o || !a) return null;
+  const secs = v?.pollSeconds ?? 300;
+  return {
+    scheduleId: `skills:${a.guid ?? name}`,
+    spec: o.spec,
+    action: { type: "startWorkflow", workflowType: skillsTickWorkflow, taskQueue, args: [{ agent: name }] },
+    policies: { overlap: ScheduleOverlapPolicy.SKIP, catchupWindow: "30 minutes" },
+    secs,
+  };
+}
+function oldTemporalDrops(a: { guid?: string; skills?: Grant[] } | undefined, connected: number, name: string, taskQueue: string) {
+  const grant = a?.skills?.find((t) => t.name === dropWatch.name);
+  if (!a || !grant || !connected) return null;
+  const minutes = dropEveryMinutes(grant.config?.every_minutes);
+  return {
+    scheduleId: `drops:${a.guid ?? name}`,
+    spec: { intervals: [{ every: `${minutes} minutes` }], jitter: "60 seconds" },
+    action: { type: "startWorkflow", workflowType: dropsPollWorkflow, taskQueue, args: [{ agent: name, version: dropWatch.version, channel: dropChannel(grant.config?.output_channel) }] },
+    policies: { overlap: ScheduleOverlapPolicy.SKIP, catchupWindow: "1 minute" },
   };
 }
 // ---------------------------------------------------------------------------------------------------------
@@ -106,6 +133,29 @@ describe("scheduleSpecs agrees with what v1 decided before", () => {
   });
 });
 
+describe("the whole Temporal schedule the v1 adapters build equals the old one", () => {
+  const Q = "tonoman-turns";
+  for (const [gname, skills] of grantSets) {
+    for (const [vname, voice] of voices) {
+      it(`skills: ${gname}, ${vname}`, () => {
+        const agent = { guid: "g1", timezone: "Europe/Madrid", skills };
+        const old = oldTemporalSkills(agent, voice, "bot", Q);
+        const plan = scheduleSpecs({ name: "bot", agent, voice, dropsConnected: 0 }).skills;
+        if (!old) return expect(plan).toBeNull();
+        const { secs: _secs, ...want } = old;
+        expect(skillsTemporalSchedule(plan!, { taskQueue: Q }, "bot")).toEqual(want);
+      });
+    }
+    it(`drops: ${gname}`, () => {
+      const agent = { guid: "g1", skills };
+      const old = oldTemporalDrops(agent, 2, "bot", Q);
+      const plan = scheduleSpecs({ name: "bot", agent, dropsConnected: 2 }).drops;
+      if (!old) return expect(plan).toBeNull();
+      expect(dropsTemporalSchedule(plan!, { taskQueue: Q }, "bot")).toEqual(old);
+    });
+  }
+});
+
 describe("cronEvery", () => {
   it("turns an interval into a cron of minutes, and of hours", () => {
     expect(cronEvery(300)).toBe("*/5 * * * *");
@@ -114,6 +164,14 @@ describe("cronEvery", () => {
     expect(cronEvery(7200)).toBe("0 */2 * * *");
     expect(cronEvery(5400)).toBe("0 */2 * * *"); // 90 minutes: the next whole hour step
     expect(cronEvery(86400 * 3)).toBe("0 0 * * *");
+  });
+
+  it("an interval that does not divide the hour goes up to the next one that does (a cron cannot do uneven gaps)", () => {
+    expect(cronEvery(7 * 60)).toBe("*/10 * * * *");
+    expect(cronEvery(45 * 60)).toBe("0 */1 * * *");
+    expect(cronEvery(25 * 60)).toBe("*/30 * * * *");
+    expect(cronEvery(5 * 3600)).toBe("0 */6 * * *");
+    expect(cronEvery(13 * 3600)).toBe("0 0 * * *");
   });
 });
 

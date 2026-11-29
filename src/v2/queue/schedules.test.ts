@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { makeTestDb, type TestDb } from "../db/testdb";
 import { claimWork, finishWork, getWork } from "./work";
-import { nextRun, upsertSchedule, tickSchedules, endSkillRun } from "./schedules";
+import { nextRun, upsertSchedule, tickSchedules, endSkillRun, replaceSchedules } from "./schedules";
 
 let t: TestDb;
 beforeAll(async () => { t = await makeTestDb("schedules"); });
@@ -144,5 +144,96 @@ describe("end of a run", () => {
     }
     await claimWork(t.pool, { poolId: "p1", workerId: "w9" });
     expect((await t.pool.query("SELECT state FROM skill_run")).rows[0].state).toBe("failed");
+  });
+});
+
+describe("the tick runs for the time it was scheduled", () => {
+  it("the item carries the time of the run, so a late claim still runs for that time", async () => {
+    await upsertSchedule(t.pool, sched());
+    await t.pool.query("UPDATE schedule SET next_run_at = '2026-11-29T09:00:00Z'");
+    await tickSchedules(t.pool, new Date("2026-11-29T09:00:07Z"));
+    expect((await works())[0].payload.scheduledAt).toBe("2026-11-29T09:00:00.000Z");
+  });
+});
+
+describe("rows of one agent do not run their ticks at the same time", () => {
+  it("two rows of one agent and one skill, both due: one run. A third row of another agent still runs", async () => {
+    await upsertSchedule(t.pool, sched({ id: "a1", skill: "skills-tick" }));
+    await upsertSchedule(t.pool, sched({ id: "a2", skill: "skills-tick" }));
+    await upsertSchedule(t.pool, sched({ id: "b1", skill: "skills-tick", agentId: "other" }));
+    await t.pool.query("UPDATE schedule SET next_run_at = now() - interval '1 second'");
+    expect(await tickSchedules(t.pool)).toBe(2);
+    expect((await works()).map((w) => w.payload.agent).sort()).toEqual(["bot", "other"]);
+  });
+
+  it("while one tick of the agent is open, no other row of it makes one; both move on", async () => {
+    await upsertSchedule(t.pool, sched({ id: "a1", skill: "skills-tick" }));
+    await tickSchedules(t.pool); // nothing due yet
+    await t.pool.query("UPDATE schedule SET next_run_at = now() - interval '1 second'");
+    await tickSchedules(t.pool);
+    await upsertSchedule(t.pool, sched({ id: "a2", skill: "skills-tick" }));
+    await t.pool.query("UPDATE schedule SET next_run_at = now() - interval '1 second'");
+    expect(await tickSchedules(t.pool)).toBe(0);
+    expect(await works()).toHaveLength(1);
+    expect((await t.pool.query("SELECT count(*)::int n FROM schedule WHERE next_run_at <= now()")).rows[0].n).toBe(0);
+  });
+});
+
+describe("two instances ticking at once never wait for each other's lock", () => {
+  it("a row whose agent is being ticked by another instance is left for the next tick, unchanged", async () => {
+    await upsertSchedule(t.pool, sched({ id: "a1", skill: "skills-tick" }));
+    await t.pool.query("UPDATE schedule SET next_run_at = now() - interval '1 second'");
+    const before = (await t.pool.query("SELECT next_run_at FROM schedule")).rows[0].next_run_at;
+    // The other instance holds the lock of this agent and skill.
+    const other = await t.pool.connect();
+    try {
+      await other.query("BEGIN");
+      await other.query("SELECT pg_advisory_xact_lock(hashtext($1))", ["bot / skills-tick"]);
+      const t0 = Date.now();
+      expect(await tickSchedules(t.pool)).toBe(0); // it did not wait for the lock
+      expect(Date.now() - t0).toBeLessThan(2000);
+      expect((await t.pool.query("SELECT next_run_at FROM schedule")).rows[0].next_run_at).toEqual(before);
+    } finally {
+      await other.query("ROLLBACK");
+      other.release();
+    }
+    expect(await tickSchedules(t.pool)).toBe(1); // next tick: the row is still due, and runs
+  });
+});
+
+describe("replaceSchedules", () => {
+  const row = (id: string, o: Record<string, unknown> = {}) => ({ id, agentId: "bot", poolId: "p1", skill: "skills-tick", cron: "*/5 * * * *", tz: "UTC", input: { agent: "bot" }, ...o });
+
+  it("sets the rows of an agent's group, and removes its rows of that group that are not in the plan", async () => {
+    await replaceSchedules(t.pool, { poolId: "p1", agentId: "bot", group: "skills", rows: [row("skills:g1:every"), row("skills:g1:at:09:00", { cron: "0 9 * * *" })] });
+    expect((await t.pool.query("SELECT id FROM schedule ORDER BY id")).rows.map((r) => r.id)).toEqual(["skills:g1:at:09:00", "skills:g1:every"]);
+    await replaceSchedules(t.pool, { poolId: "p1", agentId: "bot", group: "skills", rows: [row("skills:g1:every")] });
+    expect((await t.pool.query("SELECT id FROM schedule")).rows.map((r) => r.id)).toEqual(["skills:g1:every"]);
+    await replaceSchedules(t.pool, { poolId: "p1", agentId: "bot", group: "skills", rows: [] });
+    expect((await t.pool.query("SELECT count(*)::int n FROM schedule")).rows[0].n).toBe(0);
+  });
+
+  it("does not touch the other group, another agent, or a row that did not change", async () => {
+    await replaceSchedules(t.pool, { poolId: "p1", agentId: "bot", group: "drops", rows: [row("drops:g1", { skill: "drops-poll" })] });
+    await replaceSchedules(t.pool, { poolId: "p1", agentId: "other", group: "skills", rows: [row("skills:g2:every", { agentId: "other" })] });
+    await replaceSchedules(t.pool, { poolId: "p1", agentId: "bot", group: "skills", rows: [row("skills:g1:every")] });
+    const before = (await t.pool.query("SELECT next_run_at FROM schedule WHERE id='skills:g1:every'")).rows[0].next_run_at;
+    await replaceSchedules(t.pool, { poolId: "p1", agentId: "bot", group: "skills", rows: [row("skills:g1:every")] });
+    expect((await t.pool.query("SELECT next_run_at FROM schedule WHERE id='skills:g1:every'")).rows[0].next_run_at).toEqual(before);
+    await replaceSchedules(t.pool, { poolId: "p1", agentId: "bot", group: "skills", rows: [] });
+    expect((await t.pool.query("SELECT id FROM schedule ORDER BY id")).rows.map((r) => r.id)).toEqual(["drops:g1", "skills:g2:every"]);
+  });
+
+  it("enabled false keeps the row but it does not run", async () => {
+    await replaceSchedules(t.pool, { poolId: "p1", agentId: "bot", group: "drops", rows: [row("drops:g1", { skill: "drops-poll", enabled: false })] });
+    await t.pool.query("UPDATE schedule SET next_run_at = now() - interval '1 second'");
+    expect(await tickSchedules(t.pool)).toBe(0);
+  });
+
+  it("refuses a bad cron, and a row of another agent or group, and changes nothing", async () => {
+    await expect(replaceSchedules(t.pool, { poolId: "p1", agentId: "bot", group: "skills", rows: [row("skills:g1:every", { cron: "nope" })] })).rejects.toThrow();
+    await expect(replaceSchedules(t.pool, { poolId: "p1", agentId: "bot", group: "skills", rows: [row("drops:g1")] })).rejects.toThrow(/group/);
+    await expect(replaceSchedules(t.pool, { poolId: "p1", agentId: "bot", group: "skills", rows: [row("skills:g1:every", { agentId: "other" })] })).rejects.toThrow(/agent/);
+    expect((await t.pool.query("SELECT count(*)::int n FROM schedule")).rows[0].n).toBe(0);
   });
 });

@@ -59,6 +59,8 @@ export async function applyConfig(db: Pool, cfg: RuntimeConfig, env: NodeJS.Proc
       [p.name, p.slots ?? 4, hashOf(p.workerTokenEnv, "worker token"), hashOf(p.appTokenEnv, "app token")],
     );
   }
+  // An agent that is no longer in the file no longer has schedules.
+  await db.query("DELETE FROM schedule WHERE pool_id = ANY($1) AND NOT (agent_id = ANY($2))", [cfg.pools.map((p) => p.name), cfg.agents.map((a) => a.id)]);
   for (const a of cfg.agents) {
     const config = { instructions: a.instructions ?? "", model: a.model ?? defaultModel ?? null, tools: a.tools === true, ...(a.config ? { config: a.config } : {}) };
     await db.query(
