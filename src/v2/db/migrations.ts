@@ -116,6 +116,27 @@ CREATE TABLE sealed_credential (
   PRIMARY KEY (pool_id, name)
 );`,
   },
+  {
+    id: "0002_pool_app_token",
+    sql: `ALTER TABLE pool ADD COLUMN app_token_hash text;`,
+  },
+  {
+    id: "0003_jobs",
+    sql: `
+ALTER TABLE work ADD COLUMN started_at timestamptz;
+CREATE TABLE job (
+  id text PRIMARY KEY,
+  pool_id text NOT NULL,
+  agent_id text NOT NULL,
+  idempotency_key text NOT NULL,
+  request_hash text NOT NULL,
+  work_id text NOT NULL,
+  metadata jsonb,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (pool_id, idempotency_key)
+);
+CREATE INDEX job_created_idx ON job (created_at);`,
+  },
 ];
 
 /** Runs the migrations that have not run yet. Safe to call from several processes. */

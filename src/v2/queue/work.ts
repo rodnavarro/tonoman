@@ -58,7 +58,7 @@ export async function failExhausted(db: Pool, poolId?: string): Promise<number> 
 export async function claimWork(db: Pool, o: { poolId: string; workerId: string; kinds?: string[] }): Promise<Claimed | null> {
   await failExhausted(db, o.poolId);
   const r = await db.query(
-    `UPDATE work SET state = 'running', lease_owner = $2, lease_until = now() + make_interval(secs => $3), attempts = attempts + 1
+    `UPDATE work SET state = 'running', started_at = COALESCE(started_at, now()), lease_owner = $2, lease_until = now() + make_interval(secs => $3), attempts = attempts + 1
      WHERE id = (
        SELECT id FROM work
        WHERE pool_id = $1 AND attempts < $4 AND cancel_requested = false
@@ -99,6 +99,16 @@ export async function finishWork(
     [id, workerId, r.state, r.result === undefined ? null : JSON.stringify(r.result), r.usage === undefined ? null : JSON.stringify(r.usage), r.error ?? null],
   );
   return (q.rowCount ?? 0) > 0;
+}
+
+/** Gives a claimed item back to the queue, as if it was never claimed. For a claim whose worker went away before it got the answer. */
+export async function releaseWork(db: Pool, id: string, workerId: string): Promise<boolean> {
+  const r = await db.query(
+    `UPDATE work SET state = 'queued', lease_owner = NULL, lease_until = NULL, attempts = attempts - 1
+     WHERE id = $1 AND lease_owner = $2 AND state = 'running'`,
+    [id, workerId],
+  );
+  return (r.rowCount ?? 0) > 0;
 }
 
 /** Cancels an item. A queued item ends at once. A running item learns it on its next heartbeat. */

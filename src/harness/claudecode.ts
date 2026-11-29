@@ -172,6 +172,10 @@ export interface RunnerOptions {
   // Claude OAuth credential (bedrock flags cleared). Only meaningful for local-exec (the pod
   // carries both credential sets); undefined leaves the process env's backend as-is.
   backend?: BackendMode;
+  /** Settings every run of this runner is given by name, on top of the backend's own: for example the
+   *  address of an inference gateway. They reach the harness even when it runs as its own user. They
+   *  must not hold a cloud credential. Unset changes nothing (v1). */
+  harnessEnv?: Record<string, string>;
 }
 
 /** The brain auth backend for a turn (backend-*): the Claude subscription (OAuth) or AWS Bedrock. */
@@ -377,7 +381,8 @@ export class Runner implements TurnRunner {
         this.o.backend,
         req.configHome ?? this.o.configHome ?? CONFIG_HOME,
       );
-      const env = req.cli && !req.lean ? withCli(base, req.cli) : base;
+      const given = this.o.harnessEnv ?? {};
+      const env = { ...(req.cli && !req.lean ? withCli(base, req.cli) : base), ...given };
       // History is no longer shared between people (D-THREAD-HISTORY): each person's login keeps
       // its own sessions, so `shareConversationHistory` is not called for a per-person turn.
       let turnReq = req;
@@ -393,7 +398,7 @@ export class Runner implements TurnRunner {
       // and what this run is given — its login's folder, the turn's own `tonoman` credential — is
       // handed over by name, not picked out of the worker's environment (TURNUSER-ONLY-WHAT-IT-NEEDS).
       // It goes to its folder itself, AFTER it has become the user: the worker does not go there first.
-      const start = commandFor(req.runAs, bin, this.localArgs(turnReq), env, { ...runOnly(env), ...(req.cli && !req.lean ? req.cli.env : {}) }, req.cwd);
+      const start = commandFor(req.runAs, bin, this.localArgs(turnReq), env, { ...runOnly(env), ...given, ...(req.cli && !req.lean ? req.cli.env : {}) }, req.cwd);
       const hold = await runBegan(req.runAs);
       release = hold.release;
       try {

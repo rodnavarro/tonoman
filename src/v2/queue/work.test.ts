@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { makeTestDb, type TestDb } from "../db/testdb";
 import { migrate } from "../db/migrations";
-import { enqueueWork, claimWork, heartbeatWork, finishWork, cancelWork, getWork, MAX_ATTEMPTS } from "./work";
+import { enqueueWork, claimWork, releaseWork, heartbeatWork, finishWork, cancelWork, getWork, MAX_ATTEMPTS } from "./work";
 
 let t: TestDb;
 beforeAll(async () => {
@@ -83,6 +83,16 @@ describe("lease and heartbeat", () => {
     expect(await claimWork(t.pool, { poolId: "p1", workerId: "w9" })).toBeNull();
     const w = await getWork(t.pool, id);
     expect(w).toMatchObject({ state: "failed", error: "worker_lost", attempts: MAX_ATTEMPTS });
+  });
+});
+
+describe("release", () => {
+  it("gives the item back, with its attempt not counted", async () => {
+    const id = await enqueueWork(t.pool, { kind: "job", poolId: "p1", payload: {} });
+    await claimWork(t.pool, { poolId: "p1", workerId: "w1" });
+    expect(await releaseWork(t.pool, id, "w2")).toBe(false);
+    expect(await releaseWork(t.pool, id, "w1")).toBe(true);
+    expect(await claimWork(t.pool, { poolId: "p1", workerId: "w2" })).toMatchObject({ id, attempt: 1 });
   });
 });
 

@@ -61,7 +61,8 @@ All ids are text (UUID or the channel's own key). All times are `timestamptz`.
 - `conversation (id, agent_id, pool_id, channel, ready_at, lease_owner, lease_until, open_turn_id)`: `id` is the v1 conversation key. One row per conversation. `lease_*` is set while a turn of it runs.
 - `message (id, conversation_id, user_id, text, media jsonb, from_system, received_at, turn_id null)`: `turn_id` is set when a turn takes the message.
 - `turn (id, conversation_id, pool_id, user_id, state, attempts, session_key, partial, error, created_at, started_at, ended_at, worker_id)`: `state` is `queued | running | done | cancelled | failed`.
-- `work (id, kind, pool_id, ref_id, state, lease_owner, lease_until, attempts, cancel_requested, payload jsonb, result jsonb, usage jsonb, error, created_at, ended_at)`: `kind` is `turn | skill_run | reload | job`. `state` is `queued | running | done | cancelled | failed`. The claim reads this table only.
+- `work (id, kind, pool_id, ref_id, state, lease_owner, lease_until, attempts, cancel_requested, payload jsonb, result jsonb, usage jsonb, error, created_at, started_at, ended_at)`: `kind` is `turn | skill_run | reload | job`. `state` is `queued | running | done | cancelled | failed`. The claim reads this table only.
+- `job (id, pool_id, agent_id, idempotency_key, request_hash, work_id, metadata jsonb, created_at)`: one row per `POST /v1/jobs`. `(pool_id, idempotency_key)` is unique. The job's state, result and usage are read from its `work` row.
 - `run_event (id bigserial, work_id, seq, at, kind, body jsonb)`: the trace. `kind` is `text | tool | done | error | usage | prompt`.
 - `schedule (id, agent_id, pool_id, skill, cron, tz, next_run_at, last_work_id, enabled)`
 - `skill_run (id, schedule_id null, agent_id, skill, state, created_at, ended_at)`
@@ -220,6 +221,7 @@ A runtime that is not enrolled in Cloud reads its pools and agents from one JSON
 | `TONOMAN_WORKER_SLOTS` | work items at once; default 2 |
 | `TONOMAN_INFERENCE` | `bedrock` or `anthropic`: the harness reaches the model through the gateway. `subscription`: the harness uses the Claude login in its home, as v1 does (`D-LOGIN-IN-CHANNEL`), and the gateway is not used. |
 | `TONOMAN_TURN_USERS` | optional (v1 meaning). Empty = the harness runs as the worker's own user. |
+| `TONOMAN_JOB_UID` | the Linux user number a job's harness runs as, when `TONOMAN_TURN_USERS=on`; default `20000` |
 
 **What the worker gives the harness.** The work item carries a gateway token (`issueToken` in `src/v2/gateway/gateway.ts`), made by runtime-api at claim time. The harness environment is allowlisted, and gets:
 - Bedrock: `CLAUDE_CODE_USE_BEDROCK=1`, `CLAUDE_CODE_SKIP_BEDROCK_AUTH=1`, `ANTHROPIC_BEDROCK_BASE_URL=$TONOMAN_API_URL/v1/llm/bedrock`, `AWS_REGION` (any value; the gateway signs for its own region), `ANTHROPIC_MODEL`, `ANTHROPIC_CUSTOM_HEADERS="x-tonoman-gateway-token: <token>"`.
@@ -227,3 +229,5 @@ A runtime that is not enrolled in Cloud reads its pools and agents from one JSON
 - Never an AWS credential, a database URL or a pool token.
 
 Checked with Claude Code 2.1.332: in Bedrock mode it sends `ANTHROPIC_CUSTOM_HEADERS` and `POST <base>/model/<model id, not encoded>/invoke-with-response-stream`. It also sends `GET <base>/inference-profiles` without the header; the gateway answers it `401`, and Claude Code goes on.
+
+**Subscription mode.** With `TONOMAN_INFERENCE=subscription` the harness gets the model name and, when the worker has one, `CLAUDE_CODE_OAUTH_TOKEN`. It gets nothing else. Its login folder is `$CLAUDE_CONFIG_DIR`, or `$HOME/.claude`, so a worker that is not root can write it.

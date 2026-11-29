@@ -1,0 +1,61 @@
+// The worker's side of hop 1 (docs/v2/contract.md): plain HTTP calls to runtime-api.
+export interface WorkItem {
+  id: string;
+  kind: string;
+  attempt: number;
+  lease_until: string;
+  payload: unknown;
+}
+export interface WorkResult {
+  state: "done" | "cancelled" | "failed";
+  result?: unknown;
+  usage?: unknown;
+  error?: string;
+}
+
+/** The worker no longer owns the item: its lease ran out, or another worker has it. */
+export class LeaseLost extends Error {
+  constructor() {
+    super("lease lost");
+  }
+}
+
+export class ApiClient {
+  workerId: string | null = null;
+  constructor(private readonly base: string, private readonly token: string) {}
+
+  private headers(): Record<string, string> {
+    return { authorization: `Bearer ${this.token}`, "content-type": "application/json", ...(this.workerId ? { "x-worker-id": this.workerId } : {}) };
+  }
+
+  private async call(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
+    const r = await fetch(this.base.replace(/\/+$/, "") + path, { method, headers: this.headers(), body: body === undefined ? undefined : JSON.stringify(body), signal });
+    if (r.status === 409) throw new LeaseLost();
+    if (!r.ok && r.status !== 204) throw new Error(`runtime-api ${method} ${path}: ${r.status} ${await r.text().catch(() => "")}`);
+    return r;
+  }
+
+  async hello(version: string, slots: number): Promise<void> {
+    const r = await this.call("POST", "/v1/workers/hello", { version, slots });
+    this.workerId = ((await r.json()) as { workerId: string }).workerId;
+  }
+
+  /** Long-poll for one item. Returns null when none came (204) or the signal aborted. */
+  async poll(waitSeconds: number, signal: AbortSignal): Promise<WorkItem | null> {
+    try {
+      const r = await this.call("GET", `/v1/work?wait=${waitSeconds}`, undefined, signal);
+      return r.status === 204 ? null : ((await r.json()) as WorkItem);
+    } catch (e) {
+      if (signal.aborted) return null;
+      throw e;
+    }
+  }
+
+  async heartbeat(id: string): Promise<{ cancel: boolean }> {
+    return (await (await this.call("POST", `/v1/work/${id}/heartbeat`, {})).json()) as { cancel: boolean };
+  }
+
+  async result(id: string, r: WorkResult): Promise<void> {
+    await this.call("POST", `/v1/work/${id}/result`, r);
+  }
+}
