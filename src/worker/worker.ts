@@ -56,6 +56,7 @@ import {
 } from "../statusline";
 import { httpAuthOps, looksLoggedIn } from "../authflow";
 import * as gate from "./authgate";
+import { admit, type AdmitDeps } from "./admit";
 import { threadModels, perAgentConversation } from "./threadmodels";
 import * as secondbrain from "./secondbrain";
 import { brainCredential, makesBrains, type LegacySource } from "../brains/credential";
@@ -586,7 +587,7 @@ async function startBrains(): Promise<{ registry: ReturnType<typeof registryClie
 
 /** One wired agent: the roster row, its channel, its harness, and the second-brain note the turn
  *  is given. The runner is kept alongside `run` because the model knob (`!model`) lives on it. */
-interface Wired {
+export interface Wired {
   cfg: AgentConfig;
   conn: Connector;
   context?: string;
@@ -1027,7 +1028,7 @@ export function servesAgent(only: Set<string>, names: string[]): boolean {
   return false;
 }
 
-function wire(cfg: Config, only: Set<string> = new Set()): Map<string, Wired> {
+export function wire(cfg: Config, only: Set<string> = new Set()): Map<string, Wired> {
   const harnesses = defaultHarnesses();
   const out = new Map<string, Wired>();
   for (const a of cfg.agents ?? []) {
@@ -1180,122 +1181,35 @@ export async function registerBuiltinSkills(): Promise<void> {
   }
 }
 
-export async function run(
-  cfg: Config,
-  o: WorkerOptions,
-  signal: AbortSignal,
-  /** Re-fetch the roster from the same control plane the boot used, applying the same env overrides.
-   *  Provided by the CLI; when absent (a test, or a caller that opts out) the worker serves the boot
-   *  roster forever, exactly as it did before live reload. */
-  reloadRoster?: () => Promise<Config>,
-): Promise<void> {
-  const only = agentsAllowed(process.env.TONOMAN_AGENTS);
-  if (only.size > 0) {
-    console.log(`worker: serving only ${[...only].join(", ")} (TONOMAN_AGENTS)`);
-  }
-  // Register the built-in Skill catalogue before serving, so the Hub reads what this code actually
-  // loaded (version, requires, configSchema) rather than the seed's placeholder. Best-effort.
-  await registerBuiltinSkills();
-  const wired = wire(cfg, only);
-  if (wired.size === 0) {
-    // Loudly: a worker with no connectors looks perfectly healthy while answering nobody.
-    console.error("worker: NO agents have a usable channel binding — nothing will be answered.");
-  }
+const DISABLED_NOTE = "flow_property enabled=false";
+const DISCONNECTED_NOTE = "the Plaud account was disconnected";
+const SCHEDULE_OFF_NOTE = "the skill's schedule is switched off";
 
-  // Where connected-account credentials live, decided once, here. Cloud when there is a registry
-  // to talk to; the volume otherwise, so a self-hosted install does not change by upgrading.
-  //
-  // The guid lookup is the whole reason this is installed at boot rather than resolved per call:
-  // the API addresses secrets by agent and derives the TENANT itself, so a worker can never name a
-  // tenant it does not belong to. An agent with no guid has no registry, and falls through to the
-  // volume rather than failing.
-  const store = tokenstore.chooseStore(process.env, (name) => wired.get(name)?.cfg.guid);
-  tokenstore.useStore(store);
-  console.log(`worker: connected-account credentials live in ${store.where}`);
-
-  /** Pull every granted source and refresh the agent's context note.
-   *
-   *  Run once before serving, then on a timer. The timer is not a nicety: the whole point of the
-   *  voice flow is that a meeting recorded minutes ago is something the agent can talk about, and a
-   *  checkout taken only at boot would mean the answer is "I don't know" until somebody restarts a
-   *  pod. */
-  // Brains are on when the worker has a registry to ask; decided before the first sync below.
-  const brainsOn = !!process.env.TONOMANCLOUD_API_URL && process.env.TONOMAN_BRAINS !== "off";
-  const syncAll = async (): Promise<void> => {
-    // Whose sources these are, for the brains adopted from them (BRAIN-REACHED-WITH-ITS-OWN-CREDENTIAL).
-    legacySources = [...wired.values()].flatMap((a) =>
-      (a.cfg.secondbrain ?? [])
-        .map((s) => ({ id: s.id, tenant: a.cfg.tenant ?? "", repoUrl: s.repo_url, branch: s.branch, subpath: s.subpath, secretRef: s.secret_ref ?? "", guid: a.cfg.guid, readOnly: s.read_only }))
-        .filter((s) => s.tenant && s.secretRef),
-    );
-    for (const [name, a] of wired) {
-    const sources = (a.cfg.secondbrain ?? []).map((s) => ({
-      id: s.id,
-      label: s.label,
-      repoUrl: s.repo_url,
-      branch: s.branch,
-      subpath: s.subpath,
-      authKind: s.auth_kind,
-      secretRef: s.secret_ref,
-      readOnly: s.read_only,
-    }));
-      if (sources.length === 0) continue;
-      const ready = await secondbrain
-        .sync(sources, {
-          root: path.join(process.env.TONOMAN_STATE_ROOT ?? "/root/.tonoman", "secondbrain", name),
-          // Bound to THIS agent, because a `registry:` ref is scoped to the agent that owns it —
-          // resolving one without saying whose is the cross-tenant read the scheme exists to avoid.
-          resolveRef: (ref) => resolveRef(ref, a.cfg.guid),
-          // Quiet on the timer: one line per source per minute is noise, and a failure still logs.
-          log: (s) => {
-            if (!a.context || /failed/.test(s)) console.log(s);
-          },
-        })
-        .catch((e) => {
-          console.error(`worker: ${name} second-brain sync failed: ${(e as Error).message}`);
-          return [] as { dir: string; label: string }[];
-        });
-      a.context = secondbrain.contextNote(
-        ready,
-        a.cfg.timezone ?? "UTC",
-        (a.cfg.credentials ?? []).map((c) => ({
-          kind: c.kind,
-          alias: c.alias,
-          label: c.label,
-          status: c.status,
-        })),
-        a.cfg.displayName ?? "",
-        brainsOn,
-      );
-      // Its skills, and what each copy's tools use, by label — so a person can say "my work calendar"
-      // and a job can name "Team Plaud", and the agent calls the tool the same way either way.
-      const skills = skillsNote(a.cfg, (n) => getSkill(n)?.description);
-      if (skills) a.context = `${a.context}\n\n${skills}`;
-    }
+/** What `buildTurnDeps` needs from whoever runs the worker. v1 runs it under Temporal and v2 under
+ *  runtime-api, so the one thing that differs comes in here and everything else is the same code. */
+export interface TurnDepsCtx {
+  cfg: Config;
+  signal: AbortSignal;
+  only: Set<string>;
+  wired: Map<string, Wired>;
+  store: ReturnType<typeof tokenstore.chooseStore>;
+  /** Starts a turn on the platform's own words, for `user`, in `conversation` (a Skill's steer). */
+  ask(agent: string, conversation: string, user: string, text: string, drewOn?: string[]): Promise<void>;
+  /** Starts the run of a Skill on one item. Throws `WorkflowExecutionAlreadyStartedError` when that run already exists. */
+  startSkill(workflowId: string, run: Record<string, unknown>): Promise<void>;
+  /** The schedules a skill needs. v1 keeps them in Temporal. v2 keeps them in the `schedule` table (later). */
+  schedules: {
+    ensureDrop(name: string): Promise<void>;
+    ensureVoice(name: string, v: VoiceConfig): Promise<void>;
+    ensureAgenda(name: string): Promise<void>;
+    pauseVoice(name: string, why: string): Promise<void>;
   };
+}
 
-  await syncAll();
-  const syncEvery = Number(process.env.SECONDBRAIN_SYNC_SECONDS ?? 60) * 1000;
-  // One sync at a time. A first clone of a large wiki takes longer than the interval, so the timer
-  // fired again into a checkout git was still building and the two processes collided on
-  // `.git/shallow.lock` — reported as "failed to sync" for a repository that was in fact fine.
-  // Skipping a tick is free; the next one is a minute away.
-  // One background mutation of `wired` at a time. syncAll clones checkouts and reads `a.cfg`; reload
-  // (below) swaps `a.cfg` and rebuilds runners. Sharing one flag keeps a reload from swapping config
-  // out from under a clone mid-iteration, and keeps two clones off the same `.git/shallow.lock` (the
-  // collision that first taught the guard). A skipped tick is free; the next is a minute away.
-  let busy = false;
-  const syncTimer = setInterval(() => {
-    if (busy) return;
-    busy = true;
-    void syncAll()
-      .catch(() => {})
-      .finally(() => {
-        busy = false;
-      });
-  }, syncEvery);
-  signal.addEventListener("abort", () => clearInterval(syncTimer), { once: true });
-
+/** Builds what a turn needs (`makeActivities(deps)`): the roster's agents, the connectors' send side,
+ *  brains, voice, status lines. The v1 worker and the v2 worker both call it. */
+export async function buildTurnDeps(ctx: TurnDepsCtx) {
+  const { cfg, signal, only, wired, store } = ctx;
   // Open (or reuse) a DM and return the connector's conversation key. Shared by the wake endpoint
   // and by the voice flow — both need to address a person the agent has no inbound message from.
   const dmFor = async (name: string, userId: string): Promise<string | undefined> => {
@@ -1307,11 +1221,6 @@ export async function run(
     const channel = j.channel?.id;
     return channel ? `${a.cfg.slack?.team_id ?? ""}/${channel}` : undefined;
   };
-
-  // The Temporal client is needed by the activities (a woken turn is a signal), so it is created
-  // before them rather than alongside the worker.
-  const conn = await Connection.connect({ address: o.address });
-  const client = new Client({ connection: conn, namespace: o.namespace });
 
   // The git push credential, resolved once at boot. Held in memory only; the checkout's remote on
   // disk stays credential-free.
@@ -1719,6 +1628,58 @@ export async function run(
     };
   };
 
+  /** Tell the registry what this agent's — or this PERSON's — inference credential is now worth.
+   *
+   *  TWO ROUTES, because they answer two different questions. A shared agent has one login and one
+   *  `auth_state`; a per-person agent's login belongs to a person, and writing one person's outcome
+   *  to the agent row marked the whole agent `error` in the Hub while everybody else went on
+   *  answering perfectly. So the per-person case reports against the PRINCIPAL instead, and the
+   *  agent row is left alone.
+   *
+   *  The per-person route is BEST-EFFORT and never throws: it is called from a login gate and from
+   *  the tail of a failed turn, and neither of those should acquire a new way to fail because the
+   *  Hub is briefly unreachable. (The agent-level route keeps throwing — its one caller catches, and
+   *  the gate wants to know.) It also only ever UPDATES a principal the tenant already knows, and
+   *  answers 404 for somebody it does not — which is why every caller registers the person first. */
+  const reportAuthState = async (
+    name: string,
+    state: "ok" | "error" | "expired" | "unconfigured",
+    user?: string,
+    forProvider?: InferenceProvider,
+  ): Promise<void> => {
+    const a = wired.get(name);
+    const api = process.env.TONOMANCLOUD_API_URL;
+    if (!a?.cfg.guid || !api) return; // a file roster has no registry to tell
+    const provider = providerOf(a.cfg);
+    // A login or turn that started on the provider the agent has since been switched away from:
+    // its outcome is about a login nobody uses now, and must not move the new badge.
+    if (!gate.outcomeIsCurrent(forProvider, provider)) {
+      console.log(`worker: ${name} dropped a late ${forProvider} ${state} — the agent now runs on ${provider}`);
+      return;
+    }
+
+    const token = process.env.TONOMANCLOUD_API_TOKEN ?? "";
+
+    if (a.cfg.inference_mode === "per_user") {
+      // Nobody to attribute it to: a per-person outcome with no person is not an agent-level fact,
+      // and writing it as one is the bug this branch exists to prevent.
+      if (!user) return;
+      const r = await postAuthState({ api, token, guid: a.cfg.guid, state, provider, user });
+      // 404 is "this person is not registered with the tenant yet", which is information rather than
+      // a fault — still said out loud, because it means a login outcome went unrecorded.
+      if (!r.ok) console.error(`worker: ${name} auth-state for ${user} -> ${state} ${r.error ?? `returned HTTP ${r.status}`}`);
+      else console.log(`worker: ${name} auth_state[${user}] -> ${state} (${provider})`);
+      return;
+    }
+
+    const r = await postAuthState({ api, token, guid: a.cfg.guid, state, provider });
+    if (!r.ok) throw new Error(`auth-state ${r.error ?? r.status}`);
+    // Reflect it locally too, so the very next message is not gated again while the roster
+    // cache is still warm.
+    a.cfg.auth_state = state === "ok" ? "ok" : state === "expired" ? "expired" : "error";
+    console.log(`worker: ${name} auth_state -> ${state} (${provider})`);
+  };
+
   const deps = {
     transcriptionMeter: transcriptionMeterFor,
     agent: (name: string) => wired.get(name),
@@ -1917,14 +1878,7 @@ export async function run(
     ask: async (name: string, user: string, text: string, drewOn?: string[]) => {
       const conv = await voiceConversation(name, user);
       if (!conv) return;
-      await client.workflow.signalWithStart(conversationWorkflow, {
-        workflowId: `${name}:slack:${conv}`,
-        taskQueue: o.taskQueue,
-        args: [{ agent: name, conversation: conv, channel: "slack" }],
-        signal: messageSignal,
-        // The platform's words (a recap steer), for `user` and on their subscription — not typed by them.
-        signalArgs: [{ text, user, ts: String(Date.now()), fromSystem: true, ...(drewOn?.length ? { drewOn } : {}) }],
-      });
+      await ctx.ask(name, conv, user, text, drewOn);
     },
     // Inference on the AGENT'S OWN provider — a headless harness turn, captured not posted. The
     // recap is the agent reasoning about the meeting on its own subscription, which is why this runs
@@ -2173,18 +2127,6 @@ export async function run(
       deps.skillRun.close(name, meetingRecap.name, recordingKey(id), "done", undefined, { summary }, instance === meetingRecap.name ? undefined : instance),
   });
 
-  let skillPlane: CapabilityPlane | undefined;
-  try {
-    skillPlane = await startCapabilityPlane(deps as unknown as Parameters<typeof startCapabilityPlane>[0]);
-    (deps as { skillPlane?: CapabilityPlane }).skillPlane = skillPlane;
-    console.log(`worker: capability plane listening on ${skillPlane.url}`);
-    signal.addEventListener("abort", () => void skillPlane?.close());
-  } catch (e) {
-    console.error(`worker: capability plane failed to start: ${String(e)}`);
-  }
-
-  const activities = makeActivities(deps);
-
   // Auto-register a Slack person into Tonoman Cloud the moment they connect an integration. The
   // connect path (Claude/Plaud login) already existed; what was missing was the write that makes a
   // NEW user real to the tenant — so a genuinely new person was neither RECOGNISED by the agent
@@ -2347,26 +2289,20 @@ export async function run(
       const who = instance ? `${name}~${instance}` : name;
       const wfId = user ? `skill:${who}:${user}:${key}` : `skill:${who}:${key}`;
       try {
-        await client.workflow.start(runSkillWorkflow, {
-          workflowId: wfId,
-          taskQueue: o.taskQueue,
-          args: [
-            {
-              agent: name,
-              skill,
-              ...(instance ? { instance } : {}),
-              itemKey: key,
-              recordingId: item,
-              version: tdef.version,
-              notify: user ?? "",
-              user,
-              force,
-              // `command` is the default because the two callers of this function are `!skill` and
-              // the Hub endpoint; a schedule starts the workflow directly and says so itself.
-              trigger: how?.trigger ?? "command",
-              requestedBy: how?.requestedBy,
-            },
-          ],
+        await ctx.startSkill(wfId, {
+          agent: name,
+          skill,
+          ...(instance ? { instance } : {}),
+          itemKey: key,
+          recordingId: item,
+          version: tdef.version,
+          notify: user ?? "",
+          user,
+          force,
+          // `command` is the default because the two callers of this function are `!skill` and
+          // the Hub endpoint; a schedule starts the workflow directly and says so itself.
+          trigger: how?.trigger ?? "command",
+          requestedBy: how?.requestedBy,
         });
         // The workflow id goes back to the caller (W4): it is the one handle the Hub can use to
         // follow the run it just started, and it was being computed here and thrown away.
@@ -2475,7 +2411,7 @@ export async function run(
     disconnectLorealistar: async (name, user) => {
       if (!user) return "I don't know who is asking.";
       await drops.disconnect(name, user);
-      await ensureDropSchedule(name).catch(() => {});
+      await ctx.schedules.ensureDrop(name).catch(() => {});
       return "🔓 I have forgotten your LOREALISTAR login and stopped watching for you. `!connect lorealistar` starts it again.";
     },
     connectIcs: async (name, conversation) => {
@@ -2513,7 +2449,7 @@ export async function run(
       const a = wired.get(name);
       if (a) {
         await wireVoice(name, a);
-        if (!voiceCreds.has(name)) await pauseVoiceSchedule(name, DISCONNECTED_NOTE);
+        if (!voiceCreds.has(name)) await ctx.schedules.pauseVoice(name, DISCONNECTED_NOTE);
       }
       return "Disconnected - I've forgotten your Plaud account and asked Plaud to revoke it. Nothing is polling it any more.";
     },
@@ -2573,7 +2509,7 @@ Record something and I'll pick it up within a couple of minutes - I'll post what
     save: async (name, user, email, password) => {
       const r = await drops.connect(name, user, email, password);
       // The watch starts with the first login, not at the next restart.
-      if (r.ok) await ensureDropSchedule(name).catch((e) => console.error(`worker: ${name} drop schedule failed — ${(e as Error).message}`));
+      if (r.ok) await ctx.schedules.ensureDrop(name).catch((e) => console.error(`worker: ${name} drop schedule failed — ${(e as Error).message}`));
       return r;
     },
     // To that person, privately: what came of trying their login is theirs to hear. Only when no DM
@@ -2638,8 +2574,8 @@ Record something and I'll pick it up within a couple of minutes - I'll post what
         else conns.push(row as (typeof conns)[number]);
         await wireVoice(name, a);
         const v = voiceCreds.get(name);
-        if (v) await ensureVoiceSchedule(name, v);
-        await ensureAgendaSchedule(name).catch(() => {});
+        if (v) await ctx.schedules.ensureVoice(name, v);
+        await ctx.schedules.ensureAgenda(name).catch(() => {});
       }
 
       // What it FOUND, not that it succeeded. "Connected" on its own is the claim that has been
@@ -2696,58 +2632,6 @@ Record something and I'll pick it up within a couple of minutes - I'll post what
     // so the per-principal update that follows is a confirmation rather than the only chance.
     onLogin: (name, user, loginProvider) =>
       autoRegisterMember(name, user, gate.registrationAfterLogin(loginProvider, providerOf(wired.get(name)?.cfg))),
-  };
-
-  /** Tell the registry what this agent's — or this PERSON's — inference credential is now worth.
-   *
-   *  TWO ROUTES, because they answer two different questions. A shared agent has one login and one
-   *  `auth_state`; a per-person agent's login belongs to a person, and writing one person's outcome
-   *  to the agent row marked the whole agent `error` in the Hub while everybody else went on
-   *  answering perfectly. So the per-person case reports against the PRINCIPAL instead, and the
-   *  agent row is left alone.
-   *
-   *  The per-person route is BEST-EFFORT and never throws: it is called from a login gate and from
-   *  the tail of a failed turn, and neither of those should acquire a new way to fail because the
-   *  Hub is briefly unreachable. (The agent-level route keeps throwing — its one caller catches, and
-   *  the gate wants to know.) It also only ever UPDATES a principal the tenant already knows, and
-   *  answers 404 for somebody it does not — which is why every caller registers the person first. */
-  const reportAuthState = async (
-    name: string,
-    state: "ok" | "error" | "expired" | "unconfigured",
-    user?: string,
-    forProvider?: InferenceProvider,
-  ): Promise<void> => {
-    const a = wired.get(name);
-    const api = process.env.TONOMANCLOUD_API_URL;
-    if (!a?.cfg.guid || !api) return; // a file roster has no registry to tell
-    const provider = providerOf(a.cfg);
-    // A login or turn that started on the provider the agent has since been switched away from:
-    // its outcome is about a login nobody uses now, and must not move the new badge.
-    if (!gate.outcomeIsCurrent(forProvider, provider)) {
-      console.log(`worker: ${name} dropped a late ${forProvider} ${state} — the agent now runs on ${provider}`);
-      return;
-    }
-
-    const token = process.env.TONOMANCLOUD_API_TOKEN ?? "";
-
-    if (a.cfg.inference_mode === "per_user") {
-      // Nobody to attribute it to: a per-person outcome with no person is not an agent-level fact,
-      // and writing it as one is the bug this branch exists to prevent.
-      if (!user) return;
-      const r = await postAuthState({ api, token, guid: a.cfg.guid, state, provider, user });
-      // 404 is "this person is not registered with the tenant yet", which is information rather than
-      // a fault — still said out loud, because it means a login outcome went unrecorded.
-      if (!r.ok) console.error(`worker: ${name} auth-state for ${user} -> ${state} ${r.error ?? `returned HTTP ${r.status}`}`);
-      else console.log(`worker: ${name} auth_state[${user}] -> ${state} (${provider})`);
-      return;
-    }
-
-    const r = await postAuthState({ api, token, guid: a.cfg.guid, state, provider });
-    if (!r.ok) throw new Error(`auth-state ${r.error ?? r.status}`);
-    // Reflect it locally too, so the very next message is not gated again while the roster
-    // cache is still warm.
-    a.cfg.auth_state = state === "ok" ? "ok" : state === "expired" ? "expired" : "error";
-    console.log(`worker: ${name} auth_state -> ${state} (${provider})`);
   };
 
   /** The wire-time seed of every per-person auth state (W3b), bound to this worker's live roster.
@@ -2815,8 +2699,8 @@ Record something and I'll pick it up within a couple of minutes - I'll post what
       const v = voiceCreds.get(name);
       // wireVoice says WHY in the log; this says it where the person asking can read it.
       if (!v) return "this agent has no voice flow configured yet, so there is nothing to poll with";
-      await ensureVoiceSchedule(name, v);
-      await ensureAgendaSchedule(name).catch(() => {});
+      await ctx.schedules.ensureVoice(name, v);
+      await ctx.schedules.ensureAgenda(name).catch(() => {});
       return undefined;
     },
   };
@@ -2838,6 +2722,180 @@ Record something and I'll pick it up within a couple of minutes - I'll post what
     ? policyGate({ baseUrl: process.env.TONOMANCLOUD_API_URL, token: process.env.TONOMANCLOUD_API_TOKEN ?? "" })
     : undefined;
   const policyNotice = noticeLimiter();
+  // What `admit` needs, from this worker's own state (the gates are in admit.ts).
+  const admitDeps: AdmitDeps<Wired> = {
+    hasAccess,
+    noticeFor,
+    unknownNotice,
+    policies,
+    policyNotice,
+    pastedLogins,
+    looksLikeCode: gate.looksLikeCode,
+    submitPastedCode: (agent, conversation, owner, user, code) => gate.submitPastedCode(authDeps, agent, conversation, owner, user, code),
+    parseCommand: cmds.parse,
+    runCommand: (agent, conversation, cmd, user) => cmds.run(commandDeps, agent, conversation, cmd as cmds.Command, user),
+    hasOwnLogin: async (a, user) => anyExists(await credFilesNow(a.cfg, user)),
+    askLogin: (agent, label, conversation, user, speaker) => gate.ask(authDeps, agent, label, conversation, user, speaker),
+    providerLabelOf: (a) => providerLabel(providerOf(a.cfg)),
+  };
+
+  return { dmFor, voiceCreds, disabledFlows, wireVoice, windowsFor, statusModes, modeFor, lastUsage, models, brainsSys, drops, deps, reportAuthState, forgetSession, commandDeps, lorealistarDeps, icsDeps, authDeps, seedPrincipalAuthStates, plaudDeps, hasAccess, noticeFor, policies, admitDeps };
+}
+
+export async function run(
+  cfg: Config,
+  o: WorkerOptions,
+  signal: AbortSignal,
+  /** Re-fetch the roster from the same control plane the boot used, applying the same env overrides.
+   *  Provided by the CLI; when absent (a test, or a caller that opts out) the worker serves the boot
+   *  roster forever, exactly as it did before live reload. */
+  reloadRoster?: () => Promise<Config>,
+): Promise<void> {
+  const only = agentsAllowed(process.env.TONOMAN_AGENTS);
+  if (only.size > 0) {
+    console.log(`worker: serving only ${[...only].join(", ")} (TONOMAN_AGENTS)`);
+  }
+  // Register the built-in Skill catalogue before serving, so the Hub reads what this code actually
+  // loaded (version, requires, configSchema) rather than the seed's placeholder. Best-effort.
+  await registerBuiltinSkills();
+  const wired = wire(cfg, only);
+  if (wired.size === 0) {
+    // Loudly: a worker with no connectors looks perfectly healthy while answering nobody.
+    console.error("worker: NO agents have a usable channel binding — nothing will be answered.");
+  }
+
+  // Where connected-account credentials live, decided once, here. Cloud when there is a registry
+  // to talk to; the volume otherwise, so a self-hosted install does not change by upgrading.
+  //
+  // The guid lookup is the whole reason this is installed at boot rather than resolved per call:
+  // the API addresses secrets by agent and derives the TENANT itself, so a worker can never name a
+  // tenant it does not belong to. An agent with no guid has no registry, and falls through to the
+  // volume rather than failing.
+  const store = tokenstore.chooseStore(process.env, (name) => wired.get(name)?.cfg.guid);
+  tokenstore.useStore(store);
+  console.log(`worker: connected-account credentials live in ${store.where}`);
+
+  /** Pull every granted source and refresh the agent's context note.
+   *
+   *  Run once before serving, then on a timer. The timer is not a nicety: the whole point of the
+   *  voice flow is that a meeting recorded minutes ago is something the agent can talk about, and a
+   *  checkout taken only at boot would mean the answer is "I don't know" until somebody restarts a
+   *  pod. */
+  // Brains are on when the worker has a registry to ask; decided before the first sync below.
+  const brainsOn = !!process.env.TONOMANCLOUD_API_URL && process.env.TONOMAN_BRAINS !== "off";
+  const syncAll = async (): Promise<void> => {
+    // Whose sources these are, for the brains adopted from them (BRAIN-REACHED-WITH-ITS-OWN-CREDENTIAL).
+    legacySources = [...wired.values()].flatMap((a) =>
+      (a.cfg.secondbrain ?? [])
+        .map((s) => ({ id: s.id, tenant: a.cfg.tenant ?? "", repoUrl: s.repo_url, branch: s.branch, subpath: s.subpath, secretRef: s.secret_ref ?? "", guid: a.cfg.guid, readOnly: s.read_only }))
+        .filter((s) => s.tenant && s.secretRef),
+    );
+    for (const [name, a] of wired) {
+    const sources = (a.cfg.secondbrain ?? []).map((s) => ({
+      id: s.id,
+      label: s.label,
+      repoUrl: s.repo_url,
+      branch: s.branch,
+      subpath: s.subpath,
+      authKind: s.auth_kind,
+      secretRef: s.secret_ref,
+      readOnly: s.read_only,
+    }));
+      if (sources.length === 0) continue;
+      const ready = await secondbrain
+        .sync(sources, {
+          root: path.join(process.env.TONOMAN_STATE_ROOT ?? "/root/.tonoman", "secondbrain", name),
+          // Bound to THIS agent, because a `registry:` ref is scoped to the agent that owns it —
+          // resolving one without saying whose is the cross-tenant read the scheme exists to avoid.
+          resolveRef: (ref) => resolveRef(ref, a.cfg.guid),
+          // Quiet on the timer: one line per source per minute is noise, and a failure still logs.
+          log: (s) => {
+            if (!a.context || /failed/.test(s)) console.log(s);
+          },
+        })
+        .catch((e) => {
+          console.error(`worker: ${name} second-brain sync failed: ${(e as Error).message}`);
+          return [] as { dir: string; label: string }[];
+        });
+      a.context = secondbrain.contextNote(
+        ready,
+        a.cfg.timezone ?? "UTC",
+        (a.cfg.credentials ?? []).map((c) => ({
+          kind: c.kind,
+          alias: c.alias,
+          label: c.label,
+          status: c.status,
+        })),
+        a.cfg.displayName ?? "",
+        brainsOn,
+      );
+      // Its skills, and what each copy's tools use, by label — so a person can say "my work calendar"
+      // and a job can name "Team Plaud", and the agent calls the tool the same way either way.
+      const skills = skillsNote(a.cfg, (n) => getSkill(n)?.description);
+      if (skills) a.context = `${a.context}\n\n${skills}`;
+    }
+  };
+
+  await syncAll();
+  const syncEvery = Number(process.env.SECONDBRAIN_SYNC_SECONDS ?? 60) * 1000;
+  // One sync at a time. A first clone of a large wiki takes longer than the interval, so the timer
+  // fired again into a checkout git was still building and the two processes collided on
+  // `.git/shallow.lock` — reported as "failed to sync" for a repository that was in fact fine.
+  // Skipping a tick is free; the next one is a minute away.
+  // One background mutation of `wired` at a time. syncAll clones checkouts and reads `a.cfg`; reload
+  // (below) swaps `a.cfg` and rebuilds runners. Sharing one flag keeps a reload from swapping config
+  // out from under a clone mid-iteration, and keeps two clones off the same `.git/shallow.lock` (the
+  // collision that first taught the guard). A skipped tick is free; the next is a minute away.
+  let busy = false;
+  const syncTimer = setInterval(() => {
+    if (busy) return;
+    busy = true;
+    void syncAll()
+      .catch(() => {})
+      .finally(() => {
+        busy = false;
+      });
+  }, syncEvery);
+  signal.addEventListener("abort", () => clearInterval(syncTimer), { once: true });
+
+  // The Temporal client is needed by the activities (a woken turn is a signal), so it is created
+  // before them rather than alongside the worker.
+  const conn = await Connection.connect({ address: o.address });
+  const client = new Client({ connection: conn, namespace: o.namespace });
+
+  const { dmFor, voiceCreds, disabledFlows, wireVoice, windowsFor, statusModes, modeFor, lastUsage, models, brainsSys, drops, deps, reportAuthState, forgetSession, commandDeps, lorealistarDeps, icsDeps, authDeps, seedPrincipalAuthStates, plaudDeps, hasAccess, noticeFor, policies, admitDeps } = await buildTurnDeps({
+    cfg,
+    signal,
+    only,
+    wired,
+    store,
+    ask: async (name, conv, user, text, drewOn) => {
+      await client.workflow.signalWithStart(conversationWorkflow, {
+        workflowId: `${name}:slack:${conv}`,
+        taskQueue: o.taskQueue,
+        args: [{ agent: name, conversation: conv, channel: "slack" }],
+        signal: messageSignal,
+        // The platform's words (a recap steer), for `user` and on their subscription - not typed by them.
+        signalArgs: [{ text, user, ts: String(Date.now()), fromSystem: true, ...(drewOn?.length ? { drewOn } : {}) }],
+      });
+    },
+    startSkill: async (workflowId, run) => {
+      await client.workflow.start(runSkillWorkflow, { workflowId, taskQueue: o.taskQueue, args: [run as unknown as Parameters<typeof runSkillWorkflow>[0]] });
+    },
+    schedules: { ensureDrop: ensureDropSchedule, ensureVoice: ensureVoiceSchedule, ensureAgenda: ensureAgendaSchedule, pauseVoice: pauseVoiceSchedule },
+  });
+
+  let skillPlane: CapabilityPlane | undefined;
+  try {
+    skillPlane = await startCapabilityPlane(deps as unknown as Parameters<typeof startCapabilityPlane>[0]);
+    (deps as { skillPlane?: CapabilityPlane }).skillPlane = skillPlane;
+    console.log(`worker: capability plane listening on ${skillPlane.url}`);
+    signal.addEventListener("abort", () => void skillPlane?.close());
+  } catch (e) {
+    console.error(`worker: capability plane failed to start: ${String(e)}`);
+  }
+
+  const activities = makeActivities(deps);
 
   // Interactions are wired per connector below, at construction.
   for (const [name, a] of wired) {
@@ -2922,91 +2980,8 @@ Record something and I'll pick it up within a couple of minutes - I'll post what
     a.abort = ac;
     const pump = (async () => {
       for await (const env of a.conn.receive(ac.signal)) {
-        // Someone without access to the agent reaches nothing (AGENTACCOUNT-ACCESS-IS-GRANTED): not
-        // a command, not a login prompt, not a turn. Checked first, from what the registry granted,
-        // so it costs nothing; they are told their Slack id and whom to ask.
-        if (!(await hasAccess(name, a, env.user, env.identity))) {
-          if (unknownNotice.shouldSay(name, env.conversation, env.user)) {
-            const text = noticeFor(name, a, env.user);
-            const conn = a.conn as SlackConnector;
-            const privately = await conn.postEphemeral?.(env.conversation, env.user, text).catch(() => false);
-            if (!privately) await a.conn.reply(env.conversation).send(text).catch(() => {});
-          }
-          console.log(`worker: ${name} — ${env.user} has no access to this agent; nothing run`);
-          continue;
-        }
-        // Someone who has not acknowledged the tenant's policies reaches nothing either: one fixed
-        // notice with the link to the Hub, said privately where the channel allows, and no command,
-        // no login prompt, no turn (POLICY-AGENT-GATE).
-        if (policies) {
-          const verdict = await policies.check(name, { slackUserId: env.user });
-          if (!verdict.ok) {
-            if (policyNotice.shouldSay(name, env.conversation, env.user)) {
-              const conn = a.conn as SlackConnector;
-              const privately = await conn.postEphemeral?.(env.conversation, env.user, verdict.notice).catch(() => false);
-              if (!privately) await a.conn.reply(env.conversation).send(verdict.notice).catch(() => {});
-            }
-            console.log(`worker: ${name} — ${env.user} has not acknowledged the tenant's policies; nothing run`);
-            continue;
-          }
-        }
-        // A code pasted into the private conversation a login was offered in completes it, and is
-        // never a turn (TEAMS-PRIVATE-LOGIN).
-        const waiting = pastedLogins.get(`${name}\u0000${env.conversation}`);
-        if (waiting && waiting.until > Date.now() && gate.looksLikeCode(env.text)) {
-          pastedLogins.delete(`${name}\u0000${env.conversation}`);
-          await gate.submitPastedCode(authDeps, name, env.conversation, waiting.owner, env.user, env.text).catch(() => false);
-          continue;
-        }
-        // Commands are answered HERE, before the durability boundary: `!status` is a read of
-        // state this process already holds, and routing it through a workflow would queue it
-        // behind — or interrupt — the very turn it is asking about. They are also answered
-        // before the login gate, so `!help` still works on an agent that cannot yet run turns.
-        const cmd = cmds.parse(env.text);
-        if (cmd) {
-          const out = await cmds.run(commandDeps, name, env.conversation, cmd, env.user).catch((e) => {
-            console.error(`worker: ${name} command ${cmd.name} failed: ${(e as Error).message}`);
-            return `I couldn't run that — ${String((e as Error)?.message ?? e).slice(0, 150)}`;
-          });
-          // Null means it is not one of ours. An unknown `!word` is far more likely to be
-          // ordinary emphasis than a typo'd command, so it falls through to a real turn.
-          if (out !== null) {
-            // An EMPTY string means the command already said its piece another way - `!connect
-            // plaud` posts Block Kit buttons itself. Sending "" on top would post a blank
-            // message under them.
-            if (out !== "") await a.conn.reply(env.conversation).send(out).catch(() => {});
-            continue;
-          }
-        }
-        // Whether inference is ready is a different question per mode. A SHARED agent's login is a
-        // FACT the registry tracks (auth_state), so ask in the channel rather than spend a turn to
-        // discover the same thing. A PER-PERSON agent's is per-speaker — has THIS person signed in
-        // their own subscription yet — which only their credential dir can answer, so here (and only
-        // here) a file check is the right gate: it is a fact about a person, not a probe standing in
-        // for the registry's word about the agent.
-        if (a.cfg.inference_mode === "per_user") {
-          // The provider's own credential file (`auth.json` for codex), in the provider's own tree.
-          const hasOwn = await anyExists(await credFilesNow(a.cfg, env.user));
-          if (!hasOwn) {
-            const asked = await gate
-              .ask(authDeps, name, a.cfg.displayName ?? a.cfg.name ?? name, env.conversation, env.user)
-              .catch((e) => {
-                console.error(`worker: auth prompt failed for ${name}: ${(e as Error).message}`);
-                return false;
-              });
-            if (asked) console.log(`worker: ${name} asked ${env.user} to connect their own ${providerLabel(providerOf(a.cfg))} (per_user)`);
-            continue;
-          }
-        } else if (a.cfg.auth_state && a.cfg.auth_state !== "ok") {
-          const asked = await gate
-            .ask(authDeps, name, a.cfg.displayName ?? a.cfg.name ?? name, env.conversation, undefined, env.user)
-            .catch((e) => {
-              console.error(`worker: auth prompt failed for ${name}: ${(e as Error).message}`);
-              return false;
-            });
-          if (asked) console.log(`worker: ${name} asked for an inference login (auth_state=${a.cfg.auth_state})`);
-          continue;
-        }
+        // The gates before a turn live in `admit` (admit.ts), so the v2 worker runs the same ones.
+        if (!(await admit(admitDeps, name, a, env)).admitted) continue;
         const first: Inbound = {
           text: env.text,
           user: env.user,
@@ -3291,14 +3266,12 @@ Record something and I'll pick it up within a couple of minutes - I'll post what
    *  on `enabled=true` is correct, and resuming a pause somebody made by hand is a restart quietly
    *  undoing an operator's decision. That is how a paused backlog re-enabled itself and published
    *  recaps nobody had approved. */
-  const DISABLED_NOTE = "flow_property enabled=false";
 
   /** The note this worker writes when it pauses a schedule because the account was disconnected.
    *  Like DISABLED_NOTE it is OUR pause, not a person's — reconnecting an account is the explicit
    *  action that undoes it, so `ensureVoiceSchedule` auto-resumes it. Without this, disconnecting
    *  one member (e.g. to switch Plaud accounts) paused the schedule and reconnecting left it paused,
    *  so the poll never ran again and nothing was ever picked up. */
-  const DISCONNECTED_NOTE = "the Plaud account was disconnected";
 
   /** The voice schedule's id, keyed by the agent's STABLE guid rather than its (mutable) name.
    *  Renaming an agent must not re-key its schedule: the old one would be left polling in parallel
@@ -3322,7 +3295,6 @@ Record something and I'll pick it up within a couple of minutes - I'll post what
   /** The note this worker writes when a Skill's schedule is switched off in the registry. OUR pause,
    *  like the two above, so switching it back on resumes it; a pause with any other note is a person's
    *  and is left alone. */
-  const SCHEDULE_OFF_NOTE = "the skill's schedule is switched off";
 
   /** Whether an agent's grant for a Skill has its schedule on. Absent means on. */
   function scheduleOn(name: string, skill: string): boolean {

@@ -16,9 +16,12 @@ export interface PoolConfig {
 export interface AgentConfig {
   id: string;
   pool: string;
-  instructions: string;
+  /** What a job's agent is told. A turn agent may leave it out. */
+  instructions?: string;
   model?: string;
   tools?: boolean;
+  /** The agent's full v1 configuration (the value `wire` takes). With it the agent can take turns. Without it, it is job-only. */
+  config?: Record<string, unknown>;
 }
 export interface RuntimeConfig {
   pools: PoolConfig[];
@@ -37,7 +40,7 @@ export async function readConfig(file: string): Promise<RuntimeConfig> {
     names.add(p.name);
   }
   for (const a of agents) {
-    if (!a.id || typeof a.instructions !== "string") throw new Error(`config: agent "${a.id ?? "?"}" needs an id and instructions`);
+    if (!a.id || (typeof a.instructions !== "string" && !a.config)) throw new Error(`config: agent "${a.id ?? "?"}" needs an id, and instructions or a config`);
     if (!names.has(a.pool)) throw new Error(`config: agent "${a.id}" names the pool "${a.pool}", which is not listed`);
   }
   return { pools, agents };
@@ -59,7 +62,7 @@ export async function applyConfig(db: Pool, cfg: RuntimeConfig, env: NodeJS.Proc
     );
   }
   for (const a of cfg.agents) {
-    const config = { instructions: a.instructions, model: a.model ?? defaultModel ?? null, tools: a.tools === true };
+    const config = { instructions: a.instructions ?? "", model: a.model ?? defaultModel ?? null, tools: a.tools === true, ...(a.config ? { config: a.config } : {}) };
     await db.query(
       `INSERT INTO agent (id, pool_id, config, config_version) VALUES ($1, $2, $3, 1)
        ON CONFLICT (id) DO UPDATE SET pool_id = excluded.pool_id, config = excluded.config,

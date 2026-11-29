@@ -148,7 +148,11 @@ CREATE UNIQUE INDEX work_one_queued_turn ON work (ref_id) WHERE kind = 'turn' AN
 CREATE INDEX message_unread_idx ON message (conversation_id) WHERE turn_id IS NULL;`,
   },
   {
-    id: "0004_cloud_link",
+    id: "0005_message_drew_on",
+    sql: `ALTER TABLE message ADD COLUMN drew_on jsonb;`,
+  },
+  {
+    id: "0006_cloud_link",
     sql: `
 -- Where the push to Cloud stopped, per pool (docs/v2/contract.md, "Hop 2"): the last run_event id and the last run time sent.
 CREATE TABLE cloud_cursor (
