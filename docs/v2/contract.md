@@ -55,13 +55,13 @@ Today `src/worker/worker.ts` runs these steps between a received message and `si
 
 ## The runtime database (`tonoman_runtime`), owned by lane A
 All ids are text (UUID or the channel's own key). All times are `timestamptz`.
-- `pool (id, name, slots_cap, created_at)`
+- `pool (id, name, slots_cap, token_hash, created_at)`: `token_hash` is the sha256 (hex) of the pool's worker token.
 - `worker (id, pool_id, version, slots, last_seen_at)`
 - `agent (id, pool_id, config jsonb, config_version)`: the roster, as runtime-api last pulled it from Cloud.
 - `conversation (id, agent_id, pool_id, channel, ready_at, lease_owner, lease_until, open_turn_id)`: `id` is the v1 conversation key. One row per conversation. `lease_*` is set while a turn of it runs.
 - `message (id, conversation_id, user_id, text, media jsonb, from_system, received_at, turn_id null)`: `turn_id` is set when a turn takes the message.
 - `turn (id, conversation_id, pool_id, user_id, state, attempts, session_key, partial, error, created_at, started_at, ended_at, worker_id)`: `state` is `queued | running | done | cancelled | failed`.
-- `work (id, kind, pool_id, ref_id, state, lease_owner, lease_until, attempts, payload jsonb, created_at)`: `kind` is `turn | skill_run | reload`. The claim reads this table only.
+- `work (id, kind, pool_id, ref_id, state, lease_owner, lease_until, attempts, cancel_requested, payload jsonb, result jsonb, usage jsonb, error, created_at, ended_at)`: `kind` is `turn | skill_run | reload | job`. `state` is `queued | running | done | cancelled | failed`. The claim reads this table only.
 - `run_event (id bigserial, work_id, seq, at, kind, body jsonb)`: the trace. `kind` is `text | tool | done | error | usage | prompt`.
 - `schedule (id, agent_id, pool_id, skill, cron, tz, next_run_at, last_work_id, enabled)`
 - `skill_run (id, schedule_id null, agent_id, skill, state, created_at, ended_at)`
@@ -93,7 +93,7 @@ All ids are text (UUID or the channel's own key). All times are `timestamptz`.
 - **runtime-api → Cloud:** runtime-api holds the Cloud pool credential of each pool it serves (from `/v1/pool/enrol`), sealed in `sealed_credential`. It runs one `sync` loop per pool. So a pool sees only its own agents in Cloud (`POOL-SEES-ONLY-ITS-OWN`), as today, and Cloud needs no new kind of credential.
 
 ## Hop 1: worker ↔ runtime-api (lane A)
-Auth: `Authorization: Bearer <worker token>`.
+Auth: `Authorization: Bearer <worker token>`. After `hello`, a worker sends `x-worker-id: <workerId>` on every other call. A call on an item the worker does not own answers `409 lease_lost`. `GET /healthz` needs no token.
 | Call | Body / answer |
 |---|---|
 | `POST /v1/workers/hello` | `{version, slots}` → `{workerId, roster version}` |
