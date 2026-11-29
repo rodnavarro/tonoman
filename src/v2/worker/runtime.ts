@@ -7,7 +7,7 @@ import type { Config, AgentConfig } from "../../config";
 import { applyDefaults } from "../../config";
 import type { Envelope } from "../../core/contracts";
 import * as tokenstore from "../../worker/tokenstore";
-import { buildTurnDeps, wire } from "../../worker/worker";
+import { buildTurnDeps, wire, startSkillPlane } from "../../worker/worker";
 import { makeActivities, type TurnInput } from "../../worker/activities";
 import { lineTap } from "../../harness/claudecode";
 import type { TurnUsage } from "../../core/contracts";
@@ -17,6 +17,9 @@ import { admit } from "../../worker/admit";
 import { HubConnector } from "../channels/hub";
 import type { ApiClient } from "./client";
 import type { TurnRuntime } from "./turns";
+import type { SkillRuntime } from "./skills";
+import { WorkflowExecutionAlreadyStartedError } from "@temporalio/common";
+import { AlreadyStarted } from "./client";
 
 /** PURE: the Claude session id of a session key. The queue holds the key, so the id comes from it. */
 export function sessionIdOf(key: string): string {
@@ -43,7 +46,7 @@ interface Built {
   activities: ReturnType<typeof makeActivities>;
 }
 
-export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, log: (s: string) => void = () => {}): Promise<TurnRuntime> {
+export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, log: (s: string) => void = () => {}): Promise<TurnRuntime & SkillRuntime> {
   /** What the queue says about the session of the turn that is running. */
   const sessions = new AsyncLocalStorage<{ key: string; resume: boolean }>();
   /** The trace of the turn that is running. */
@@ -70,8 +73,14 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       // A Skill's steer for a person is a message in the queue.
       ask: (agent, conversation, user, text, drewOn) =>
         client.sendMessage({ agent, conversation, channel: wired.get(agent)?.cfg.channel ?? "slack", user, text, fromSystem: true, drewOn }),
-      startSkill: async () => {
-        throw new Error("the v2 worker does not run Skills yet");
+      // A Skill run started from a turn (a `!skill` command) is a work item. v1 tells "already started" by this error class.
+      startSkill: async (workflowId, run) => {
+        try {
+          await client.startSkillRun(workflowId, run);
+        } catch (e) {
+          if (e instanceof AlreadyStarted) throw new WorkflowExecutionAlreadyStartedError("already started", workflowId, "skill");
+          throw e;
+        }
       },
       schedules: { ensureDrop: async () => {}, ensureVoice: async () => {}, ensureAgenda: async () => {}, pauseVoice: async () => {} },
     });
@@ -101,6 +110,8 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       // by its key. It is rare, and costs one more repair.
       resetSession: async (_agent: string, key: string) => ({ id: sessionIdOf(`${queueKey(key)}:${Date.now()}`), isNew: true }),
     };
+    // The plane a Skill run spawns its CLI through, as v1 starts it.
+    await startSkillPlane(deps, signal);
     log(`roster ${roster.version}: ${wired.size} agent(s) can take turns`);
     return { version: roster.version, wired, admitDeps: b.admitDeps, activities: makeActivities(deps as typeof b.deps) };
   };
@@ -135,5 +146,9 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     async postNotice(input) {
       return (await current()).activities.postNotice(input);
     },
+    async skillActs() {
+      return (await current()).activities as unknown as Awaited<ReturnType<SkillRuntime["skillActs"]>>;
+    },
+    startSkillRun: (workflowId, run) => client.startSkillRun(workflowId, run),
   };
 }

@@ -36,7 +36,16 @@ spec:
             - { name: TONOMAN_INFERENCE, value: {{ $.Values.inference.mode | quote }} }
             - { name: TONOMAN_TURN_USERS, value: {{ $.Values.worker.turnUsers | quote }} }
             - { name: HOME, value: /home/tonoman }
+            - { name: TONOMAN_ALIVE_FILE, value: /tmp/tonoman-alive }
             - { name: TONOMAN_HOMES_ROOT, value: /home/tonoman/homes }
+          {{- if $.Values.worker.liveness.enabled }}
+          livenessProbe:
+            exec: { command: ["node", "/opt/tonoman/dist/cli.js", "worker", "--v2", "--alive", {{ $.Values.worker.liveness.aliveMaxAgeSeconds | quote }}] }
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          {{- end }}
           resources: {{- toYaml $.Values.worker.resources | nindent 12 }}
           volumeMounts:
             - { name: homes, mountPath: /home/tonoman }

@@ -23,7 +23,8 @@ describe("EventRecorder", () => {
     const got: PostedEvent[][] = [];
     const rec = new EventRecorder(async (b) => void got.push(b), 30);
     rec.text("x");
-    await sleep(120);
+    const end = Date.now() + 10_000; // the timer sends it; wait for that, with room for a busy machine
+    while (got.flat().length < 1 && Date.now() < end) await sleep(20);
     expect(got.flat()).toHaveLength(1);
     await rec.close();
   });

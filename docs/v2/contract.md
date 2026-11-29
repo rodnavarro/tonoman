@@ -134,6 +134,8 @@ Auth: the pool's Cloud credential (see Credentials). All calls go out from runti
 
 **Schedules (read only).** The Hub shows the runtime schedules. The source of a schedule is the agent's skills in Cloud; runtime-api fills its `schedule` table from the roster. Like a trace, the Hub asks: Cloud queues an item `schedules_request` `{requestId}` and runtime-api answers with `POST /v1/runtime/traces/:requestId` and `{schedules: [{id, agent, skill, cron, tz, nextRunAt, lastRunAt, lastState, enabled}]}`. Cloud keeps no copy.
 
+**One cloud-api process (until #380).** The waiting `sync` polls, the pending trace and schedule requests, and the Hub's SSE listeners live in the memory of one cloud-api process. With two or more replicas, a reply that reaches another replica never reaches an open stream, and a wake-up on another replica reaches a waiting poll only at its 5 s recheck. #380 solves this with Postgres LISTEN/NOTIFY. Until then, run one cloud-api replica.
+
 **Traces stay in the runtime database.** To show one, the Hub asks Cloud. Cloud puts a trace request in the queue that `sync` answers, and the waiting long-poll returns at once. runtime-api answers with `POST /v1/runtime/traces/:requestId`. Cloud keeps no copy.
 
 ## Jobs an app starts and waits for (#381 in Tonoman Cloud)
@@ -275,6 +277,16 @@ A run is one work item. Its trace is the `run_event` rows that the worker posted
 - A `turn` item: the worker reads the roster (`GET /v1/roster`, again when its version changes), builds the agents with `wire()` and the turn deps with `buildTurnDeps()` (`src/worker/worker.ts`; v1 calls the same function), then: `admit()` (a message it stops ends the item `done` with no turn), then `runTurn` inside `runInTurn`, then `POST /v1/work/:id/result`. A cancel (from a heartbeat) aborts the turn code. A turn that throws tells the channel (as v1's workflow does) and ends `failed`. A turn runs at most 20 minutes.
 - Sessions: the queue owns them. The turn code asks for a session by its v1 key. The worker answers from the payload: the id comes from `sessionKey` (a hash of it, in the shape of a UUID), and `isNew` is `!resume`.
 - A `notice` item: the worker posts `RESTART_NOTE` (`src/turnfailure.ts`) to the conversation through the agent's connector, and ends the item `done`.
-- Not yet: `skill_run` items, and filling the `schedule` table.
+- Not yet: filling the `schedule` table from the roster.
 
 **Events of a turn.** A turn posts the same kinds as a job, through the same recorder: `prompt` (the whole prompt the harness got), `text`, `tool`, `usage`, `done`, `error`. For Claude Code, a `tool` event has `{tool, input, output, isError, inputCut, outputCut}`: one event for each call, made when the tool answers (a call that never answers is recorded at the end, with `output: null`). Input and output are cut at 8,000 characters. For another harness, a `tool` event has `{tool, input: <preview>, output: null}`. A turn shows in `GET /v1/runs` with `kind: "turn"` and the agent from its payload. Its `usage` is the usage of the turn.
+
+## `wait` and liveness
+- `wait` on `GET /v1/work` and `GET /v1/jobs/:id` is a whole number of seconds from 0 to 30. No `wait` means 0. Anything else (`31`, `-1`, `abc`, `1.5`) answers `400 bad_request`. The check runs before any lookup.
+- Worker liveness: the worker touches a file each time runtime-api answers it: a poll (a work item or "nothing yet") or the heartbeat of a running item (about each second, so a job of 900 s keeps it fresh): `$TONOMAN_ALIVE_FILE`, else `$HOME/.tonoman-alive`. A worker that cannot reach runtime-api stops touching it. `tonoman worker --v2 --alive <maxAgeSeconds>` starts nothing. It exits 0 when the file is that fresh, 1 when it is older or missing, and 2 for a bad argument. A chart probes it with an exec probe.
+
+## Skill runs on the worker
+The bodies of v1's Skill workflows are plain functions in `src/worker/skillbody.ts` over a `SkillEnv` (the activities, `sleep`, `patched`, starting a run, failures). v1 passes Temporal's own (`workflows.ts`). The v2 worker passes plain ones (`src/v2/worker/skills.ts`): the same activities that the turn runtime builds, a real timer, `patched` always true, and failures it can tell apart. `workflows.golden.test.ts` records the order of calls of each body.
+- A `skill_run` work item has `payload: {body, input, ...}`. `body` is `skills-tick`, `agenda-tick`, `drops-poll`, `plaud-poll` (from a schedule: its `skill` column, with its `input` column, default `{agent}`) or `run-skill` (the run of one item). The worker runs that body on that input, and ends the item `done`, or `failed` with the error, or `cancelled`.
+- A body that starts the run of one item (v1: `startChild`) calls `POST /v1/skill-runs` `{workflowId, run}` (worker token). It makes a `run-skill` item and a `skill_run` record, answers `202 {started: true}`, and answers `409 already_started` while a run with the same `workflowId` is queued or running (a unique index). Once that run has ended, the same id may start again, and the Skill's own guard (`skillGate`) decides. `404 unknown_agent` for an agent that is not in the pool.
+- A Skill run started from a turn (`!skill`) uses the same route. The worker starts the capability plane (`startSkillPlane`, the function v1 uses) when it builds its runtime, so a Skill's CLI can run.

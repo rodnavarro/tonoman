@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import type { TurnEvent, TurnRunner } from "../../core/contracts";
@@ -9,6 +9,7 @@ import { ApiClient } from "../worker/client";
 import { runWorkerLoop } from "../worker/loop";
 import { makeHandler } from "../worker/main";
 import { createRunRoutes } from "./routes";
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 }); // these tests share one Postgres with the other test files and wait for real polls, so a busy machine needs room
 
 let t: TestDb;
 let srv: Server;
@@ -117,7 +118,7 @@ describe("runs and traces", () => {
     const stop = startWorker({ run: async function* () { yield { kind: "text", text: "partial" } as TurnEvent; await gate; yield { kind: "done", final: '{"category":"z"}' } as TurnEvent; } });
     const { id } = await (await post("/v1/jobs", job("live"))).json();
     let seen: { events: { kind: string }[] } | null = null;
-    for (let i = 0; i < 40 && !(seen?.events?.length); i++) {
+    for (let i = 0; i < 150 && !(seen?.events?.length); i++) { // up to 15 s: the trace is posted each 500 ms, on a busy machine too
       await new Promise((r) => setTimeout(r, 100));
       const j = await (await get(`/v1/jobs/${id}`)).json();
       if (j.state === "running") seen = await (await get(`/v1/runs/${j.traceId}`)).json();

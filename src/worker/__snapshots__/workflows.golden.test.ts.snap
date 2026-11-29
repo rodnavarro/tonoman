@@ -1,0 +1,2077 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`agendaTickWorkflow > starts the brief for this minute's slot 1`] = `
+[
+  [
+    "startChild",
+    "skill:bot:agenda-brief:2026-11-29T10:07",
+    {
+      "agent": "bot",
+      "itemKey": "agenda-2026-11-29T10:07",
+      "notify": "U1",
+      "recordingId": "agenda-2026-11-29T10:07",
+      "skill": "agenda-brief",
+      "user": "U1",
+      "version": 5,
+    },
+  ],
+]
+`;
+
+exports[`agendaTickWorkflow > the same slot started twice is not an error, and any other error is 1`] = `
+[
+  [
+    "startChild",
+    "skill:bot:agenda-brief:2026-11-29T10:07",
+    {
+      "agent": "bot",
+      "itemKey": "agenda-2026-11-29T10:07",
+      "notify": "U1",
+      "recordingId": "agenda-2026-11-29T10:07",
+      "skill": "agenda-brief",
+      "user": "U1",
+      "version": 5,
+    },
+  ],
+]
+`;
+
+exports[`agendaTickWorkflow > the same slot started twice is not an error, and any other error is 2`] = `
+{
+  "error": "Error: down",
+  "log": [
+    [
+      "startChild",
+      "skill:bot:agenda-brief:2026-11-29T10:07",
+      {
+        "agent": "bot",
+        "itemKey": "agenda-2026-11-29T10:07",
+        "notify": "U1",
+        "recordingId": "agenda-2026-11-29T10:07",
+        "skill": "agenda-brief",
+        "user": "U1",
+        "version": 5,
+      },
+    ],
+  ],
+}
+`;
+
+exports[`dropsPollWorkflow > another error from starting a run is not hidden 1`] = `
+{
+  "error": "Error: down",
+  "log": [
+    [
+      "act",
+      "dropLooks",
+      {
+        "agent": "bot",
+      },
+    ],
+    [
+      "startChild",
+      "skill:bot:U1:drop-d1",
+      {
+        "agent": "bot",
+        "channel": undefined,
+        "itemKey": "drop-d1",
+        "notify": "U1",
+        "recordingId": "drop-d1",
+        "skill": "drop-watch",
+        "user": "U1",
+        "version": 4,
+      },
+    ],
+  ],
+}
+`;
+
+exports[`dropsPollWorkflow > tells each person privately, starts one run per new drop, and marks the drops told 1`] = `
+[
+  [
+    "act",
+    "dropLooks",
+    {
+      "agent": "bot",
+    },
+  ],
+  [
+    "act",
+    "tellPrivately",
+    {
+      "agent": "bot",
+      "text": "n1",
+      "user": "P1",
+    },
+  ],
+  [
+    "act",
+    "tellPrivately",
+    {
+      "agent": "bot",
+      "text": "a1",
+      "user": "P1",
+    },
+  ],
+  [
+    "startChild",
+    "skill:bot:U1:drop-d_1",
+    {
+      "agent": "bot",
+      "channel": "C1",
+      "instance": "x",
+      "itemKey": "drop-d 1",
+      "notify": "P1",
+      "recordingId": "drop-d 1",
+      "skill": "drop-watch",
+      "user": "P1",
+      "version": 4,
+    },
+  ],
+  [
+    "startChild",
+    "skill:bot:U1:drop-d2",
+    {
+      "agent": "bot",
+      "channel": "C1",
+      "instance": "x",
+      "itemKey": "drop-d2",
+      "notify": "P1",
+      "recordingId": "drop-d2",
+      "skill": "drop-watch",
+      "user": "P1",
+      "version": 4,
+    },
+  ],
+  [
+    "act",
+    "dropsTold",
+    {
+      "agent": "bot",
+      "ids": [
+        "d 1",
+        "d2",
+      ],
+      "user": "U1",
+    },
+  ],
+]
+`;
+
+exports[`plaudPollWorkflow > a Plaud account that cannot be reached says so once a day, and the poll fails 1`] = `
+{
+  "error": "Error: 401",
+  "log": [
+    [
+      "act",
+      "voicePlan",
+      {
+        "agent": "bot",
+      },
+    ],
+    [
+      "act",
+      "findNewRecordings",
+      {
+        "agent": "bot",
+      },
+    ],
+    [
+      "act",
+      "sayVerbatim",
+      {
+        "agent": "bot",
+        "onceMinutes": 1440,
+        "text": "⚠️ I can't reach your Plaud account — 401",
+        "user": "U1",
+      },
+    ],
+  ],
+}
+`;
+
+exports[`plaudPollWorkflow > a copy has its own logins and runs; maxPerRun takes some; only picks one 1`] = `
+[
+  [
+    "act",
+    "voicePlan",
+    {
+      "agent": "bot",
+    },
+  ],
+  [
+    "act",
+    "findNewRecordings",
+    {
+      "agent": "bot",
+      "copy": "meeting-recap-2",
+    },
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": "meeting-recap-2",
+      "itemKey": "r1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "startChild",
+    "skill:bot~meeting-recap-2:U2:r1",
+    {
+      "agent": "bot",
+      "instance": "meeting-recap-2",
+      "itemKey": "r1",
+      "minutes": 5,
+      "notify": "U1",
+      "recordingId": "r1",
+      "skill": "meeting-recap",
+      "title": "One",
+      "user": "U2",
+      "version": 3,
+    },
+  ],
+]
+`;
+
+exports[`plaudPollWorkflow > a copy has its own logins and runs; maxPerRun takes some; only picks one 2`] = `
+[
+  [
+    "act",
+    "voicePlan",
+    {
+      "agent": "bot",
+    },
+  ],
+  [
+    "act",
+    "findNewRecordings",
+    {
+      "agent": "bot",
+    },
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "itemKey": "r2",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "startChild",
+    "skill:bot:r2",
+    {
+      "agent": "bot",
+      "itemKey": "r2",
+      "minutes": 6,
+      "notify": "U9",
+      "recordingId": "r2",
+      "skill": "meeting-recap",
+      "title": "Two",
+      "user": undefined,
+      "version": 3,
+    },
+  ],
+]
+`;
+
+exports[`plaudPollWorkflow > starts a run for each new recording, skips done and given-up ones, and leaves one already running 1`] = `
+[
+  [
+    "act",
+    "voicePlan",
+    {
+      "agent": "bot",
+    },
+  ],
+  [
+    "act",
+    "findNewRecordings",
+    {
+      "agent": "bot",
+    },
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "itemKey": "r1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "startChild",
+    "skill:bot:U2:r1",
+    {
+      "agent": "bot",
+      "itemKey": "r1",
+      "minutes": 5,
+      "notify": "U1",
+      "recordingId": "r1",
+      "skill": "meeting-recap",
+      "title": "One",
+      "user": "U2",
+      "version": 3,
+    },
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "itemKey": "r2",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "itemKey": "r3",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "startChild",
+    "skill:bot:r3",
+    {
+      "agent": "bot",
+      "itemKey": "r3",
+      "minutes": 7,
+      "notify": "U1",
+      "recordingId": "r3",
+      "skill": "meeting-recap",
+      "title": "Three",
+      "user": undefined,
+      "version": 3,
+    },
+  ],
+]
+`;
+
+exports[`runSkillWorkflow > a failed run is recorded, tells the person when it is the last launch or forced, and fails 1`] = `
+{
+  "error": "Error: boom",
+  "log": [
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "drop-watch",
+      },
+    ],
+    [
+      "act",
+      "openSkillRun",
+      {
+        "agent": "bot",
+        "forUser": "U1",
+        "instance": undefined,
+        "itemKey": "k1",
+        "requestedBy": undefined,
+        "skill": "drop-watch",
+        "trigger": "schedule",
+        "version": 2,
+      },
+    ],
+    [
+      "act",
+      "runSkill",
+      {
+        "agent": "bot",
+        "channel": undefined,
+        "instance": undefined,
+        "item": "k1",
+        "notify": "U1",
+        "skill": "drop-watch",
+        "user": undefined,
+      },
+    ],
+    [
+      "act",
+      "closeSkillRun",
+      {
+        "agent": "bot",
+        "error": "boom",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "drop-watch",
+        "status": "failed",
+      },
+    ],
+    [
+      "act",
+      "sayVerbatim",
+      {
+        "agent": "bot",
+        "text": "⚠️ I couldn't finish processing a recording — boom",
+        "user": "U1",
+      },
+    ],
+  ],
+}
+`;
+
+exports[`runSkillWorkflow > a failed run that is not the last launch says nothing to the person 1`] = `
+{
+  "error": "Error: boom",
+  "log": [
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "drop-watch",
+      },
+    ],
+    [
+      "act",
+      "openSkillRun",
+      {
+        "agent": "bot",
+        "forUser": "U1",
+        "instance": undefined,
+        "itemKey": "k1",
+        "requestedBy": undefined,
+        "skill": "drop-watch",
+        "trigger": "schedule",
+        "version": 2,
+      },
+    ],
+    [
+      "act",
+      "runSkill",
+      {
+        "agent": "bot",
+        "channel": undefined,
+        "instance": undefined,
+        "item": "k1",
+        "notify": "U1",
+        "skill": "drop-watch",
+        "user": undefined,
+      },
+    ],
+    [
+      "act",
+      "closeSkillRun",
+      {
+        "agent": "bot",
+        "error": "boom",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "drop-watch",
+        "status": "failed",
+      },
+    ],
+  ],
+}
+`;
+
+exports[`runSkillWorkflow > a meeting recap filed after the nudge ends well 1`] = `
+[
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "act",
+    "openSkillRun",
+    {
+      "agent": "bot",
+      "forUser": "U1",
+      "instance": undefined,
+      "itemKey": "k1",
+      "requestedBy": undefined,
+      "skill": "meeting-recap",
+      "trigger": "schedule",
+      "version": 2,
+    },
+  ],
+  [
+    "patched",
+    "recap-is-a-prompt",
+  ],
+  [
+    "act",
+    "recapTurn",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "minutes": undefined,
+      "notify": "U1",
+      "recordingId": "rec1",
+      "title": undefined,
+      "user": undefined,
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "act",
+    "recapTurn",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "minutes": undefined,
+      "notify": "U1",
+      "nudge": true,
+      "recordingId": "rec1",
+      "title": undefined,
+      "user": undefined,
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+]
+`;
+
+exports[`runSkillWorkflow > a meeting recap is a prompt: it asks the agent, then waits for the record to say done 1`] = `
+[
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "act",
+    "openSkillRun",
+    {
+      "agent": "bot",
+      "forUser": "U1",
+      "instance": undefined,
+      "itemKey": "k1",
+      "requestedBy": undefined,
+      "skill": "meeting-recap",
+      "trigger": "schedule",
+      "version": 2,
+    },
+  ],
+  [
+    "act",
+    "sayVerbatim",
+    {
+      "agent": "bot",
+      "text": "I've got a new recording — “T”, 3 minutes. Processing it now; I'll send the highlights shortly.",
+      "user": "U1",
+    },
+  ],
+  [
+    "patched",
+    "recap-is-a-prompt",
+  ],
+  [
+    "act",
+    "recapTurn",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "minutes": 3,
+      "notify": "U1",
+      "recordingId": "rec1",
+      "title": "T",
+      "user": undefined,
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+  [
+    "sleep",
+    "30 seconds",
+  ],
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "meeting-recap",
+    },
+  ],
+]
+`;
+
+exports[`runSkillWorkflow > a meeting recap that is not filed is asked again, then fails 1`] = `
+{
+  "error": "ApplicationFailure: the agent was asked twice and did not file the recap",
+  "log": [
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "act",
+      "openSkillRun",
+      {
+        "agent": "bot",
+        "forUser": "U1",
+        "instance": undefined,
+        "itemKey": "k1",
+        "requestedBy": undefined,
+        "skill": "meeting-recap",
+        "trigger": "schedule",
+        "version": 2,
+      },
+    ],
+    [
+      "patched",
+      "recap-is-a-prompt",
+    ],
+    [
+      "act",
+      "recapTurn",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "minutes": undefined,
+        "notify": "U1",
+        "recordingId": "rec1",
+        "title": undefined,
+        "user": undefined,
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "act",
+      "recapTurn",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "minutes": undefined,
+        "notify": "U1",
+        "nudge": true,
+        "recordingId": "rec1",
+        "title": undefined,
+        "user": undefined,
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "sleep",
+      "30 seconds",
+    ],
+    [
+      "act",
+      "skillRunStatus",
+      {
+        "agent": "bot",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+      },
+    ],
+    [
+      "act",
+      "closeSkillRun",
+      {
+        "agent": "bot",
+        "error": "the agent was asked twice and did not file the recap",
+        "instance": undefined,
+        "itemKey": "k1",
+        "skill": "meeting-recap",
+        "status": "failed",
+      },
+    ],
+    [
+      "act",
+      "sayVerbatim",
+      {
+        "agent": "bot",
+        "text": "⚠️ I couldn't finish a recording — the agent was asked twice and did not file the recap",
+        "user": "U1",
+      },
+    ],
+  ],
+}
+`;
+
+exports[`runSkillWorkflow > leaves an item that has used its launches 1`] = `
+[
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "drop-watch",
+    },
+  ],
+]
+`;
+
+exports[`runSkillWorkflow > skips an item that is already done 1`] = `
+[
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": undefined,
+      "itemKey": "k1",
+      "skill": "drop-watch",
+    },
+  ],
+]
+`;
+
+exports[`runSkillWorkflow > the first launch announces the recording, runs the Skill and closes the run with its result 1`] = `
+[
+  [
+    "act",
+    "skillRunStatus",
+    {
+      "agent": "bot",
+      "instance": "b",
+      "itemKey": "k1",
+      "skill": "other",
+    },
+  ],
+  [
+    "act",
+    "openSkillRun",
+    {
+      "agent": "bot",
+      "forUser": "U1",
+      "instance": "b",
+      "itemKey": "k1",
+      "requestedBy": undefined,
+      "skill": "other",
+      "trigger": "schedule",
+      "version": 2,
+    },
+  ],
+  [
+    "act",
+    "sayVerbatim",
+    {
+      "agent": "bot",
+      "text": "I've got a new recording — “Standup”, 12 minutes. Processing it now; I'll send the highlights shortly.",
+      "user": "U1",
+    },
+  ],
+  [
+    "act",
+    "runSkill",
+    {
+      "agent": "bot",
+      "channel": "C9",
+      "instance": "b",
+      "item": "k1",
+      "notify": "U1",
+      "skill": "other",
+      "user": "U1",
+    },
+  ],
+  [
+    "act",
+    "closeSkillRun",
+    {
+      "agent": "bot",
+      "instance": "b",
+      "itemKey": "k1",
+      "result": {
+        "links": [
+          {
+            "label": "page",
+            "url": "u",
+          },
+        ],
+        "summary": "it went well",
+      },
+      "skill": "other",
+      "status": "done",
+    },
+  ],
+]
+`;
+
+exports[`skillsTickWorkflow > an error other than already started, from a brief, is not hidden 1`] = `
+{
+  "error": "Error: down",
+  "log": [
+    [
+      "act",
+      "skillsDue",
+      {
+        "agent": "bot",
+        "at": 1795946850000,
+      },
+    ],
+    [
+      "startChild",
+      "skill:bot:agenda-brief:2026-11-29T10:07",
+      {
+        "agent": "bot",
+        "itemKey": "agenda-2026-11-29T10:07",
+        "notify": "U1",
+        "recordingId": "agenda-2026-11-29T10:07",
+        "skill": "agenda-brief",
+        "user": "U1",
+        "version": 2,
+      },
+    ],
+  ],
+}
+`;
+
+exports[`skillsTickWorkflow > polls every due recap copy (one dead login does not stop the others), and starts each due brief 1`] = `
+[
+  [
+    "act",
+    "skillsDue",
+    {
+      "agent": "bot",
+      "at": 1795946850000,
+    },
+  ],
+  [
+    "act",
+    "voicePlan",
+    {
+      "agent": "bot",
+    },
+  ],
+  [
+    "act",
+    "findNewRecordings",
+    {
+      "agent": "bot",
+    },
+  ],
+  [
+    "act",
+    "sayVerbatim",
+    {
+      "agent": "bot",
+      "onceMinutes": 1440,
+      "text": "⚠️ I can't reach your Plaud account — login expired",
+      "user": "U1",
+    },
+  ],
+  [
+    "act",
+    "voicePlan",
+    {
+      "agent": "bot",
+    },
+  ],
+  [
+    "act",
+    "findNewRecordings",
+    {
+      "agent": "bot",
+      "copy": "meeting-recap-2",
+    },
+  ],
+  [
+    "startChild",
+    "skill:bot:agenda-brief:2026-11-29T10:07",
+    {
+      "agent": "bot",
+      "itemKey": "agenda-2026-11-29T10:07",
+      "notify": "U1",
+      "recordingId": "agenda-2026-11-29T10:07",
+      "skill": "agenda-brief",
+      "user": "U1",
+      "version": 2,
+    },
+  ],
+  [
+    "startChild",
+    "skill:bot:agenda-2:2026-11-29T10:07",
+    {
+      "agent": "bot",
+      "instance": "agenda-2",
+      "itemKey": "agenda-2026-11-29T10:07",
+      "notify": "U1",
+      "recordingId": "agenda-2026-11-29T10:07",
+      "skill": "agenda-brief",
+      "user": "U1",
+      "version": 2,
+    },
+  ],
+]
+`;

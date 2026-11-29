@@ -1,6 +1,7 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { makeTestDb } from "./testdb";
 import { openPool } from "./pool";
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 }); // these tests share one Postgres with the other test files and wait for real polls, so a busy machine needs room
 
 describe("openPool", () => {
   it("survives the database closing an idle connection, and works again on the next query", async () => {

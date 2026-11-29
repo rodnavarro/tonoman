@@ -36,6 +36,9 @@ spec:
         app.kubernetes.io/component: api
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/config.yaml") . | sha256sum }}
+        {{- if .Values.database.caBundle.pem }}
+        checksum/db-ca: {{ .Values.database.caBundle.pem | sha256sum }}
+        {{- end }}
     spec:
       serviceAccountName: {{ .Values.api.serviceAccount.name }}
       securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000 }
@@ -48,6 +51,9 @@ spec:
           env:
             - { name: PORT, value: {{ .Values.api.port | quote }} }
             - { name: TONOMAN_CONFIG, value: /etc/tonoman/runtime.json }
+            {{- if include "tr.caConfigMap" . }}
+            - { name: NODE_EXTRA_CA_CERTS, value: {{ printf "/etc/tonoman-ca/%s" .Values.database.caBundle.key | quote }} }
+            {{- end }}
             - name: DATABASE_URL
               valueFrom: { secretKeyRef: { name: {{ include "tr.dbSecret" . }}, key: {{ .Values.database.key }} } }
             - name: TONOMAN_GATEWAY_SECRET
@@ -72,6 +78,13 @@ spec:
           resources: {{- toYaml .Values.api.resources | nindent 12 }}
           volumeMounts:
             - { name: config, mountPath: /etc/tonoman, readOnly: true }
+            {{- if include "tr.caConfigMap" . }}
+            - { name: db-ca, mountPath: /etc/tonoman-ca, readOnly: true }
+            {{- end }}
       volumes:
         - name: config
           configMap: { name: {{ include "tr.name" . }}-config }
+        {{- if include "tr.caConfigMap" . }}
+        - name: db-ca
+          configMap: { name: {{ include "tr.caConfigMap" . | quote }} }
+        {{- end }}
