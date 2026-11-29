@@ -12,6 +12,14 @@ image:
 database:
   existingSecret: ""          # required unless externalSecrets.database.enabled
   key: DATABASE_URL
+  # A CA bundle for the database's TLS certificate (for example the RDS global bundle). The check
+  # of the certificate stays ON. runtime-api trusts the bundle through NODE_EXTRA_CA_CERTS.
+  # Give either a ConfigMap that exists (configMap + key), or the PEM text (pem), from which
+  # the chart makes the ConfigMap. Only runtime-api opens the database, so only it gets the bundle.
+  caBundle:
+    configMap: ""
+    key: ca.pem
+    pem: ""
 
 # Pools and agents of a standalone runtime (contract: "Configuration of a standalone runtime").
 pools:
