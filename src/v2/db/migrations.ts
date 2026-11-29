@@ -172,7 +172,7 @@ CREATE TABLE cloud_cursor (
 );`,
   },
   {
-    id: "0008_agent_source",
+    id: "0009_agent_source",
     sql: `
 -- Where an agent came from: 'file' (the standalone config file) or 'cloud' (the roster that sync pulls). The roster
 -- disables only 'cloud' agents that it no longer names. A disabled agent takes no job and is not in the worker roster.
