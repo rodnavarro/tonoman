@@ -5,7 +5,7 @@ export interface SyncAnswer {
   version: string;
   /** The roster as Cloud serves a worker; null when `since` is the current version. */
   roster: { agents: Array<{ guid: string } & Record<string, unknown>> } | null;
-  items: Array<{ id: string; kind: "chat" | "teams" | "skill_run" | "trace_request"; agentId: string | null; payload: Record<string, any>; createdAt: string }>;
+  items: Array<{ id: string; kind: "chat" | "teams" | "skill_run" | "trace_request" | "schedules_request"; agentId: string | null; payload: Record<string, any>; createdAt: string }>;
 }
 
 export class CloudClient {
@@ -28,8 +28,8 @@ export class CloudClient {
   ack(items: string[]): Promise<{ acked: number }> {
     return this.call("POST", "/v1/runtime/ack", { items });
   }
-  events(agent: string, item: string, events: Array<{ seq: number; kind: string; body: unknown }>): Promise<unknown> {
-    return this.call("POST", "/v1/runtime/events", { agent, item, events });
+  events(agent: string, item: string, events: Array<{ seq: number; kind: string; body: unknown }>, conversation?: string): Promise<unknown> {
+    return this.call("POST", "/v1/runtime/events", { agent, item, conversation, events });
   }
   runs(runs: unknown[]): Promise<unknown> {
     return this.call("POST", "/v1/runtime/runs", { runs });

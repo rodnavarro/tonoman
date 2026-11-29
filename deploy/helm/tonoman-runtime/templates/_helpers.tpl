@@ -23,3 +23,7 @@ app.kubernetes.io/version: {{ .Values.image.tag | trunc 63 | trimSuffix "-" | qu
 {{- define "tr.internalSecret" -}}
 {{- if .Values.internal.existingSecret -}}{{ .Values.internal.existingSecret }}{{- else -}}{{ include "tr.name" . }}-internal{{- end -}}
 {{- end -}}
+
+{{- define "tr.caConfigMap" -}}
+{{- if .Values.database.caBundle.configMap -}}{{ .Values.database.caBundle.configMap }}{{- else if .Values.database.caBundle.pem -}}{{ include "tr.name" . }}-db-ca{{- end -}}
+{{- end -}}

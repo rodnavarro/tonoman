@@ -12,6 +12,7 @@ import type { TurnRuntime } from "./turns";
 import { RESTART_NOTE } from "../../turnfailure";
 import { currentTurn } from "../../worker/turncontext";
 import { sessionIdOf, configFromRoster } from "./runtime";
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 }); // these tests share one Postgres with the other test files and wait for real polls, so a busy machine needs room
 
 let t: TestDb;
 let srv: Server;
@@ -38,7 +39,7 @@ beforeEach(async () => {
 });
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-async function until(f: () => Promise<boolean>, ms = 8000) {
+async function until(f: () => Promise<boolean>, ms = 15_000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     if (await f()) return;

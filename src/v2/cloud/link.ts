@@ -8,6 +8,8 @@ import type { CloudClient, SyncAnswer } from "./client";
 import { enrol } from "./client";
 import { seal, unseal } from "./seal";
 
+export const UNSTORED_PAUSE_MS = 5000;
+
 type Item = SyncAnswer["items"][number];
 
 /** Stores the roster. An agent's config is exactly the JSON Cloud serves a v1 worker. Returns how many agents changed. */
@@ -28,21 +30,34 @@ export async function applyRoster(db: Pool, poolId: string, roster: NonNullable<
 /** Stores one inbound item. Returns false for a kind this runtime does not handle yet (it is not acknowledged). */
 export async function applyItem(db: Pool, poolId: string, item: Item, answerTrace: (id: string, t: unknown) => Promise<unknown>): Promise<boolean> {
   const p = item.payload;
-  if ((item.kind === "chat" || item.kind === "teams") && item.agentId) {
+  if (item.kind === "chat" && item.agentId) {
     // The item id is the message id. Cloud may send an item again before the ack: the second insert is refused.
     if ((await db.query("SELECT 1 FROM message WHERE id = $1", [item.id])).rowCount) return true;
-    // A Teams item carries the raw activity: the text, the sender and the reply address come from it.
-    const teams = item.kind === "teams" ? teamsInbound((p.activity ?? {}) as never) : null;
-    if (item.kind === "teams" && !teams) return true; // typing, a member added: nothing to answer, nothing to keep
     await enqueueMessage(db, {
       id: item.id,
-      conversationId: teams?.conversationId ?? String(p.conversationId ?? `${item.kind}:${item.agentId}:${p.userId ?? ""}`),
+      conversationId: String(p.conversationId ?? `hub:${item.agentId}:${p.userId ?? ""}`),
       agentId: item.agentId,
       poolId,
-      channel: item.kind === "chat" ? "hub" : "teams",
-      channelRef: teams?.channelRef,
-      userId: teams?.userId ?? (p.userId ? String(p.userId) : undefined),
-      text: teams?.text ?? String(p.text ?? ""),
+      channel: "hub",
+      userId: p.userId ? String(p.userId) : undefined,
+      text: String(p.text ?? ""),
+    });
+    return true;
+  }
+  if (item.kind === "teams" && item.agentId) {
+    // The item carries the raw Bot Framework activity (Cloud has checked its token). Stored once: the item id is the message id.
+    if ((await db.query("SELECT 1 FROM message WHERE id = $1", [item.id])).rowCount) return true;
+    const m = teamsInbound((p.activity ?? {}) as never);
+    if (!m) return true; // typing, a member added: nothing to answer, nothing to keep
+    await enqueueMessage(db, {
+      id: item.id,
+      conversationId: m.conversationId,
+      agentId: item.agentId,
+      poolId,
+      channel: "teams",
+      channelRef: m.channelRef,
+      userId: m.userId,
+      text: m.text,
     });
     return true;
   }
@@ -65,6 +80,21 @@ export async function applyItem(db: Pool, poolId: string, item: Item, answerTrac
     );
     return true;
   }
+  if (item.kind === "schedules_request") {
+    // Read only: the source of a schedule is the agent's skills in Cloud. This is the runtime's state of them.
+    const r = await db.query(
+      `SELECT s.id, s.agent_id, s.skill, s.cron, s.tz, s.next_run_at, s.enabled, w.ended_at AS last_run_at, w.state AS last_state
+         FROM schedule s LEFT JOIN work w ON w.id = s.last_work_id WHERE s.pool_id = $1 ORDER BY s.next_run_at NULLS LAST, s.id`,
+      [poolId],
+    );
+    await answerTrace(String(p.requestId), {
+      schedules: r.rows.map((x) => ({
+        id: x.id, agent: x.agent_id, skill: x.skill, cron: x.cron, tz: x.tz, enabled: x.enabled,
+        nextRunAt: x.next_run_at?.toISOString() ?? null, lastRunAt: x.last_run_at?.toISOString() ?? null, lastState: x.last_state ?? null,
+      })),
+    });
+    return true;
+  }
   return false;
 }
 
@@ -80,20 +110,20 @@ const setCursor = (db: Pool, poolId: string, name: string, value: string) =>
 export async function pushEvents(db: Pool, poolId: string, client: Pick<CloudClient, "events">): Promise<number> {
   const after = Number((await cursor(db, poolId, "events")) || 0);
   const r = await db.query(
-    `SELECT e.id, e.work_id, e.seq, e.kind, e.body, COALESCE(j.agent_id, c.agent_id) AS agent_id
+    `SELECT e.id, e.work_id, e.seq, e.kind, e.body, COALESCE(j.agent_id, c.agent_id) AS agent_id, c.id AS conversation_id
        FROM run_event e JOIN work w ON w.id = e.work_id
        LEFT JOIN job j ON j.work_id = w.id
        LEFT JOIN conversation c ON w.kind = 'turn' AND c.id = w.ref_id
       WHERE w.pool_id = $1 AND e.id > $2 ORDER BY e.id LIMIT 500`,
     [poolId, after],
   );
-  const byItem = new Map<string, { agent: string | null; events: Array<{ seq: number; kind: string; body: unknown }> }>();
+  const byItem = new Map<string, { agent: string | null; conversation: string | null; events: Array<{ seq: number; kind: string; body: unknown }> }>();
   for (const e of r.rows) {
-    const g = byItem.get(e.work_id) ?? { agent: e.agent_id as string | null, events: [] as Array<{ seq: number; kind: string; body: unknown }> };
+    const g = byItem.get(e.work_id) ?? { agent: e.agent_id as string | null, conversation: (e.conversation_id as string | null) ?? null, events: [] as Array<{ seq: number; kind: string; body: unknown }> };
     g.events.push({ seq: e.seq, kind: e.kind, body: e.body });
     byItem.set(e.work_id, g);
   }
-  for (const [item, g] of byItem) if (g.agent) await client.events(g.agent, item, g.events);
+  for (const [item, g] of byItem) if (g.agent) await client.events(g.agent, item, g.events, g.conversation ?? undefined);
   if (r.rows.length) await setCursor(db, poolId, "events", String(r.rows[r.rows.length - 1].id));
   return r.rows.length;
 }
@@ -150,8 +180,9 @@ export async function loadOf(db: Pool, poolId: string) {
 
 // --- the loop ----------------------------------------------------------------------------------
 
-/** One round: sync (waiting up to `wait` s), store, acknowledge, push. Returns the version held. */
-export async function round(db: Pool, poolId: string, client: CloudClient, since: string, wait: number, signal?: AbortSignal): Promise<string> {
+/** One round: sync (waiting up to `wait` s), store, acknowledge, push. Returns the version held, and how many
+ *  items it could not store (a kind this runtime does not handle yet). Those are not acknowledged and not dropped. */
+export async function round(db: Pool, poolId: string, client: CloudClient, since: string, wait: number, signal?: AbortSignal): Promise<{ version: string; unstored: number }> {
   const a = await client.sync(since, wait, signal);
   if (a.roster) await applyRoster(db, poolId, a.roster);
   const stored: string[] = [];
@@ -159,7 +190,7 @@ export async function round(db: Pool, poolId: string, client: CloudClient, since
   if (stored.length) await client.ack(stored);
   await pushRuns(db, poolId, client);
   await pushEvents(db, poolId, client);
-  return a.version;
+  return { version: a.version, unstored: a.items.length - stored.length };
 }
 
 /** Starts the loop of every pool that holds a Cloud credential. Returns the way to stop. */
@@ -179,7 +210,11 @@ export async function startCloudLink(
       let beat = 0;
       while (!ac.signal.aborted) {
         try {
-          since = await round(db, poolId, client, since, 25, ac.signal);
+          const r = await round(db, poolId, client, since, 25, ac.signal);
+          since = r.version;
+          // Cloud answers `sync` at once while an item is pending. An item this runtime cannot store stays
+          // pending, so wait before asking again, or the loop would call Cloud as fast as it can.
+          if (r.unstored > 0) await new Promise((res) => setTimeout(res, UNSTORED_PAUSE_MS));
           if (Date.now() - beat > 30_000) {
             beat = Date.now();
             await client.heartbeat({ version: o.version, ...(await loadOf(db, poolId)) });

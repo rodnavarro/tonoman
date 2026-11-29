@@ -150,7 +150,7 @@ export function resolveCommand(argv: string[]): Resolved {
       // `tonoman worker --v2` - runtime v2's worker: it pulls work from runtime-api (docs/v2/contract.md).
       return argv.includes("--v2") ? { kind: "workerv2" } : { kind: "worker" };
     case "api":
-      // `tonoman api` — runtime v2's HTTP server (docs/v2/contract.md). It owns the runtime database.
+      // `tonoman api`: runtime v2's HTTP server (docs/v2/contract.md). It owns the runtime database.
       return { kind: "api" };
     case "down":
       return { kind: "down" };
@@ -1011,9 +1011,22 @@ async function main(): Promise<void> {
     case "api":
       await (await import("./v2/api/main")).runApi();
       return;
-    case "workerv2":
+    case "workerv2": {
+      // `tonoman worker --v2 --alive <maxAgeSeconds>`: exit 0 when the worker touched its liveness file
+      // that recently. For a probe in a container; it starts nothing.
+      const at = rest.indexOf("--alive");
+      if (at >= 0) {
+        const max = Number(rest[at + 1]);
+        if (!Number.isFinite(max) || max <= 0) {
+          process.stderr.write("usage: tonoman worker --v2 --alive <maxAgeSeconds>\n");
+          process.exit(2);
+        }
+        const alive = await import("./v2/worker/alive");
+        process.exit(await alive.aliveExitCode(alive.alivePath(), max));
+      }
       await (await import("./v2/worker/main")).runWorkerV2();
       return;
+    }
     case "down":
       echoEnv(env);
       await runDown(cfgPath, env);

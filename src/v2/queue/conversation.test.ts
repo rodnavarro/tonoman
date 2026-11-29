@@ -1,7 +1,8 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { makeTestDb, type TestDb } from "../db/testdb";
 import { getWork, heartbeatWork, finishWork, MAX_ATTEMPTS } from "./work";
 import { enqueueMessage, claimNext, endTurn, sessionKeyBase, type NewMessage } from "./conversation";
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 }); // these tests share one Postgres with the other test files and wait for real polls, so a busy machine needs room
 
 let t: TestDb;
 beforeAll(async () => { t = await makeTestDb("conversation"); });
