@@ -4,6 +4,7 @@
 image:
   repository: ghcr.io/rodnavarro/tonoman
   tag: ""            # required: a published tag, for example pr-30 or v2.0.0
+  digest: ""         # optional: sha256:... pins the exact image; the tag is then only a label
   pullPolicy: IfNotPresent
 
 # The runtime database. Give an existing Secret with a DATABASE_URL key, or turn on
