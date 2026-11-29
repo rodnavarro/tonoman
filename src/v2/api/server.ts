@@ -199,7 +199,7 @@ export function createApi(opts: ApiOptions): http.Server {
       const version = await rosterVersion(db, poolId);
       const since = url.searchParams.get("since");
       if (since !== null && Number(since) === version) return json(304);
-      return json(200, { version, agents: r.rows.map((x) => ({ id: x.id, config: x.config })) });
+      return json(200, { version, agents: r.rows.map((x) => ({ id: x.id, source: x.source, config: x.config })) });
     }
     return null;
   };
