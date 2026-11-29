@@ -180,3 +180,50 @@ Cancels a queued or running job. Answers the job, as `GET` does.
 | `result` | 256 KiB |
 | `timeoutSeconds` | 300 by default, 900 at most |
 | A job and its result are kept | 7 days |
+
+## Configuration of a standalone runtime
+A runtime that is not enrolled in Cloud reads its pools and agents from one JSON file. An enrolled runtime gets the same data from `sync` instead.
+
+**The file** (`TONOMAN_CONFIG`, for example `/etc/tonoman/runtime.json`):
+```json
+{
+  "pools": [
+    { "name": "default", "slots": 2, "appTokenEnv": "TONOMAN_POOL_TOKEN", "workerTokenEnv": "TONOMAN_WORKER_TOKEN" }
+  ],
+  "agents": [
+    { "id": "example-agent", "pool": "default", "instructions": "What the agent does.", "model": "us.anthropic.claude-haiku-4-5-20251001-v1:0", "tools": false }
+  ]
+}
+```
+- A token is never in the file. The file names the environment variable that holds it.
+- `appTokenEnv`: the credential an app sends to `/v1/jobs`. `workerTokenEnv`: the token the pool's workers send on hop 1.
+- `model` is optional; the default is `TONOMAN_DEFAULT_MODEL`. `tools` is `false` by default.
+
+**runtime-api** (`tonoman api`):
+| Variable | Meaning |
+|---|---|
+| `PORT` | default `8080` |
+| `DATABASE_URL` | the runtime database |
+| `TONOMAN_CONFIG` | the file above |
+| `TONOMAN_GATEWAY_SECRET` | signs gateway tokens; the same on every replica |
+| `TONOMAN_BEDROCK_REGION` | turns on the Bedrock gateway. Credentials come from the default AWS chain (in a cluster, the pod identity). |
+| `TONOMAN_BEDROCK_MODELS` | comma-separated model or inference profile ids the gateway forwards; empty = any |
+| `TONOMAN_ANTHROPIC_API_KEY` | turns on the Anthropic gateway (for tests and API-key installs) |
+| `TONOMAN_DEFAULT_MODEL` | the model of an agent that names none |
+| the variables the config file names | the pool tokens |
+
+**runtime-worker** (`tonoman worker --v2`):
+| Variable | Meaning |
+|---|---|
+| `TONOMAN_API_URL` | runtime-api, for example `http://tonoman-runtime-api:8080` |
+| `TONOMAN_WORKER_TOKEN` | the pool's worker token |
+| `TONOMAN_WORKER_SLOTS` | work items at once; default 2 |
+| `TONOMAN_INFERENCE` | `bedrock` or `anthropic`: the harness reaches the model through the gateway. `subscription`: the harness uses the Claude login in its home, as v1 does (`D-LOGIN-IN-CHANNEL`), and the gateway is not used. |
+| `TONOMAN_TURN_USERS` | optional (v1 meaning). Empty = the harness runs as the worker's own user. |
+
+**What the worker gives the harness.** The work item carries a gateway token (`issueToken` in `src/v2/gateway/gateway.ts`), made by runtime-api at claim time. The harness environment is allowlisted, and gets:
+- Bedrock: `CLAUDE_CODE_USE_BEDROCK=1`, `CLAUDE_CODE_SKIP_BEDROCK_AUTH=1`, `ANTHROPIC_BEDROCK_BASE_URL=$TONOMAN_API_URL/v1/llm/bedrock`, `AWS_REGION` (any value; the gateway signs for its own region), `ANTHROPIC_MODEL`, `ANTHROPIC_CUSTOM_HEADERS="x-tonoman-gateway-token: <token>"`.
+- Anthropic: `ANTHROPIC_BASE_URL=$TONOMAN_API_URL/v1/llm/anthropic`, `ANTHROPIC_API_KEY=unused`, `ANTHROPIC_MODEL`, `ANTHROPIC_CUSTOM_HEADERS` as above.
+- Never an AWS credential, a database URL or a pool token.
+
+Checked with Claude Code 2.1.332: in Bedrock mode it sends `ANTHROPIC_CUSTOM_HEADERS` and `POST <base>/model/<model id, not encoded>/invoke-with-response-stream`. It also sends `GET <base>/inference-profiles` without the header; the gateway answers it `401`, and Claude Code goes on.
