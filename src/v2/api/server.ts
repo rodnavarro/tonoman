@@ -10,6 +10,7 @@ import { startSkillRun } from "../queue/skillruns";
 import { replaceSchedules, ScheduleIdTaken } from "../queue/schedules";
 import { endSkillRun } from "../queue/schedules";
 import { releaseWork, heartbeatWork, finishWork, getWork } from "../queue/work";
+import { rosterAgents, rosterVersion } from "../db/agents";
 
 /** The `wait` of a long poll: a whole number of seconds from 0 to 30, 0 when there is none. `null` for anything else. */
 export function parseWait(url: URL): number | null {
@@ -98,8 +99,7 @@ export function createApi(opts: ApiOptions): http.Server {
       const b = (body ?? {}) as { version?: string; slots?: number };
       const id = randomUUID();
       await db.query("INSERT INTO worker (id, pool_id, version, slots) VALUES ($1,$2,$3,$4)", [id, poolId, b.version ?? null, Math.max(1, Number(b.slots) || 1)]);
-      const v = await db.query("SELECT coalesce(max(config_version), 0)::int AS v FROM agent WHERE pool_id = $1", [poolId]);
-      return json(200, { workerId: id, rosterVersion: v.rows[0].v });
+      return json(200, { workerId: id, rosterVersion: await rosterVersion(db, poolId) });
     }
 
     if (method === "GET" && p === "/v1/work") {
@@ -195,8 +195,8 @@ export function createApi(opts: ApiOptions): http.Server {
     }
 
     if (method === "GET" && p === "/v1/roster") {
-      const r = await db.query("SELECT id, config, config_version FROM agent WHERE pool_id = $1 ORDER BY id", [poolId]);
-      const version = r.rows.reduce((a, x) => Math.max(a, x.config_version), 0);
+      const r = { rows: await rosterAgents(db, poolId) };
+      const version = await rosterVersion(db, poolId);
       const since = url.searchParams.get("since");
       if (since !== null && Number(since) === version) return json(304);
       return json(200, { version, agents: r.rows.map((x) => ({ id: x.id, config: x.config })) });

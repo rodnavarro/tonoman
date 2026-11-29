@@ -1,0 +1,63 @@
+// The calls from runtime-api to Cloud (docs/v2/contract.md, "Hop 2"). Every call goes out from here.
+// Cloud never calls the runtime, so the runtime needs no inbound port.
+
+export interface SyncAnswer {
+  version: string;
+  /** The roster as Cloud serves a worker; null when `since` is the current version. */
+  roster: { agents: Array<{ guid: string } & Record<string, unknown>> } | null;
+  items: Array<{ id: string; kind: "chat" | "teams" | "skill_run" | "trace_request" | "schedules_request"; agentId: string | null; payload: Record<string, any>; createdAt: string }>;
+}
+
+/** A call Cloud refused or could not answer. `status` tells a refusal that will not change (404) from a fault that may pass (5xx). */
+export class CloudError extends Error {
+  constructor(readonly status: number, what: string) {
+    super(`cloud ${what}: ${status}`);
+    this.name = "CloudError";
+  }
+}
+
+export class CloudClient {
+  constructor(private readonly base: string, private readonly credential: string, private readonly fetchFn: typeof fetch = fetch) {}
+
+  private async call<T>(method: string, path: string, body?: unknown, timeoutMs = 15_000, signal?: AbortSignal): Promise<T> {
+    const r = await this.fetchFn(this.base.replace(/\/+$/, "") + path, {
+      method,
+      headers: { authorization: `Bearer ${this.credential}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: signal ?? AbortSignal.timeout(timeoutMs),
+    });
+    if (!r.ok) throw new CloudError(r.status, `${method} ${path}`);
+    return (await r.json()) as T;
+  }
+
+  sync(since: string, waitSeconds: number, signal?: AbortSignal): Promise<SyncAnswer> {
+    return this.call("GET", `/v1/runtime/sync?since=${encodeURIComponent(since)}&wait=${waitSeconds}`, undefined, (waitSeconds + 15) * 1000, signal);
+  }
+  ack(items: string[]): Promise<{ acked: number }> {
+    return this.call("POST", "/v1/runtime/ack", { items });
+  }
+  events(agent: string, item: string, events: Array<{ seq: number; kind: string; body: unknown }>, conversation?: string): Promise<unknown> {
+    return this.call("POST", "/v1/runtime/events", { agent, item, conversation, events });
+  }
+  runs(runs: unknown[]): Promise<unknown> {
+    return this.call("POST", "/v1/runtime/runs", { runs });
+  }
+  trace(requestId: string, trace: unknown): Promise<unknown> {
+    return this.call("POST", `/v1/runtime/traces/${encodeURIComponent(requestId)}`, trace);
+  }
+  heartbeat(h: { version: string; workers: number; queued: number; running: number; freeSlots: number }): Promise<unknown> {
+    return this.call("PUT", "/v1/pool/heartbeat", h);
+  }
+}
+
+/** Exchanges a one-time enrolment token for the pool's Cloud credential (shown once). */
+export async function enrol(base: string, token: string, version: string, fetchFn: typeof fetch = fetch): Promise<string> {
+  const r = await fetchFn(base.replace(/\/+$/, "") + "/v1/pool/enrol", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token, version }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!r.ok) throw new Error(`cloud enrol: ${r.status}`);
+  return ((await r.json()) as { credential: string }).credential;
+}

@@ -954,9 +954,20 @@ const sharedThreadOwners = (): ThreadOwners =>
  *  boot wiring and by live reload (which wires a newly-added or structurally-changed agent), so the
  *  skip rules — channel, tokens, harness — are decided in exactly one place. The `only` filter is
  *  NOT here: it is a boot-time concern of `wire()`, and reload applies it separately. */
-function wireOne(a: AgentConfig, harnesses: ReturnType<typeof defaultHarnesses>): Wired | null {
+/** Connectors a runtime supplies for channels this file does not know (the v2 worker's Hub chat), by channel name. */
+export type ExtraConnectors = Record<string, (a: AgentConfig) => Connector>;
+
+function wireOne(a: AgentConfig, harnesses: ReturnType<typeof defaultHarnesses>, extra: ExtraConnectors = {}): Wired | null {
   const label = agentLabel(a);
   const channel = a.channel ?? (a.slack ? "slack" : a.teams ? "teams" : "telegram");
+  if (extra[channel]) {
+    const runner = newRunnerFor(a, harnesses);
+    if (!runner) {
+      console.error(`worker: skipping ${label} — harness "${a.harness}" cannot run turns`);
+      return null;
+    }
+    return { cfg: a, conn: extra[channel](a), runner, run: runClosure(runner, a, usersOfThisWorker()) };
+  }
   if (channel === "teams") return wireTeams(a, harnesses, label);
   if (channel !== "slack") {
     console.error(`worker: skipping ${label} — channel "${channel}" has no worker connector yet`);
@@ -1029,7 +1040,7 @@ export function servesAgent(only: Set<string>, names: string[]): boolean {
   return false;
 }
 
-export function wire(cfg: Config, only: Set<string> = new Set()): Map<string, Wired> {
+export function wire(cfg: Config, only: Set<string> = new Set(), extra: ExtraConnectors = {}): Map<string, Wired> {
   const harnesses = defaultHarnesses();
   const out = new Map<string, Wired>();
   for (const a of cfg.agents ?? []) {
@@ -1042,7 +1053,7 @@ export function wire(cfg: Config, only: Set<string> = new Set()): Map<string, Wi
       console.log(`worker: not serving ${label} — TONOMAN_AGENTS does not list it`);
       continue;
     }
-    const w = wireOne(a, harnesses);
+    const w = wireOne(a, harnesses, extra);
     if (w) out.set(a.name, w);
   }
   return out;

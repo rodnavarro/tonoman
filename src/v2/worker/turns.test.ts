@@ -170,6 +170,26 @@ describe("a turn on the worker", () => {
     await stop();
   });
 
+  it("the channel address saved with the conversation is adopted before the gates, and before a notice", async () => {
+    const order: string[] = [];
+    const ref = { serviceUrl: "https://x.test/", conversationId: "C1" };
+    const { rt } = runtime({
+      adopt: async (agent, conversation, r) => void order.push(`adopt ${agent} ${conversation} ${JSON.stringify(r)}`),
+      admit: async () => (order.push("admit"), { admitted: true }),
+      postNotice: async () => void order.push("notice"),
+    });
+    const stop = startWorker(rt);
+    await send({ text: "hi" });
+    await t.pool.query("UPDATE conversation SET channel_ref = $1", [JSON.stringify(ref)]);
+    await ready();
+    await until(async () => order.includes("admit"));
+    expect(order.slice(0, 2)).toEqual([`adopt bot C1 ${JSON.stringify(ref)}`, "admit"]);
+    await t.pool.query(`INSERT INTO work (id, kind, pool_id, ref_id, payload) VALUES ('n2','notice','p1','C1',$1)`, [JSON.stringify({ conversation: "C1", agent: "bot", channel: "slack", channelRef: ref, notice: "restart" })]);
+    await until(async () => order.includes("notice"));
+    expect(order.slice(-2)).toEqual([`adopt bot C1 ${JSON.stringify(ref)}`, "notice"]);
+    await stop();
+  });
+
   it("a notice item posts the restart note to the channel", async () => {
     const { rt, calls } = runtime();
     const stop = startWorker(rt);
@@ -186,12 +206,10 @@ describe("the trace of a turn", () => {
     const usage = { inputTokens: 40, outputTokens: 9, cacheReadTokens: 3, cacheWriteTokens: 1, costUsd: 0.02 };
     const { rt } = runtime({
       runTurn: async (_input, session) => {
-        await session.post([
-          { seq: 1, kind: "prompt", body: { text: "the prompt", model: null } },
-          { seq: 2, kind: "tool", body: { tool: "Read", input: { file_path: "a" }, output: "contents", isError: false } },
-          { seq: 3, kind: "text", body: { text: "the answer" } },
-          { seq: 4, kind: "done", body: { text: "the answer" } },
-        ]);
+        session.rec.emit("prompt", { text: "the prompt", model: null });
+        session.rec.emit("tool", { tool: "Read", input: { file_path: "a" }, output: "contents", isError: false });
+        session.rec.emit("text", { text: "the answer" });
+        session.rec.emit("done", { text: "the answer" });
         return { usage };
       },
     });
@@ -208,6 +226,24 @@ describe("the trace of a turn", () => {
     expect(run.events.map((e: { kind: string }) => e.kind)).toEqual(["prompt", "tool", "text", "done"]);
     expect(run.events[1].body).toMatchObject({ tool: "Read", output: "contents" });
     expect((await (await fetch(base + "/v1/runs?agent=bot&kind=turn", { headers: app })).json()).runs).toHaveLength(1);
+  });
+
+  it("a channel's reply events and the trace's events share one seq, in order", async () => {
+    const { rt } = runtime({
+      runTurn: async (_input, session) => {
+        session.rec.emit("text", { text: "thinking" });
+        currentTurn().events!.emit("reply", { op: "send", id: "1", conversation: "C1", text: "hi" });
+        session.rec.emit("done", { text: "hi" });
+        currentTurn().events!.emit("reply", { op: "finalize", id: "1", conversation: "C1", text: "hi" });
+      },
+    });
+    const stop = startWorker(rt);
+    await send({ text: "question" });
+    await ready();
+    await until(async () => (await turnState())?.state === "done");
+    await stop();
+    const rows = (await t.pool.query("SELECT seq, kind FROM run_event ORDER BY seq")).rows;
+    expect(rows).toEqual([{ seq: 1, kind: "text" }, { seq: 2, kind: "reply" }, { seq: 3, kind: "done" }, { seq: 4, kind: "reply" }]);
   });
 });
 
