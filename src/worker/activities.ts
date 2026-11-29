@@ -11,7 +11,7 @@ import type { CloudTool } from "../brains/broker";
 // channel credential, so a partial answer reaches the person as it is produced, and a cancellation
 // leaves that partial visible and labelled rather than vanishing.
 
-import { Context } from "@temporalio/activity";
+import { currentTurn } from "./turncontext";
 import { promises as fs } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -248,7 +248,7 @@ function transcribedByOf(v: unknown): string[] {
  *  `note()` is read at each tick rather than captured, so the heartbeat carries the CURRENT step
  *  and a stalled activity says which chunk it stalled on. */
 async function beating<T>(note: () => string, work: () => Promise<T>): Promise<T> {
-  const ctx = Context.current();
+  const ctx = currentTurn();
   const timer = setInterval(() => {
     // Never let the keep-alive be what fails the activity: outside an activity context, or once
     // cancellation has begun, heartbeating throws and the real work is still fine.
@@ -709,7 +709,7 @@ export function makeActivities(deps: TurnDeps) {
      *  commits nothing. The notification is last, so a failure anywhere before it means the person
      *  is told about a failure rather than promised a recap that does not exist. */
     async processRecording(input: { agent: string; notify: string; id: string; user?: string }): Promise<void> {
-      const ctx = Context.current();
+      const ctx = currentTurn();
       const v = deps.voice?.(input.agent);
       if (!v) throw new Error(`no voice configuration for ${input.agent}`);
 
@@ -872,7 +872,7 @@ export function makeActivities(deps: TurnDeps) {
     }): Promise<{ status: string; summary?: string; links?: { label: string; url: string }[] }> {
       const plane = deps.skillPlane;
       if (!plane) throw new Error("runSkill: the capability plane is not running");
-      const ctx = Context.current();
+      const ctx = currentTurn();
       // Heartbeat on a TIMER, not only on the Skill's progress notes: transcribing a 112-minute
       // recording and running the inference are each a single long capability call during which the
       // Skill emits nothing, and a heartbeat that fired only on progress would let Temporal declare
@@ -1095,7 +1095,7 @@ export type Activities = ReturnType<typeof makeActivities>;
 /** One turn, start to finish. Split out of the activity so the serializer above owns exactly
  *  one thing — when a turn may run — and this owns what a turn IS. */
 async function oneTurn(deps: TurnDeps, input: TurnInput, sink?: CaptureSink): Promise<void> {
-    const ctx = Context.current();
+    const ctx = currentTurn();
     const found = deps.agent(input.agent);
     if (!found) throw new Error(`worker: no agent "${input.agent}" in the roster`);
     const { conn, run } = found;

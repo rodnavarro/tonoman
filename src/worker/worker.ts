@@ -56,6 +56,7 @@ import {
 } from "../statusline";
 import { httpAuthOps, looksLoggedIn } from "../authflow";
 import * as gate from "./authgate";
+import { admit, type AdmitDeps } from "./admit";
 import { threadModels, perAgentConversation } from "./threadmodels";
 import * as secondbrain from "./secondbrain";
 import { brainCredential, makesBrains, type LegacySource } from "../brains/credential";
@@ -2838,6 +2839,22 @@ Record something and I'll pick it up within a couple of minutes - I'll post what
     ? policyGate({ baseUrl: process.env.TONOMANCLOUD_API_URL, token: process.env.TONOMANCLOUD_API_TOKEN ?? "" })
     : undefined;
   const policyNotice = noticeLimiter();
+  // What `admit` needs, from this worker's own state (the gates are in admit.ts).
+  const admitDeps: AdmitDeps<Wired> = {
+    hasAccess,
+    noticeFor,
+    unknownNotice,
+    policies,
+    policyNotice,
+    pastedLogins,
+    looksLikeCode: gate.looksLikeCode,
+    submitPastedCode: (agent, conversation, owner, user, code) => gate.submitPastedCode(authDeps, agent, conversation, owner, user, code),
+    parseCommand: cmds.parse,
+    runCommand: (agent, conversation, cmd, user) => cmds.run(commandDeps, agent, conversation, cmd as cmds.Command, user),
+    hasOwnLogin: async (a, user) => anyExists(await credFilesNow(a.cfg, user)),
+    askLogin: (agent, label, conversation, user, speaker) => gate.ask(authDeps, agent, label, conversation, user, speaker),
+    providerLabelOf: (a) => providerLabel(providerOf(a.cfg)),
+  };
 
   // Interactions are wired per connector below, at construction.
   for (const [name, a] of wired) {
@@ -2922,91 +2939,8 @@ Record something and I'll pick it up within a couple of minutes - I'll post what
     a.abort = ac;
     const pump = (async () => {
       for await (const env of a.conn.receive(ac.signal)) {
-        // Someone without access to the agent reaches nothing (AGENTACCOUNT-ACCESS-IS-GRANTED): not
-        // a command, not a login prompt, not a turn. Checked first, from what the registry granted,
-        // so it costs nothing; they are told their Slack id and whom to ask.
-        if (!(await hasAccess(name, a, env.user, env.identity))) {
-          if (unknownNotice.shouldSay(name, env.conversation, env.user)) {
-            const text = noticeFor(name, a, env.user);
-            const conn = a.conn as SlackConnector;
-            const privately = await conn.postEphemeral?.(env.conversation, env.user, text).catch(() => false);
-            if (!privately) await a.conn.reply(env.conversation).send(text).catch(() => {});
-          }
-          console.log(`worker: ${name} — ${env.user} has no access to this agent; nothing run`);
-          continue;
-        }
-        // Someone who has not acknowledged the tenant's policies reaches nothing either: one fixed
-        // notice with the link to the Hub, said privately where the channel allows, and no command,
-        // no login prompt, no turn (POLICY-AGENT-GATE).
-        if (policies) {
-          const verdict = await policies.check(name, { slackUserId: env.user });
-          if (!verdict.ok) {
-            if (policyNotice.shouldSay(name, env.conversation, env.user)) {
-              const conn = a.conn as SlackConnector;
-              const privately = await conn.postEphemeral?.(env.conversation, env.user, verdict.notice).catch(() => false);
-              if (!privately) await a.conn.reply(env.conversation).send(verdict.notice).catch(() => {});
-            }
-            console.log(`worker: ${name} — ${env.user} has not acknowledged the tenant's policies; nothing run`);
-            continue;
-          }
-        }
-        // A code pasted into the private conversation a login was offered in completes it, and is
-        // never a turn (TEAMS-PRIVATE-LOGIN).
-        const waiting = pastedLogins.get(`${name}\u0000${env.conversation}`);
-        if (waiting && waiting.until > Date.now() && gate.looksLikeCode(env.text)) {
-          pastedLogins.delete(`${name}\u0000${env.conversation}`);
-          await gate.submitPastedCode(authDeps, name, env.conversation, waiting.owner, env.user, env.text).catch(() => false);
-          continue;
-        }
-        // Commands are answered HERE, before the durability boundary: `!status` is a read of
-        // state this process already holds, and routing it through a workflow would queue it
-        // behind — or interrupt — the very turn it is asking about. They are also answered
-        // before the login gate, so `!help` still works on an agent that cannot yet run turns.
-        const cmd = cmds.parse(env.text);
-        if (cmd) {
-          const out = await cmds.run(commandDeps, name, env.conversation, cmd, env.user).catch((e) => {
-            console.error(`worker: ${name} command ${cmd.name} failed: ${(e as Error).message}`);
-            return `I couldn't run that — ${String((e as Error)?.message ?? e).slice(0, 150)}`;
-          });
-          // Null means it is not one of ours. An unknown `!word` is far more likely to be
-          // ordinary emphasis than a typo'd command, so it falls through to a real turn.
-          if (out !== null) {
-            // An EMPTY string means the command already said its piece another way - `!connect
-            // plaud` posts Block Kit buttons itself. Sending "" on top would post a blank
-            // message under them.
-            if (out !== "") await a.conn.reply(env.conversation).send(out).catch(() => {});
-            continue;
-          }
-        }
-        // Whether inference is ready is a different question per mode. A SHARED agent's login is a
-        // FACT the registry tracks (auth_state), so ask in the channel rather than spend a turn to
-        // discover the same thing. A PER-PERSON agent's is per-speaker — has THIS person signed in
-        // their own subscription yet — which only their credential dir can answer, so here (and only
-        // here) a file check is the right gate: it is a fact about a person, not a probe standing in
-        // for the registry's word about the agent.
-        if (a.cfg.inference_mode === "per_user") {
-          // The provider's own credential file (`auth.json` for codex), in the provider's own tree.
-          const hasOwn = await anyExists(await credFilesNow(a.cfg, env.user));
-          if (!hasOwn) {
-            const asked = await gate
-              .ask(authDeps, name, a.cfg.displayName ?? a.cfg.name ?? name, env.conversation, env.user)
-              .catch((e) => {
-                console.error(`worker: auth prompt failed for ${name}: ${(e as Error).message}`);
-                return false;
-              });
-            if (asked) console.log(`worker: ${name} asked ${env.user} to connect their own ${providerLabel(providerOf(a.cfg))} (per_user)`);
-            continue;
-          }
-        } else if (a.cfg.auth_state && a.cfg.auth_state !== "ok") {
-          const asked = await gate
-            .ask(authDeps, name, a.cfg.displayName ?? a.cfg.name ?? name, env.conversation, undefined, env.user)
-            .catch((e) => {
-              console.error(`worker: auth prompt failed for ${name}: ${(e as Error).message}`);
-              return false;
-            });
-          if (asked) console.log(`worker: ${name} asked for an inference login (auth_state=${a.cfg.auth_state})`);
-          continue;
-        }
+        // The gates before a turn live in `admit` (admit.ts), so the v2 worker runs the same ones.
+        if (!(await admit(admitDeps, name, a, env)).admitted) continue;
         const first: Inbound = {
           text: env.text,
           user: env.user,
