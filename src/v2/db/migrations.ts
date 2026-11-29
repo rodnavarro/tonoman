@@ -137,6 +137,16 @@ CREATE TABLE job (
 );
 CREATE INDEX job_created_idx ON job (created_at);`,
   },
+  {
+    id: "0004_conversations",
+    sql: `
+-- The lease of a turn is on its work row. The conversation does not keep a second copy.
+ALTER TABLE conversation DROP COLUMN lease_owner, DROP COLUMN lease_until;
+ALTER TABLE conversation ADD COLUMN session_epoch integer NOT NULL DEFAULT 0;
+-- One queued turn per conversation.
+CREATE UNIQUE INDEX work_one_queued_turn ON work (ref_id) WHERE kind = 'turn' AND state = 'queued';
+CREATE INDEX message_unread_idx ON message (conversation_id) WHERE turn_id IS NULL;`,
+  },
 ];
 
 /** Runs the migrations that have not run yet. Safe to call from several processes. */
