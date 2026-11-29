@@ -193,6 +193,10 @@ export interface Connector {
    * platform commands like /new are discoverable. Best-effort; channels without a
    * menu concept omit it. */
   registerCommands?(commands: { command: string; description: string }[]): Promise<void>;
+  /** optional: take the channel's address of a conversation that this process did not see arrive
+   * (the v2 worker replies to a message that runtime-api received). `ref` is what the channel's
+   * inbound side saved with the conversation. Channels that need no address omit it. */
+  adopt?(conversation: string, ref: unknown): void;
 }
 
 /** The abstract send / update / finalize contract the stream consumer speaks (A4).

@@ -170,6 +170,26 @@ describe("a turn on the worker", () => {
     await stop();
   });
 
+  it("the channel address saved with the conversation is adopted before the gates, and before a notice", async () => {
+    const order: string[] = [];
+    const ref = { serviceUrl: "https://x.test/", conversationId: "C1" };
+    const { rt } = runtime({
+      adopt: async (agent, conversation, r) => void order.push(`adopt ${agent} ${conversation} ${JSON.stringify(r)}`),
+      admit: async () => (order.push("admit"), { admitted: true }),
+      postNotice: async () => void order.push("notice"),
+    });
+    const stop = startWorker(rt);
+    await send({ text: "hi" });
+    await t.pool.query("UPDATE conversation SET channel_ref = $1", [JSON.stringify(ref)]);
+    await ready();
+    await until(async () => order.includes("admit"));
+    expect(order.slice(0, 2)).toEqual([`adopt bot C1 ${JSON.stringify(ref)}`, "admit"]);
+    await t.pool.query(`INSERT INTO work (id, kind, pool_id, ref_id, payload) VALUES ('n2','notice','p1','C1',$1)`, [JSON.stringify({ conversation: "C1", agent: "bot", channel: "slack", channelRef: ref, notice: "restart" })]);
+    await until(async () => order.includes("notice"));
+    expect(order.slice(-2)).toEqual([`adopt bot C1 ${JSON.stringify(ref)}`, "notice"]);
+    await stop();
+  });
+
   it("a notice item posts the restart note to the channel", async () => {
     const { rt, calls } = runtime();
     const stop = startWorker(rt);

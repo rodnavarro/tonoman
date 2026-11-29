@@ -3,6 +3,7 @@
 // them, and pushes events, run summaries and the heartbeat. The runtime opens every connection.
 import type { Pool } from "pg";
 import { enqueueMessage } from "../queue/conversation";
+import { teamsInbound } from "../channels/teams";
 import type { CloudClient, SyncAnswer } from "./client";
 import { CloudError, enrol } from "./client";
 import { seal, unseal } from "./seal";
@@ -47,6 +48,23 @@ export async function applyItem(db: Pool, poolId: string, item: Item, answerTrac
       channel: "hub",
       userId: p.userId ? String(p.userId) : undefined,
       text: String(p.text ?? ""),
+    });
+    return true;
+  }
+  if (item.kind === "teams" && item.agentId) {
+    // The item carries the raw Bot Framework activity (Cloud has checked its token). Stored once: the item id is the message id.
+    if ((await db.query("SELECT 1 FROM message WHERE id = $1", [item.id])).rowCount) return true;
+    const m = teamsInbound((p.activity ?? {}) as never);
+    if (!m) return true; // typing, a member added: nothing to answer, nothing to keep
+    await enqueueMessage(db, {
+      id: item.id,
+      conversationId: m.conversationId,
+      agentId: item.agentId,
+      poolId,
+      channel: "teams",
+      channelRef: m.channelRef,
+      userId: m.userId,
+      text: m.text,
     });
     return true;
   }
