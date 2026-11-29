@@ -146,7 +146,7 @@ async function awaitLogin() {
 }
 
 /** One call to the connector, signed in. */
-async function call(tool, args = {}) {
+async function call(tool, args = {}, soft = false) {
   const s = load();
   if (s.pending && !s.tokens) fail("The sign-in is not finished: finish it in the browser, then run the command again.", 3);
   // First use: the browser opens to sign in, with no step to remember (CLI-PERSON-SIGNS-IN).
@@ -157,7 +157,10 @@ async function call(tool, args = {}) {
   const r = await client.callTool({ name: tool, arguments: args }).catch((e) => fail(`${tool}: ${e.message}`, 4));
   await client.close().catch(() => {});
   const text = (r.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
-  if (r.isError) fail(text || `${tool} failed`, 1);
+  if (r.isError) {
+    if (soft) return null;
+    fail(text || `${tool} failed`, 1);
+  }
   return text;
 }
 
@@ -334,8 +337,9 @@ async function main() {
         // A page already there is changed from the revision read now, unless one was given.
         let based = flags["based-on"];
         if (based === undefined) {
-          const was = await call("context_read", { vault, path: name }).catch(() => "");
-          based = /page revision \(based_on\): (\S+)/.exec(was)?.[1] ?? "";
+          // A page that is not there yet is a new page: its read answers "no such page", and that is not an error here.
+          const was = await call("context_read", { vault, path: name }, true);
+          based = /page revision \(based_on\): (\S+)/.exec(was ?? "")?.[1] ?? "";
         }
         return out(await call("context_write", { vault, path: name, markdown, based_on: based, ...(flags.message ? { message: flags.message } : {}) }));
       }
