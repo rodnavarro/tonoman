@@ -3,20 +3,24 @@
 // A turn goes: the gates (`admit`), then the v1 turn code (`runTurn`) inside `runInTurn`, then the
 // result. The turn code is the same code v1 runs under Temporal. Here the cancel signal and the
 // heartbeat come from the worker's loop. A message that `admit` stops ends the item `done` with no turn.
-import type { Envelope } from "../../core/contracts";
+import type { Envelope, TurnUsage } from "../../core/contracts";
 import { failureReason, isNotLoggedInError, notLoggedInNotice, RESTART_NOTE } from "../../turnfailure";
 import { runInTurn, type TurnContext } from "../../worker/turncontext";
 import type { Admission } from "../../worker/admit";
 import type { NoticeInput, TurnInput } from "../../worker/activities";
 import type { WorkItem, WorkResult } from "./client";
+import { toRunUsage, type PostedEvent } from "./events";
 import type { HandlerContext } from "./loop";
 
 /** What a turn needs from the worker's runtime. `createTurnRuntime` makes the real one. */
 export interface TurnRuntime {
   /** Runs the gates for one message. `null` when the agent is not in the roster. */
   admit(agent: string, env: Envelope): Promise<Admission | null>;
-  /** Runs one turn. `session` is what the queue says: the key, and whether to resume it. */
-  runTurn(input: TurnInput, session: { key: string; resume: boolean }): Promise<unknown>;
+  /**
+   * Runs one turn. `session` is what the queue says: the key, and whether to resume it. `post` sends
+   * the events of the run (its trace) to runtime-api. Answers the usage of the turn, when there is one.
+   */
+  runTurn(input: TurnInput, session: { key: string; resume: boolean; post: (batch: PostedEvent[]) => Promise<void> }): Promise<{ usage?: TurnUsage } | void>;
   postNotice(input: NoticeInput): Promise<void>;
 }
 
@@ -83,9 +87,10 @@ export async function runTurnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerC
     drewOn: p.drewOn?.length ? p.drewOn : undefined,
   };
   try {
-    await runInTurn(contextFor(signal), () => rt.runTurn(input, { key: p.sessionKey, resume: p.resume }));
+    const ran = await runInTurn(contextFor(signal), () => rt.runTurn(input, { key: p.sessionKey, resume: p.resume, post: ctx.postEvents }));
+    const usage = ran && ran.usage ? toRunUsage(ran.usage) : undefined;
     // The turn code may end quietly after a cancel (it leaves the partial answer in the channel). It was still cancelled.
-    return ctx.signal.aborted ? { state: "cancelled" } : { state: "done" };
+    return ctx.signal.aborted ? { state: "cancelled", usage } : { state: "done", usage };
   } catch (e) {
     // Cancelled by a new message, `/stop` or a stop of the worker: the turn code already left what it
     // had said in the channel. Nothing more is owed.

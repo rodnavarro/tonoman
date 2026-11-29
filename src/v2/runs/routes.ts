@@ -24,7 +24,7 @@ interface RunRow {
 }
 
 const SELECT = `SELECT w.id, w.kind, w.state, w.attempts, w.created_at, w.started_at, w.ended_at, w.usage, w.error, w.payload,
-  j.id AS job_id, j.agent_id FROM work w LEFT JOIN job j ON w.kind = 'job' AND j.work_id = w.id`;
+  j.id AS job_id, coalesce(j.agent_id, w.payload->>'agent') AS agent_id FROM work w LEFT JOIN job j ON w.kind = 'job' AND j.work_id = w.id`;
 
 /** PURE: a run as the API shows it. */
 export function runView(r: RunRow): Record<string, unknown> {
@@ -67,7 +67,7 @@ export function createRunRoutes(db: Pool): Route {
            AND ($2::timestamptz IS NULL OR w.created_at < $2)
            AND ($3::text[] IS NULL OR w.state = ANY($3))
            AND ($4::text IS NULL OR w.kind = $4)
-           AND ($5::text IS NULL OR j.agent_id = $5)
+           AND ($5::text IS NULL OR coalesce(j.agent_id, w.payload->>'agent') = $5)
          ORDER BY w.created_at DESC, w.id LIMIT $6`,
         [ctx.poolId, before, dbStates, q.get("kind"), q.get("agent"), limit],
       );

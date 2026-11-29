@@ -9,6 +9,11 @@ export interface PostedEvent {
   body: Record<string, unknown>;
 }
 
+/** The usage of a run as the work result and the run list show it. */
+export function toRunUsage(u: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd?: number }) {
+  return { inputTokens: u.inputTokens, outputTokens: u.outputTokens, cacheReadTokens: u.cacheReadTokens, cacheWriteTokens: u.cacheWriteTokens, costUsd: u.costUsd ?? 0 };
+}
+
 export class EventRecorder {
   private seq = 0;
   private queue: PostedEvent[] = [];

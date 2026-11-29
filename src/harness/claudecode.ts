@@ -11,6 +11,7 @@
 // object split across stdout chunks is never mis-parsed.
 
 import { spawn } from "node:child_process";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { promises as fsp } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -20,6 +21,10 @@ import type { Spec, RunnerParams, EphemeralParams } from "../harness";
 import { registerClaudeHook } from "../telemetry";
 import { FILE_DENY_RULES, runOnly, scrubEnv, withCli, writeMcpConfig } from "./turnenv";
 import { commandFor, ownGroup, runBegan, stopAll } from "./launch";
+
+/** Lets a caller watch the raw stdout lines of the runs it starts (the v2 worker records them as a trace).
+ *  Set with `lineTap.run(fn, () => ...)`. It only observes. When it is not set, nothing happens. */
+export const lineTap = new AsyncLocalStorage<(line: string) => void>();
 
 /** The harness key used in agent config. */
 export const KIND = "claude-code";
@@ -455,7 +460,9 @@ export class Runner implements TurnRunner {
     let sawResult = false;
     let parseErr: Error | undefined;
     try {
+      const tap = lineTap.getStore();
       for await (const line of rl) {
+        tap?.(line);
         if (trace !== "off") for (const t of decodeTrace(line, trace)) console.error(`gateway: [${label}] ${t}`);
         const ev = parseLine(line.trim());
         if (!ev) continue;
