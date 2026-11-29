@@ -124,3 +124,48 @@ describe("a poll that claims and is never confirmed", () => {
     }
   });
 });
+
+describe("the first heartbeat goes out when the worker takes the item, before any setup", () => {
+  const startWorker = (name: string, handler: (id: string) => Promise<void>) => {
+    const ac = new AbortController();
+    const done = runWorkerLoop(
+      // No heartbeatMs: the default. The claim lease of this server is 2 s, so a first heartbeat that waited a whole second would be late.
+      { client: new ApiClient(`http://127.0.0.1:${port}`, TOKEN), slots: 1, version: "t", pollWaitSeconds: 1, handler: async (item) => (await handler(`${name}:${item.id}`), { state: "done" as const }) },
+      ac.signal,
+    );
+    return async () => (ac.abort(), done);
+  };
+  const secsLeft = async (id: string) => Number((await t.pool.query("SELECT extract(epoch FROM (lease_until - now()))::float8 s FROM work WHERE id=$1", [id])).rows[0].s);
+
+  it("right after the worker has the item, its lease is already the full lease (a slow first setup is covered from the start)", async () => {
+    let started = false;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const stop = startWorker("a", async () => { started = true; await gate; });
+    try {
+      const id = await enqueueWork(t.pool, { kind: "job", poolId: "p1", payload: {} });
+      await until(async () => started);
+      await sleep(300); // well before a heartbeat that waits a second
+      expect(await secsLeft(id)).toBeGreaterThan(LEASE_SECONDS - 3);
+    } finally {
+      release();
+      await stop();
+    }
+  });
+
+  it("a worker that is slow to do anything with a new item, longer than the claim lease, is not taken over", async () => {
+    const ran: string[] = [];
+    const slow = async (id: string) => { ran.push(id); await sleep(CLAIM_LEASE * 1000 * 1.5); }; // longer than the claim lease, with nothing else happening
+    const stopA = startWorker("a", slow);
+    const stopB = startWorker("b", slow);
+    try {
+      const id = await enqueueWork(t.pool, { kind: "job", poolId: "p1", payload: {} });
+      await until(async () => (await getWork(t.pool, id))!.state === "done", 20_000);
+      expect(ran).toHaveLength(1);
+      expect((await getWork(t.pool, id))!.attempts).toBe(1);
+    } finally {
+      await stopA();
+      await stopB();
+    }
+  });
+});

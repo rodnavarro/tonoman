@@ -269,7 +269,7 @@ A run is one work item. Its trace is the `run_event` rows that the worker posted
 
 ## A claim is confirmed by a heartbeat
 A poll whose client is gone can still win a claim: its connection looks open to runtime-api until the close is noticed, and a write to a closed socket still succeeds. So a worker has to prove it got the item.
-- A **new claim** holds the item for `CLAIM_LEASE_SECONDS` (10 s). The **first heartbeat** (or events post) extends it to the full lease (`LEASE_SECONDS`, 30 s). A worker sends its first heartbeat about 1 s after it takes an item.
+- A **new claim** holds the item for `CLAIM_LEASE_SECONDS` (10 s). The **first heartbeat** (or events post) extends it to the full lease (`LEASE_SECONDS`, 30 s). A worker sends its first heartbeat **at once** when it takes an item, before the handler does anything (a slow first setup, such as a turn that builds its agents from the roster, is then covered from the first moment), and then each second.
 - An item whose claim got **no heartbeat** is free for another worker after the claim lease, not after the full lease. That also covers a worker that crashes right after it took an item.
 - Such a lapsed claim counts as an attempt, like any lost lease. The item fails with `worker_lost` after 3 attempts in a row. A dead worker leaves at most one stale claim for each of its slots.
-- If a worker takes more than the claim lease to send its first heartbeat (a blocked event loop), another worker may take the item. The first one then gets `409 lease_lost` on its next call and stops. Items are at-least-once.
+- If the worker's event loop is blocked from the moment it takes the item for longer than the claim lease (a long synchronous step before the heartbeat is sent), another worker may take the item. The first one then gets `409 lease_lost` on its next call and stops. Items are at-least-once.
