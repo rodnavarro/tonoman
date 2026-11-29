@@ -49,7 +49,7 @@ spec:
             - { name: PORT, value: {{ .Values.api.port | quote }} }
             - { name: TONOMAN_CONFIG, value: /etc/tonoman/runtime.json }
             - name: DATABASE_URL
-              valueFrom: { secretKeyRef: { name: {{ include "tr.dbSecret" . }}, key: {{ .Values.database.key }} } }
+              valueFrom: { secretKeyRef: { name: {{ include "tr.dbSecret" . | quote }}, key: {{ .Values.database.key | quote }} } }
             - name: TONOMAN_GATEWAY_SECRET
               valueFrom: { secretKeyRef: { name: {{ include "tr.internalSecret" . }}, key: TONOMAN_GATEWAY_SECRET } }
             - { name: TONOMAN_DEFAULT_MODEL, value: {{ required "inference.defaultModel is required" .Values.inference.defaultModel | quote }} }
@@ -58,14 +58,14 @@ spec:
             - { name: TONOMAN_BEDROCK_MODELS, value: {{ join "," .Values.inference.bedrock.allowModels | quote }} }
             {{- else }}
             - name: TONOMAN_ANTHROPIC_API_KEY
-              valueFrom: { secretKeyRef: { name: {{ required "inference.anthropic.apiKeySecret is required" .Values.inference.anthropic.apiKeySecret }}, key: {{ .Values.inference.anthropic.apiKeyKey }} } }
+              valueFrom: { secretKeyRef: { name: {{ required "inference.anthropic.apiKeySecret is required" .Values.inference.anthropic.apiKeySecret | quote }}, key: {{ .Values.inference.anthropic.apiKeyKey | quote }} } }
             {{- end }}
             {{- range .Values.pools }}
             {{- $env := include "tr.poolEnv" .name }}
             - name: {{ $env }}_APP_TOKEN
-              valueFrom: { secretKeyRef: { name: {{ include "tr.poolSecret" (list $ .) }}, key: {{ .appTokenKey | default "TONOMAN_POOL_TOKEN" }} } }
+              valueFrom: { secretKeyRef: { name: {{ include "tr.poolSecret" (list $ .) | quote }}, key: {{ .appTokenKey | default "TONOMAN_POOL_TOKEN" | quote }} } }
             - name: {{ $env }}_WORKER_TOKEN
-              valueFrom: { secretKeyRef: { name: {{ include "tr.internalSecret" $ }}, key: {{ $env }}_WORKER_TOKEN } }
+              valueFrom: { secretKeyRef: { name: {{ include "tr.internalSecret" $ | quote }}, key: {{ $env | quote }}_WORKER_TOKEN } }
             {{- end }}
           readinessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 10 }
           livenessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 30, failureThreshold: 4 }
@@ -74,4 +74,4 @@ spec:
             - { name: config, mountPath: /etc/tonoman, readOnly: true }
       volumes:
         - name: config
-          configMap: { name: {{ include "tr.name" . }}-config }
+          configMap: { name: {{ printf "%s-config" (include "tr.name" .) | quote }} }

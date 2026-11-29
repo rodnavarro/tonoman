@@ -31,7 +31,7 @@ spec:
           env:
             - { name: TONOMAN_API_URL, value: "http://{{ include "tr.api" $ }}:{{ $.Values.api.port }}" }
             - name: TONOMAN_WORKER_TOKEN
-              valueFrom: { secretKeyRef: { name: {{ include "tr.internalSecret" $ }}, key: {{ $env }}_WORKER_TOKEN } }
+              valueFrom: { secretKeyRef: { name: {{ include "tr.internalSecret" $ | quote }}, key: {{ $env | quote }}_WORKER_TOKEN } }
             - { name: TONOMAN_WORKER_SLOTS, value: {{ .slots | default $.Values.worker.slots | quote }} }
             - { name: TONOMAN_INFERENCE, value: {{ $.Values.inference.mode | quote }} }
             - { name: TONOMAN_TURN_USERS, value: {{ $.Values.worker.turnUsers | quote }} }
