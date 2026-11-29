@@ -118,6 +118,7 @@ Auth: `Authorization: Bearer <worker token>`. After `hello`, a worker sends `x-w
 
 ## Hop 2: runtime-api → Cloud (lane C)
 Auth: the pool's Cloud credential (see Credentials). All calls go out from runtime-api.
+The skill catalogue is not part of this hop. The platform registers it, once, with the system token: `tonoman skills register` (run by the stack at boot and by the Cloud deploy). A runtime does not register skills, and Cloud refuses a pool credential on that route.
 | Call | Purpose |
 |---|---|
 | `GET /v1/runtime/sync?since=<version>&wait=25` | long-poll. Answers the roster, the config, the change version, and the inbound items that Cloud queued (Hub chat messages, Teams activities, "run this skill now"). This replaces `wake`, `reload`, `brain-pushed`, `skill-run` and `try`. |

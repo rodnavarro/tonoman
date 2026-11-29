@@ -1157,16 +1157,18 @@ export function sessionStore(
  *  requires, configSchema), replacing the seed's guess. Best-effort and idempotent: a file roster
  *  (no registry) is a no-op, and a registry that is briefly unreachable leaves the catalogue stale
  *  rather than stopping the worker — exactly like the skill_run rows. */
-export async function registerBuiltinSkills(): Promise<void> {
+export async function registerBuiltinSkills(): Promise<{ registered: number; failed: number; skipped: boolean }> {
   const baseUrl = process.env.TONOMANCLOUD_API_URL;
-  if (!baseUrl) return; // a self-hosted / file-roster worker has no catalogue to register into
+  if (!baseUrl) return { registered: 0, failed: 0, skipped: true }; // a self-hosted / file-roster worker has no catalogue to register into
   const token = process.env.TONOMANCLOUD_API_TOKEN ?? "";
   // The catalogue is the platform's (SKILL-CATALOGUE-FROM-CODE): the platform's own fleet keeps it
   // current, and a pool — somebody's computer — registers nothing into it (POOL-SEES-ONLY-ITS-OWN).
   if (isPoolCredential(token)) {
     console.log("worker: on a pool credential; the Skill catalogue is the platform's to register");
-    return;
+    return { registered: 0, failed: 0, skipped: true };
   }
+  let registered = 0;
+  let failed = 0;
   for (const t of BUILTIN_SKILLS) {
     try {
       const r = await fetch(`${baseUrl}/v1/system/skills/${encodeURIComponent(t.name)}`, {
@@ -1185,12 +1187,19 @@ export async function registerBuiltinSkills(): Promise<void> {
           source: t.source ?? null,
         }),
       });
-      if (!r.ok) console.error(`worker: register Skill ${t.name}@${t.version} → ${r.status}`);
-      else console.log(`worker: registered Skill ${t.name}@${t.version}`);
+      if (!r.ok) {
+        failed++;
+        console.error(`worker: register Skill ${t.name}@${t.version} → ${r.status}`);
+      } else {
+        registered++;
+        console.log(`worker: registered Skill ${t.name}@${t.version}`);
+      }
     } catch (e) {
+      failed++;
       console.error(`worker: register Skill ${t.name} failed: ${String(e)}`);
     }
   }
+  return { registered, failed, skipped: false };
 }
 
 const DISABLED_NOTE = "flow_property enabled=false";
