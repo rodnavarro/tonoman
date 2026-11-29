@@ -10,6 +10,7 @@ import * as tokenstore from "../../worker/tokenstore";
 import { buildTurnDeps, wire } from "../../worker/worker";
 import { makeActivities, type TurnInput } from "../../worker/activities";
 import { admit } from "../../worker/admit";
+import { HubConnector } from "../channels/hub";
 import type { ApiClient } from "./client";
 import type { TurnRuntime } from "./turns";
 
@@ -49,7 +50,9 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     if (!roster) throw new Error("the roster did not answer");
     const cfg = configFromRoster(roster.agents);
     const only = new Set<string>();
-    const wired = wire(cfg, only);
+    // The Hub chat is a channel of the v2 runtime only. Its replies go to runtime-api as events of the turn.
+    const hub = new HubConnector({ post: (workId, events) => client.events(workId, events) });
+    const wired = wire(cfg, only, { hub: () => hub });
     const store = tokenstore.chooseStore(process.env, (name) => wired.get(name)?.cfg.guid);
     tokenstore.useStore(store);
     const b = await buildTurnDeps({

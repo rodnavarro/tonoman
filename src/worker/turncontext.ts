@@ -12,6 +12,8 @@ export interface TurnContext {
   readonly cancellationSignal: AbortSignal;
   /** Rejects when the signal aborts. */
   readonly cancelled: Promise<never>;
+  /** The id of the v2 work item this turn runs for. Only the v2 worker sets it; v1 never does. */
+  readonly workId?: string;
 }
 
 const store = new AsyncLocalStorage<TurnContext>();

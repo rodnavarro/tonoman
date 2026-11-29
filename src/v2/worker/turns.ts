@@ -45,32 +45,35 @@ interface NoticePayload {
 }
 
 /** The context the turn code sees: no heartbeat of its own (the loop sends one each second), and the loop's cancel. */
-function contextFor(signal: AbortSignal): TurnContext {
+function contextFor(signal: AbortSignal, workId: string): TurnContext {
   const cancelled = new Promise<never>((_resolve, reject) => {
     const stop = () => reject(new Error("cancelled"));
     if (signal.aborted) stop();
     else signal.addEventListener("abort", stop, { once: true });
   });
   cancelled.catch(() => {}); // a turn that never listens must not end the process
-  return { heartbeat: () => {}, cancellationSignal: signal, cancelled };
+  return { heartbeat: () => {}, cancellationSignal: signal, cancelled, workId };
 }
 
 export async function runTurnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext): Promise<WorkResult> {
   if (item.kind === "notice") {
     const n = item.payload as NoticePayload;
-    await rt.postNotice({ agent: n.agent, conversation: n.conversation, channel: n.channel, text: RESTART_NOTE });
+    // The Hub connector posts to the work item, so a notice runs in a context that names it.
+    await runInTurn(contextFor(ctx.signal, item.id), () => rt.postNotice({ agent: n.agent, conversation: n.conversation, channel: n.channel, text: RESTART_NOTE }));
     return { state: "done" };
   }
 
   const p = item.payload as TurnPayload;
   const env: Envelope = { channel: p.channel, conversation: p.conversation, user: p.user ?? "", text: p.text, mediaPaths: p.mediaPaths ?? [] };
-  const admission = await rt.admit(p.agent, env);
+  const timeout = AbortSignal.timeout(TURN_TIMEOUT_MS);
+  const signal = AbortSignal.any([ctx.signal, timeout]);
+  // The gates may answer in the channel, and the Hub connector posts to the work item: they run in the turn's context too.
+  const turnCtx = contextFor(signal, item.id);
+  const admission = await runInTurn(turnCtx, () => rt.admit(p.agent, env));
   if (!admission) return { state: "failed", error: `harness_error: no agent "${p.agent}" in the roster` };
   // A message the gates stopped starts no turn. The gate has said what it had to say in the channel.
   if (!admission.admitted) return { state: "done" };
 
-  const timeout = AbortSignal.timeout(TURN_TIMEOUT_MS);
-  const signal = AbortSignal.any([ctx.signal, timeout]);
   const input: TurnInput = {
     agent: p.agent,
     conversation: p.conversation,
@@ -83,7 +86,7 @@ export async function runTurnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerC
     drewOn: p.drewOn?.length ? p.drewOn : undefined,
   };
   try {
-    await runInTurn(contextFor(signal), () => rt.runTurn(input, { key: p.sessionKey, resume: p.resume }));
+    await runInTurn(turnCtx, () => rt.runTurn(input, { key: p.sessionKey, resume: p.resume }));
     // The turn code may end quietly after a cancel (it leaves the partial answer in the channel). It was still cancelled.
     return ctx.signal.aborted ? { state: "cancelled" } : { state: "done" };
   } catch (e) {
@@ -94,15 +97,15 @@ export async function runTurnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerC
     // Never die silently: a turn that failed still owes the person an explanation (as v1's workflow does).
     const why = failureReason(e);
     const authFailure = isNotLoggedInError(why);
-    await rt
-      .postNotice({
+    await runInTurn(turnCtx, () =>
+      rt.postNotice({
         agent: p.agent,
         conversation: p.conversation,
         channel: p.channel,
         text: authFailure ? notLoggedInNotice() : `⚠️ I hit an error and couldn't finish that — ${why.slice(0, 200)}`,
         authFailure: authFailure ? { user: p.user ?? undefined, reason: why } : undefined,
-      })
-      .catch(() => {});
+      }),
+    ).catch(() => {});
     return { state: "failed", error: `harness_error: ${why.slice(0, 500)}` };
   }
 }

@@ -36,6 +36,7 @@ export interface TurnContext {
   heartbeat(note?: unknown): void;
   readonly cancellationSignal: AbortSignal;
   readonly cancelled: Promise<never>; // rejects when the signal aborts
+  readonly workId?: string; // the v2 work item of the turn. Only the v2 worker sets it. The Hub connector reads it.
 }
 export function currentTurn(): TurnContext; // AsyncLocalStorage; falls back to Temporal's Context in v1
 export function runInTurn<T>(ctx: TurnContext, fn: () => Promise<T>): Promise<T>;
@@ -52,6 +53,8 @@ Today `src/worker/worker.ts` runs these steps between a received message and `si
 - The worker posts a turn's reply to the channel itself, with the connector's send side, as v1 does (`conn.reply(...)`). This is safe: `SlackConnector` opens its socket only in `receive()`, and the worker never calls `receive()`.
 - runtime-api holds only the inbound side of a channel: the Slack socket, the Teams relay and the Hub messages.
 - The Hub is a connector like the others: `src/v2/channels/hub.ts`. Its `reply()` posts the turn's events to runtime-api (`POST /v1/work/:id/events`). runtime-api sends them to Cloud.
+- A Hub reply event has `kind: "reply"` and no `seq`: runtime-api numbers it from 1000000, after the trace's events (`POST /v1/work/:id/events` accepts events with no `seq`). Its body is `{op: "send"|"update"|"finalize", id, conversation, text}`; `id` is the message in the reply, counted from 1. The worker runs the gates, the turn and the notices inside `runInTurn` with `workId` set, so the connector knows which work item to post to.
+- Slack: `src/v2/channels/slacklock.ts`. A runtime-api instance takes a Postgres advisory lock (`hashtext(lockKey)`, on its own connection) and only the holder runs `receive()` and calls `enqueueMessage`. The others retry every 5 s and take over when the lock frees.
 
 ## The runtime database (`tonoman_runtime`), owned by lane A
 All ids are text (UUID or the channel's own key). All times are `timestamptz`.

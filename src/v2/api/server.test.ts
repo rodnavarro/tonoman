@@ -86,6 +86,18 @@ describe("api", () => {
     expect((await t.pool.query("SELECT state FROM work WHERE id=$1", [id])).rows[0].state).toBe("done");
   });
 
+  it("events without a seq are numbered from 1000000, after the trace's", async () => {
+    const { workerId } = await (await post("/v1/workers/hello", { version: "x", slots: 1 })).json();
+    const wh = { ...H, "x-worker-id": workerId };
+    const id = await enqueueWork(t.pool, { kind: "job", poolId: "p1", payload: {} });
+    await fetch(base + "/v1/work?wait=0", { headers: wh });
+    await post(`/v1/work/${id}/events`, [{ seq: 1, kind: "text", body: {} }], wh);
+    await post(`/v1/work/${id}/events`, [{ kind: "reply", body: { op: "send" } }, { kind: "reply", body: { op: "update" } }], wh);
+    expect((await t.pool.query("SELECT seq, kind FROM run_event WHERE work_id=$1 ORDER BY seq", [id])).rows).toEqual([
+      { seq: 1, kind: "text" }, { seq: 1000000, kind: "reply" }, { seq: 1000001, kind: "reply" },
+    ]);
+  });
+
   it("another worker cannot touch the item", async () => {
     const a = (await (await post("/v1/workers/hello", { version: "x", slots: 1 })).json()).workerId;
     const b = (await (await post("/v1/workers/hello", { version: "x", slots: 1 })).json()).workerId;
