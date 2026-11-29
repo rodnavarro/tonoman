@@ -92,3 +92,6 @@ export function failureReason(e: unknown): string {
   }
   return fallback || String(e ?? "unknown error");
 }
+
+/** Left on a turn the worker's own stopping cut short (CONVO-RESTART-SAYS-SO). Here so that the workflows and the v2 worker can use it without the turn code. */
+export const RESTART_NOTE = "_— cut short by a restart on my side, not by you. Please send your message again._";

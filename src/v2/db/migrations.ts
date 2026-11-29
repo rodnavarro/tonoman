@@ -147,6 +147,10 @@ ALTER TABLE conversation ADD COLUMN session_epoch integer NOT NULL DEFAULT 0;
 CREATE UNIQUE INDEX work_one_queued_turn ON work (ref_id) WHERE kind = 'turn' AND state = 'queued';
 CREATE INDEX message_unread_idx ON message (conversation_id) WHERE turn_id IS NULL;`,
   },
+  {
+    id: "0005_message_drew_on",
+    sql: `ALTER TABLE message ADD COLUMN drew_on jsonb;`,
+  },
 ];
 
 /** Runs the migrations that have not run yet. Safe to call from several processes. */

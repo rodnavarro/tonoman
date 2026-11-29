@@ -23,6 +23,8 @@ export interface NewMessage {
   /** Paths of the files attached to the message. */
   media?: string[];
   fromSystem?: boolean;
+  /** Brains the message draws on (a Skill's filing it announces). */
+  drewOn?: string[];
 }
 
 export type Enqueued =
@@ -88,8 +90,8 @@ export async function enqueueMessage(db: Pool, m: NewMessage): Promise<Enqueued>
     }
 
     const messageId = m.id ?? randomUUID();
-    await c.query("INSERT INTO message (id, conversation_id, user_id, text, media, from_system) VALUES ($1,$2,$3,$4,$5,$6)", [
-      messageId, m.conversationId, m.userId ?? null, m.text, m.media?.length ? JSON.stringify(m.media) : null, m.fromSystem ?? false,
+    await c.query("INSERT INTO message (id, conversation_id, user_id, text, media, from_system, drew_on) VALUES ($1,$2,$3,$4,$5,$6,$7)", [
+      messageId, m.conversationId, m.userId ?? null, m.text, m.media?.length ? JSON.stringify(m.media) : null, m.fromSystem ?? false, m.drewOn?.length ? JSON.stringify(m.drewOn) : null,
     ]);
     // Steer: the same person's running turn is cancelled. Another person's message waits.
     const steered = (await cancelRunning(c, m.conversationId, "steered", m.userId ?? null)) > 0;
@@ -132,7 +134,7 @@ async function prepareTurn(db: Pool, w: Claimed, workerId: string): Promise<Reco
       return null;
     }
     const user: string | null = first.user_id;
-    const msgs = (await c.query("SELECT id, text, media, from_system FROM message WHERE conversation_id = $1 AND turn_id IS NULL AND user_id IS NOT DISTINCT FROM $2 ORDER BY received_at, id", [w.refId, user])).rows;
+    const msgs = (await c.query("SELECT id, text, media, from_system, drew_on FROM message WHERE conversation_id = $1 AND turn_id IS NULL AND user_id IS NOT DISTINCT FROM $2 ORDER BY received_at, id", [w.refId, user])).rows;
     const sessionKey = sessionKeyBase(conv.id, user ?? undefined) + (conv.session_epoch > 0 ? `~${conv.session_epoch}` : "");
     const resume = (await c.query("SELECT 1 FROM turn WHERE session_key = $1 AND id <> $2 AND state IN ('done','cancelled') LIMIT 1", [sessionKey, w.id])).rowCount! > 0;
     const last = (await c.query("SELECT state, error FROM turn WHERE conversation_id = $1 AND id <> $2 AND state <> 'running' ORDER BY ended_at DESC NULLS LAST, created_at DESC LIMIT 1", [conv.id, w.id])).rows[0];
@@ -145,6 +147,7 @@ async function prepareTurn(db: Pool, w: Claimed, workerId: string): Promise<Reco
       text: msgs.map((x) => x.text).join("\n"),
       fromSystem: msgs.every((x) => x.from_system),
       mediaPaths: msgs.flatMap((x) => (Array.isArray(x.media) ? (x.media as string[]) : [])),
+      drewOn: [...new Set(msgs.flatMap((x) => (Array.isArray(x.drew_on) ? (x.drew_on as string[]) : [])))],
       sessionKey,
       resume,
       afterInterruption: last?.state === "cancelled" && last.error === "steered",

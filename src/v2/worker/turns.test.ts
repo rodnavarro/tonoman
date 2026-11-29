@@ -1,0 +1,198 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
+import { makeTestDb, type TestDb } from "../db/testdb";
+import { createApi, hashToken } from "../api/server";
+import { claimNext } from "../queue/conversation";
+import { ApiClient } from "./client";
+import { runWorkerLoop } from "./loop";
+import { makeHandler } from "./main";
+import type { TurnRuntime } from "./turns";
+import { RESTART_NOTE } from "../../turnfailure";
+import { currentTurn } from "../../worker/turncontext";
+import { sessionIdOf, configFromRoster } from "./runtime";
+
+let t: TestDb;
+let srv: Server;
+let base: string;
+const WORKER = "worker-token";
+const H = { authorization: `Bearer ${WORKER}`, "content-type": "application/json" };
+
+beforeAll(async () => {
+  t = await makeTestDb("turns");
+  srv = createApi({ db: t.pool });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+});
+afterAll(async () => {
+  srv.closeAllConnections();
+  srv.close();
+  await t.drop();
+});
+beforeEach(async () => {
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  for (const tb of ["run_event", "message", "turn", "work", "conversation", "worker", "agent", "pool"]) await t.pool.query(`DELETE FROM ${tb}`);
+  await t.pool.query("INSERT INTO pool (id, name, token_hash) VALUES ('p1','one',$1)", [hashToken(WORKER)]);
+  await t.pool.query(`INSERT INTO agent (id, pool_id, config) VALUES ('bot','p1','{"instructions":"x","config":{"channel":"slack"}}')`);
+});
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function until(f: () => Promise<boolean>, ms = 8000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await f()) return;
+    await sleep(50);
+  }
+  throw new Error("timed out waiting");
+}
+const send = (o: Record<string, unknown>) =>
+  fetch(base + "/v1/messages", { method: "POST", headers: H, body: JSON.stringify({ agent: "bot", conversation: "C1", channel: "slack", user: "U1", text: "hi", ...o }) });
+const ready = () => t.pool.query("UPDATE conversation SET ready_at = now() - interval '1 second'");
+
+/** A runtime whose pieces the test sets. */
+function runtime(over: Partial<TurnRuntime> = {}) {
+  const calls = { turns: [] as { input: Record<string, unknown>; session: { key: string; resume: boolean } }[], notices: [] as Record<string, unknown>[] };
+  const rt: TurnRuntime = {
+    admit: async () => ({ admitted: true }),
+    runTurn: async (input, session) => void calls.turns.push({ input: input as unknown as Record<string, unknown>, session }),
+    postNotice: async (n) => void calls.notices.push(n as unknown as Record<string, unknown>),
+    ...over,
+  };
+  return { rt, calls };
+}
+function startWorker(rt: TurnRuntime) {
+  const ac = new AbortController();
+  const done = runWorkerLoop({ client: new ApiClient(base, WORKER), slots: 2, version: "t", pollWaitSeconds: 1, handler: makeHandler({ inference: "subscription", apiUrl: base }, rt) }, ac.signal);
+  return async () => {
+    ac.abort();
+    await done;
+  };
+}
+const turnState = async () => (await t.pool.query("SELECT state, error, partial FROM turn ORDER BY created_at DESC LIMIT 1")).rows[0];
+
+describe("POST /v1/messages", () => {
+  it("queues a message for an agent of the pool", async () => {
+    const r = await send({});
+    expect(r.status).toBe(202);
+    expect(await r.json()).toMatchObject({ kind: "message", steered: false });
+    expect((await t.pool.query("SELECT text, user_id FROM message")).rows[0]).toEqual({ text: "hi", user_id: "U1" });
+  });
+
+  it("refuses an unknown agent, a missing field and a call without the worker token", async () => {
+    expect((await send({ agent: "nope" })).status).toBe(404);
+    expect((await send({ conversation: undefined })).status).toBe(400);
+    expect((await fetch(base + "/v1/messages", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status).toBe(401);
+  });
+
+  it("keeps what a Skill message draws on, and that it came from the platform", async () => {
+    await send({ fromSystem: true, drewOn: ["brain-1"] });
+    await ready();
+    expect((await claimNext(t.pool, { poolId: "p1", workerId: "w" }))!.payload).toMatchObject({ fromSystem: true, drewOn: ["brain-1"] });
+  });
+});
+
+describe("a turn on the worker", () => {
+  it("runs the turn with the queue text and session, and ends the turn row done; the next turn resumes", async () => {
+    const { rt, calls } = runtime();
+    const stop = startWorker(rt);
+    await send({ text: "first", media: ["/m/a.png"] });
+    await ready();
+    await until(async () => (await turnState())?.state === "done");
+    expect(calls.turns[0]).toMatchObject({ input: { agent: "bot", conversation: "C1", channel: "slack", user: "U1", text: "first", mediaPaths: ["/m/a.png"] }, session: { key: "C1#U1", resume: false } });
+    await send({ text: "second" });
+    await ready();
+    await until(async () => calls.turns.length === 2);
+    expect(calls.turns[1].session).toEqual({ key: "C1#U1", resume: true });
+    await stop();
+  });
+
+  it("a message the gates stop starts no turn, and the item is done", async () => {
+    const { rt, calls } = runtime({ admit: async () => ({ admitted: false, why: "no_access" }) });
+    const stop = startWorker(rt);
+    await send({});
+    await ready();
+    await until(async () => (await turnState())?.state === "done");
+    expect(calls.turns).toHaveLength(0);
+    await stop();
+  });
+
+  it("an agent that is not in the roster fails the turn", async () => {
+    const { rt } = runtime({ admit: async () => null });
+    const stop = startWorker(rt);
+    await send({});
+    await ready();
+    await until(async () => (await turnState())?.state === "failed");
+    expect((await turnState()).error).toContain('no agent "bot"');
+    await stop();
+  });
+
+  it("a turn that throws tells the channel and fails; a login failure says which login", async () => {
+    let boom = new Error("model said no");
+    const { rt, calls } = runtime({
+      runTurn: async () => {
+        throw boom;
+      },
+    });
+    const stop = startWorker(rt);
+    await send({});
+    await ready();
+    await until(async () => (await turnState())?.state === "failed");
+    expect(calls.notices[0]).toMatchObject({ agent: "bot", conversation: "C1", channel: "slack" });
+    expect(String(calls.notices[0].text)).toContain("model said no");
+    boom = new Error("Not logged in · Please run /login");
+    await send({ text: "again" });
+    await ready();
+    await until(async () => calls.notices.length === 2);
+    expect(calls.notices[1].authFailure).toMatchObject({ user: "U1" });
+    await stop();
+  });
+
+  it("a new message from the same person cancels the turn: the turn code sees the cancel", async () => {
+    let sawCancel = false;
+    let started = false;
+    const { rt } = runtime({
+      runTurn: async () => {
+        started = true;
+        await new Promise<void>((resolve) => currentTurn().cancellationSignal.addEventListener("abort", () => resolve(), { once: true }));
+        await currentTurn().cancelled.catch(() => (sawCancel = true));
+      },
+    });
+    const stop = startWorker(rt);
+    await send({ text: "long question" });
+    await ready();
+    await until(async () => started);
+    await send({ text: "no, wait" });
+    await until(async () => (await t.pool.query("SELECT 1 FROM turn WHERE state = 'cancelled'")).rowCount === 1);
+    await until(async () => sawCancel);
+    expect((await t.pool.query("SELECT error FROM turn WHERE state='cancelled'")).rows[0].error).toBe("steered");
+    await stop();
+  });
+
+  it("a notice item posts the restart note to the channel", async () => {
+    const { rt, calls } = runtime();
+    const stop = startWorker(rt);
+    await t.pool.query("INSERT INTO conversation (id, agent_id, pool_id, channel) VALUES ('C1','bot','p1','slack')");
+    await t.pool.query(`INSERT INTO work (id, kind, pool_id, ref_id, payload) VALUES ('n1','notice','p1','C1','{"conversation":"C1","agent":"bot","channel":"slack","notice":"restart"}')`);
+    await until(async () => (await t.pool.query("SELECT state FROM work WHERE id='n1'")).rows[0].state === "done");
+    expect(calls.notices[0]).toEqual({ agent: "bot", conversation: "C1", channel: "slack", text: RESTART_NOTE });
+    await stop();
+  });
+});
+
+describe("the runtime helpers", () => {
+  it("a session key always gives the same Claude session id, in the shape of a UUID", () => {
+    expect(sessionIdOf("C1#U1")).toBe(sessionIdOf("C1#U1"));
+    expect(sessionIdOf("C1#U1")).not.toBe(sessionIdOf("C1#U1~1"));
+    expect(sessionIdOf("C1#U1")).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
+  });
+
+  it("only roster rows with a config can take turns, and the row id is the agent name", () => {
+    const cfg = configFromRoster([
+      { id: "turns", config: { instructions: "x", config: { channel: "slack", displayName: "Bot" } } },
+      { id: "jobs-only", config: { instructions: "y" } },
+    ]);
+    expect(cfg.agents.map((a) => a.name)).toEqual(["turns"]);
+    expect(cfg.agents[0]).toMatchObject({ channel: "slack", displayName: "Bot" });
+    expect(cfg.stream.edit_interval_ms).toBeGreaterThan(0); // defaults applied
+  });
+});

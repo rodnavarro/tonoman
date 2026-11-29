@@ -587,7 +587,7 @@ async function startBrains(): Promise<{ registry: ReturnType<typeof registryClie
 
 /** One wired agent: the roster row, its channel, its harness, and the second-brain note the turn
  *  is given. The runner is kept alongside `run` because the model knob (`!model`) lives on it. */
-interface Wired {
+export interface Wired {
   cfg: AgentConfig;
   conn: Connector;
   context?: string;
@@ -1028,7 +1028,7 @@ export function servesAgent(only: Set<string>, names: string[]): boolean {
   return false;
 }
 
-function wire(cfg: Config, only: Set<string> = new Set()): Map<string, Wired> {
+export function wire(cfg: Config, only: Set<string> = new Set()): Map<string, Wired> {
   const harnesses = defaultHarnesses();
   const out = new Map<string, Wired>();
   for (const a of cfg.agents ?? []) {

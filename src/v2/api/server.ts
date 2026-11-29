@@ -5,7 +5,7 @@ import * as http from "node:http";
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { issueToken } from "../gateway/gateway";
-import { claimNext, endTurn } from "../queue/conversation";
+import { claimNext, endTurn, enqueueMessage } from "../queue/conversation";
 import { endSkillRun } from "../queue/schedules";
 import { releaseWork, heartbeatWork, finishWork, getWork } from "../queue/work";
 
@@ -138,6 +138,20 @@ export function createApi(opts: ApiOptions): http.Server {
       if (ok && w.kind === "skill_run") await endSkillRun(db, id, b.state);
       if (ok && w.kind === "turn") await endTurn(db, id, { state: b.state, partial: (b as { partial?: string }).partial, error: b.error });
       return ok ? json(200, { ok: true }) : err(409, "lease_lost", "this worker no longer owns the item");
+    }
+
+    if (method === "POST" && p === "/v1/messages") {
+      const b = (body ?? {}) as Record<string, unknown>;
+      const str = (k: string): string | undefined => (typeof b[k] === "string" && b[k] ? (b[k] as string) : undefined);
+      const agent = str("agent"), conversation = str("conversation"), channel = str("channel");
+      if (!agent || !conversation || !channel || typeof b.text !== "string") return err(400, "bad_request", "agent, conversation, channel and text are required");
+      if (!(await db.query("SELECT 1 FROM agent WHERE id = $1 AND pool_id = $2", [agent, poolId])).rowCount) return err(404, "unknown_agent", `no agent "${agent}" in this pool`);
+      const list = (v: unknown): string[] | undefined => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : undefined);
+      const r = await enqueueMessage(db, {
+        conversationId: conversation, agentId: agent, poolId, channel, userId: str("user"), text: b.text,
+        media: list(b.media), fromSystem: b.fromSystem === true, drewOn: list(b.drewOn),
+      });
+      return json(202, r);
     }
 
     if (method === "GET" && p === "/v1/roster") {

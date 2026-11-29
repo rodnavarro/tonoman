@@ -60,6 +60,19 @@ export class ApiClient {
     return (await (await this.call("POST", `/v1/work/${id}/events`, batch)).json()) as { cancel: boolean };
   }
 
+  /** The pool's agents. `null` when nothing changed since `since` (304). */
+  async roster(since?: number): Promise<{ version: number; agents: { id: string; config: Record<string, unknown> }[] } | null> {
+    const r = await fetch(this.base.replace(/\/+$/, "") + "/v1/roster" + (since === undefined ? "" : `?since=${since}`), { headers: this.headers() });
+    if (r.status === 304) return null;
+    if (!r.ok) throw new Error(`runtime-api GET /v1/roster: ${r.status} ${await r.text().catch(() => "")}`);
+    return (await r.json()) as { version: number; agents: { id: string; config: Record<string, unknown> }[] };
+  }
+
+  /** Puts a message in the queue (the worker's own `ask`: a Skill's steer for a person). */
+  async sendMessage(m: { agent: string; conversation: string; channel: string; user?: string; text: string; fromSystem?: boolean; drewOn?: string[] }): Promise<void> {
+    await this.call("POST", "/v1/messages", m);
+  }
+
   async result(id: string, r: WorkResult): Promise<void> {
     await this.call("POST", `/v1/work/${id}/result`, r);
   }

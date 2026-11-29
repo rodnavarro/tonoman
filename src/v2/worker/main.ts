@@ -10,12 +10,20 @@ import { dropAwsCredentials, type Inference } from "./harnessenv";
 import { HarnessFailure, runHarnessJob, type JobDeps, type JobPayload } from "./job";
 import { checkJobResult } from "./jobresult";
 import { EventRecorder } from "./events";
+import { runTurnItem, type TurnRuntime } from "./turns";
 
 const VERSION = "0.1.0-dev";
 
 /** The handler of a worker: it picks the code that runs each kind of work item. */
-export function makeHandler(deps: JobDeps): Handler {
+export function makeHandler(deps: JobDeps, turns?: TurnRuntime): Handler {
   return async (item: WorkItem, ctx): Promise<WorkResult> => {
+    if ((item.kind === "turn" || item.kind === "notice") && turns) {
+      try {
+        return await runTurnItem(turns, item, ctx);
+      } catch (e) {
+        return { state: ctx.signal.aborted ? "cancelled" : "failed", error: `harness_error: ${(e as Error).message}` };
+      }
+    }
     if (item.kind !== "job") return { state: "failed", error: `this worker cannot run work of kind "${item.kind}"` };
     // The trace goes to runtime-api while the run goes on. A trace that fails to arrive never fails the run.
     const rec = new EventRecorder(ctx.postEvents, 500);
@@ -54,12 +62,22 @@ export async function runWorkerV2(env: NodeJS.ProcessEnv = process.env): Promise
   process.once("SIGINT", () => ac.abort());
 
   process.stdout.write(`worker: ${slots} slots, inference ${inference}, api ${apiUrl}\n`);
+  const client = new ApiClient(apiUrl, token);
+  // The turn runtime is made at the first turn, so a worker that only runs jobs never loads the v1 turn code.
+  let made: Promise<TurnRuntime> | undefined;
+  const lazy = (): Promise<TurnRuntime> => (made ??= import("./runtime").then((m) => m.createTurnRuntime(client, ac.signal, (l) => process.stderr.write(`worker: ${l}
+`))));
+  const turns: TurnRuntime = {
+    admit: async (a, e) => (await lazy()).admit(a, e),
+    runTurn: async (i, k) => (await lazy()).runTurn(i, k),
+    postNotice: async (i) => (await lazy()).postNotice(i),
+  };
   await runWorkerLoop(
     {
-      client: new ApiClient(apiUrl, token),
+      client,
       slots,
       version: VERSION,
-      handler: makeHandler({ inference, apiUrl, turnUserUid }),
+      handler: makeHandler({ inference, apiUrl, turnUserUid }, turns),
       log: (l) => process.stderr.write(`worker: ${l}\n`),
     },
     ac.signal,
