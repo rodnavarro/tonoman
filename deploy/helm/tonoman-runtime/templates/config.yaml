@@ -1,0 +1,20 @@
+{{- /* The standalone config file (contract: "Configuration of a standalone runtime"). No token is in it. */ -}}
+{{- $pools := list -}}
+{{- range .Values.pools -}}
+{{- $env := include "tr.poolEnv" .name -}}
+{{- $pools = append $pools (dict "name" .name "slots" (.slots | default 2) "appTokenEnv" (printf "%s_APP_TOKEN" $env) "workerTokenEnv" (printf "%s_WORKER_TOKEN" $env)) -}}
+{{- end -}}
+{{- $agents := list -}}
+{{- range .Values.agents -}}
+{{- $a := dict "id" .id "pool" (.pool | default "default") "instructions" (.instructions | default "") "tools" (.tools | default false) -}}
+{{- if .model }}{{- $_ := set $a "model" .model -}}{{- end -}}
+{{- $agents = append $agents $a -}}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "tr.name" . }}-config
+  labels: {{- include "tr.labels" . | nindent 4 }}
+data:
+  runtime.json: |
+    {{- dict "pools" $pools "agents" $agents | toPrettyJson | nindent 4 }}
