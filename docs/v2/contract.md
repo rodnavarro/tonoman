@@ -130,6 +130,8 @@ Auth: the pool's Cloud credential (see Credentials). All calls go out from runti
 
 **Schedules (read only).** The Hub shows the runtime schedules. The source of a schedule is the agent's skills in Cloud; runtime-api fills its `schedule` table from the roster. Like a trace, the Hub asks: Cloud queues an item `schedules_request` `{requestId}` and runtime-api answers with `POST /v1/runtime/traces/:requestId` and `{schedules: [{id, agent, skill, cron, tz, nextRunAt, lastRunAt, lastState, enabled}]}`. Cloud keeps no copy.
 
+**One cloud-api process (until #380).** The waiting `sync` polls, the pending trace and schedule requests, and the Hub's SSE listeners live in the memory of one cloud-api process. With two or more replicas, a reply that reaches another replica never reaches an open stream, and a wake-up on another replica reaches a waiting poll only at its 5 s recheck. #380 solves this with Postgres LISTEN/NOTIFY. Until then, run one cloud-api replica.
+
 **Traces stay in the runtime database.** To show one, the Hub asks Cloud. Cloud puts a trace request in the queue that `sync` answers, and the waiting long-poll returns at once. runtime-api answers with `POST /v1/runtime/traces/:requestId`. Cloud keeps no copy.
 
 ## Jobs an app starts and waits for (#381 in Tonoman Cloud)
