@@ -40,3 +40,31 @@ describe.skipIf(!hasHelm)("runtime chart: the image", () => {
     expect(out).toContain(`app.kubernetes.io/version: "${"x".repeat(63)}"`);
   });
 });
+
+describe.skipIf(!hasHelm)("runtime chart: the database CA bundle", () => {
+  const tag = ["--set", "image.tag=x"];
+  const pem = "-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----";
+
+  it("makes a ConfigMap from the PEM and gives runtime-api the mount and NODE_EXTRA_CA_CERTS", () => {
+    const out = render([...tag, "--set", `database.caBundle.pem=${pem}`]);
+    expect(out).toContain("name: t-db-ca");
+    expect(out).toContain('NODE_EXTRA_CA_CERTS, value: "/etc/tonoman-ca/ca.pem"');
+    expect(out).toContain("mountPath: /etc/tonoman-ca");
+  });
+
+  it("uses a ConfigMap that exists, and makes none itself", () => {
+    const out = render([...tag, "--set", "database.caBundle.configMap=rds-ca", "--set", "database.caBundle.key=bundle.pem"]);
+    expect(out).toContain('configMap: { name: "rds-ca" }');
+    expect(out).toContain('value: "/etc/tonoman-ca/bundle.pem"');
+    expect(out).not.toContain("t-db-ca");
+  });
+
+  it("adds nothing without a bundle, and never the worker", () => {
+    const none = render(tag);
+    expect(none).not.toContain("NODE_EXTRA_CA_CERTS");
+    const withCa = render([...tag, "--set", `database.caBundle.pem=${pem}`]);
+    const worker = withCa.split("---").filter((d) => d.includes("kind: Deployment") && d.includes("-worker-"));
+    expect(worker.length).toBeGreaterThan(0);
+    for (const d of worker) expect(d).not.toContain("NODE_EXTRA_CA_CERTS");
+  });
+});
