@@ -154,7 +154,7 @@ describe("startCloudLink", () => {
     await t.pool.query("INSERT INTO sealed_credential (pool_id, name, sealed) VALUES ('p1', 'cloud', $1)", [seal("tpc_x", key)]);
     let calls = 0;
     const client = {
-      sync: async () => (calls++, { version: "v1", roster: null, items: [{ id: ID(30), kind: "teams", agentId: "nova", payload: { activity: {} }, createdAt: "" }] }),
+      sync: async () => (calls++, { version: "v1", roster: null, items: [{ id: ID(30), kind: "chat", agentId: null, payload: {}, createdAt: "" }] }),
       ack: async () => ({}), runs: async () => ({}), events: async () => ({}), trace: async () => ({}), heartbeat: async () => ({}),
     } as unknown as CloudClient;
     const stop = await startCloudLink(t.pool, { sealKey: key, version: "t" }, () => client);
