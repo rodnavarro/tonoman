@@ -60,6 +60,21 @@ export async function applyItem(db: Pool, poolId: string, item: Item, answerTrac
     );
     return true;
   }
+  if (item.kind === "schedules_request") {
+    // Read only: the source of a schedule is the agent's skills in Cloud. This is the runtime's state of them.
+    const r = await db.query(
+      `SELECT s.id, s.agent_id, s.skill, s.cron, s.tz, s.next_run_at, s.enabled, w.ended_at AS last_run_at, w.state AS last_state
+         FROM schedule s LEFT JOIN work w ON w.id = s.last_work_id WHERE s.pool_id = $1 ORDER BY s.next_run_at NULLS LAST, s.id`,
+      [poolId],
+    );
+    await answerTrace(String(p.requestId), {
+      schedules: r.rows.map((x) => ({
+        id: x.id, agent: x.agent_id, skill: x.skill, cron: x.cron, tz: x.tz, enabled: x.enabled,
+        nextRunAt: x.next_run_at?.toISOString() ?? null, lastRunAt: x.last_run_at?.toISOString() ?? null, lastState: x.last_state ?? null,
+      })),
+    });
+    return true;
+  }
   return false;
 }
 

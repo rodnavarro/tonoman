@@ -5,7 +5,7 @@ export interface SyncAnswer {
   version: string;
   /** The roster as Cloud serves a worker; null when `since` is the current version. */
   roster: { agents: Array<{ guid: string } & Record<string, unknown>> } | null;
-  items: Array<{ id: string; kind: "chat" | "teams" | "skill_run" | "trace_request"; agentId: string | null; payload: Record<string, any>; createdAt: string }>;
+  items: Array<{ id: string; kind: "chat" | "teams" | "skill_run" | "trace_request" | "schedules_request"; agentId: string | null; payload: Record<string, any>; createdAt: string }>;
 }
 
 export class CloudClient {

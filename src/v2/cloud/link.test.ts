@@ -8,7 +8,7 @@ let t: TestDb;
 beforeAll(async () => { t = await makeTestDb("cloudlink"); });
 afterAll(async () => { await t.drop(); });
 beforeEach(async () => {
-  for (const tb of ["cloud_cursor", "run_event", "turn", "message", "job", "skill_run", "work", "conversation", "worker", "agent", "pool"]) await t.pool.query(`DELETE FROM ${tb}`);
+  for (const tb of ["schedule", "cloud_cursor", "run_event", "turn", "message", "job", "skill_run", "work", "conversation", "worker", "agent", "pool"]) await t.pool.query(`DELETE FROM ${tb}`);
   await t.pool.query("INSERT INTO pool (id, name) VALUES ('p1','one'), ('p2','two')");
 });
 
@@ -65,6 +65,15 @@ describe("applyItem", () => {
     await applyItem(t.pool, "p2", { id: ID(5), kind: "trace_request", agentId: null, payload: { requestId: "r2", runKey: ID(3) }, createdAt: "" }, answer);
     expect(answers[0]![1].events).toMatchObject([{ seq: 1, kind: "text", body: { t: "hi" } }]);
     expect(answers[1]![1]).toMatchObject({ events: [], notFound: true });
+  });
+  it("a schedules request is answered with this pool's schedules and their last run, and no other pool's", async () => {
+    await t.pool.query("INSERT INTO work (id, kind, pool_id, state, ended_at) VALUES ($1,'skill_run','p1','done', now())", [ID(20)]);
+    await t.pool.query("INSERT INTO schedule (id, agent_id, pool_id, skill, cron, tz, next_run_at, last_work_id, enabled) VALUES ('s1','nova','p1','recap','0 9 * * *','UTC', now() + interval '1 hour', $1, true), ('s2','x','p2','other','0 9 * * *','UTC', now(), null, true)", [ID(20)]);
+    const answers: any[] = [];
+    await applyItem(t.pool, "p1", { id: ID(21), kind: "schedules_request", agentId: null, payload: { requestId: "q1" }, createdAt: "" }, async (_id, a) => void answers.push(a));
+    expect(answers[0].schedules).toHaveLength(1);
+    expect(answers[0].schedules[0]).toMatchObject({ id: "s1", skill: "recap", cron: "0 9 * * *", enabled: true, lastState: "done" });
+    expect(answers[0].schedules[0].nextRunAt).toBeTruthy();
   });
   it("leaves a kind it does not handle unacknowledged", async () => {
     expect(await applyItem(t.pool, "p1", { id: ID(6), kind: "chat", agentId: null, payload: {}, createdAt: "" }, noTrace)).toBe(false);
