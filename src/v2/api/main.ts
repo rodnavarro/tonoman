@@ -9,6 +9,7 @@ import { migrate } from "../db/migrations";
 import { createGateway } from "../gateway/gateway";
 import { createApi } from "./server";
 import { applyConfig, readConfig } from "./config";
+import { createJobRoutes, purgeOldJobs } from "../jobs/routes";
 
 export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const url = env.DATABASE_URL;
@@ -36,7 +37,12 @@ export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void
     gateway = createGateway({ secret, bedrock, anthropic });
   }
 
-  const srv = createApi({ db, gateway, gatewaySecret: secret });
+  const srv = createApi({ db, gateway, gatewaySecret: secret, extraRoutes: [createJobRoutes(db)] });
+  // Jobs and their results are kept for 7 days.
+  const purge = () => void purgeOldJobs(db).catch((e) => process.stderr.write(`purge failed: ${e}\n`));
+  purge();
+  const purgeTimer = setInterval(purge, 3600_000);
+  purgeTimer.unref();
   await new Promise<void>((r) => srv.listen(port, "0.0.0.0", r));
   process.stdout.write(`runtime-api listening on ${port}\n`);
   const stop = () => {
