@@ -11,7 +11,11 @@ vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 }); // these tests share
 let t: TestDb;
 let srv: Server;
 let url: string;
-const TOKEN = "tok-loop";
+// Each test has its own pool and token. A long poll of a worker that a test stopped can still be open on the server for a
+// moment, and it must not be able to take the next test's work. In its own pool, it cannot.
+let TOKEN = "tok-loop";
+let POOL = "p1";
+let poolCount = 0;
 
 beforeAll(async () => {
   t = await makeTestDb("loop");
@@ -25,8 +29,11 @@ afterAll(async () => {
   await t.drop();
 });
 beforeEach(async () => {
-  for (const tb of ["run_event", "work", "worker", "pool"]) await t.pool.query(`DELETE FROM ${tb}`);
-  await t.pool.query("INSERT INTO pool (id, name, token_hash) VALUES ('p1','one',$1)", [hashToken(TOKEN)]);
+  for (const tb of ["run_event", "work", "worker"]) await t.pool.query(`DELETE FROM ${tb}`);
+  poolCount++;
+  POOL = `p${poolCount}`;
+  TOKEN = `tok-loop-${poolCount}`;
+  await t.pool.query("INSERT INTO pool (id, name, token_hash) VALUES ($1, $1, $2)", [POOL, hashToken(TOKEN)]);
 });
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -55,7 +62,7 @@ const state = async (id: string) => (await getWork(t.pool, id))!.state;
 
 describe("worker loop", () => {
   it("runs a work item and posts its result", async () => {
-    const id = await enqueueWork(t.pool, { kind: "job", poolId: "p1", payload: { n: 2 } });
+    const id = await enqueueWork(t.pool, { kind: "job", poolId: POOL, payload: { n: 2 } });
     const w = start(async (item) => ({ state: "done", result: { twice: (item.payload as { n: number }).n * 2 } }));
     await until(async () => (await state(id)) === "done");
     expect((await getWork(t.pool, id))!.result).toEqual({ twice: 4 });
@@ -64,7 +71,7 @@ describe("worker loop", () => {
   });
 
   it("fails the item when the handler throws", async () => {
-    const id = await enqueueWork(t.pool, { kind: "job", poolId: "p1", payload: {} });
+    const id = await enqueueWork(t.pool, { kind: "job", poolId: POOL, payload: {} });
     const w = start(async () => { throw new Error("boom"); });
     await until(async () => (await state(id)) === "failed");
     expect((await getWork(t.pool, id))!.error).toContain("boom");
@@ -73,7 +80,7 @@ describe("worker loop", () => {
   });
 
   it("sends a heartbeat each second while work runs, so the lease is kept", async () => {
-    const id = await enqueueWork(t.pool, { kind: "job", poolId: "p1", payload: {} });
+    const id = await enqueueWork(t.pool, { kind: "job", poolId: POOL, payload: {} });
     // The handler runs until the test lets it go, so the lease has as long as it needs to be extended.
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
@@ -89,7 +96,7 @@ describe("worker loop", () => {
   });
 
   it("a cancel stops the handler within 1 second of the next heartbeat", async () => {
-    const id = await enqueueWork(t.pool, { kind: "job", poolId: "p1", payload: {} });
+    const id = await enqueueWork(t.pool, { kind: "job", poolId: POOL, payload: {} });
     let stoppedAt = 0;
     const w = start(async (_i, ctx) => {
       await new Promise<void>((r) => ctx.signal.addEventListener("abort", () => r(), { once: true }));
@@ -105,9 +112,32 @@ describe("worker loop", () => {
     await w.done;
   });
 
+  // The other tests give the worker a short heartbeat, so they stay fast. This one does NOT pass heartbeatMs: it
+  // tests the default, which the contract says is about a second. A default of 10 s must fail it.
+  it("with the default heartbeat, a cancel reaches the handler within 3 seconds", async () => {
+    const id = await enqueueWork(t.pool, { kind: "job", poolId: POOL, payload: {} });
+    let stoppedAt = 0;
+    const w = start(async (_i, ctx) => {
+      await new Promise<void>((r) => ctx.signal.addEventListener("abort", () => r(), { once: true }));
+      stoppedAt = Date.now();
+      return { state: "cancelled" };
+    });
+    try {
+      await until(async () => (await getWork(t.pool, id))!.state === "running");
+      const cancelledAt = Date.now();
+      await cancelWork(t.pool, id);
+      await until(async () => stoppedAt > 0, 6000);
+      expect(stoppedAt - cancelledAt).toBeLessThan(3000);
+      await until(async () => (await state(id)) === "cancelled");
+    } finally {
+      w.ac.abort(); // a failed assertion must not leave a worker that takes the next test's work
+      await w.done;
+    }
+  });
+
   it("two workers of one pool share the jobs", async () => {
     const ids: string[] = [];
-    for (let i = 0; i < 6; i++) ids.push(await enqueueWork(t.pool, { kind: "job", poolId: "p1", payload: {} }));
+    for (let i = 0; i < 6; i++) ids.push(await enqueueWork(t.pool, { kind: "job", poolId: POOL, payload: {} }));
     const ran = { a: 0, b: 0 };
     // A job is held until BOTH workers are running one. If the jobs are not shared, the wait ends at its deadline and the
     // assertions below fail. A delay would only hope that the second worker was fast enough.
@@ -123,7 +153,7 @@ describe("worker loop", () => {
   });
 
   it("a killed worker's job runs again on the other worker", async () => {
-    const id = await enqueueWork(t.pool, { kind: "job", poolId: "p1", payload: {} });
+    const id = await enqueueWork(t.pool, { kind: "job", poolId: POOL, payload: {} });
     // Worker A takes the item and then is killed: no result, no more heartbeats.
     const a = start((_i, ctx) => new Promise((r) => ctx.signal.addEventListener("abort", () => r({ state: "cancelled" }), { once: true })));
     await until(async () => (await getWork(t.pool, id))!.state === "running");
@@ -138,7 +168,7 @@ describe("worker loop", () => {
   });
 
   it("runs as many items at once as it has slots", async () => {
-    for (let i = 0; i < 2; i++) await enqueueWork(t.pool, { kind: "job", poolId: "p1", payload: {} });
+    for (let i = 0; i < 2; i++) await enqueueWork(t.pool, { kind: "job", poolId: POOL, payload: {} });
     let now = 0, peak = 0, started = 0;
     // Each item is held until both have started (`started` only goes up, so the first to leave does not hide the second).
     // One slot would never get there, and the wait ends at its deadline with peak 1.
@@ -155,7 +185,7 @@ describe("the liveness signal", () => {
   async function aliveTimesDuring(ms: number, client: ApiClient) {
     const times: number[] = [];
     const ran = { from: 0, to: 0 };
-    await enqueueWork(t.pool, { kind: "job", poolId: "p1", payload: {} });
+    await enqueueWork(t.pool, { kind: "job", poolId: POOL, payload: {} });
     const ac = new AbortController();
     const done = runWorkerLoop({ client, slots: 1, version: "t", pollWaitSeconds: 1, heartbeatMs: 100, onAlive: () => times.push(Date.now()), handler: async () => { ran.from = Date.now(); await sleep(ms); ran.to = Date.now(); return { state: "done" }; } }, ac.signal);
     await until(async () => (await t.pool.query("SELECT state FROM work")).rows[0].state === "done", 15_000);
