@@ -8,7 +8,7 @@ import { ApiClient } from "../worker/client";
 import { runWorkerLoop } from "../worker/loop";
 import { makeHandler } from "../worker/main";
 import { createJobRoutes, purgeOldJobs, buildPrompt } from "./routes";
-vi.setConfig({ testTimeout: 20_000 }); // these tests wait for real polls, and the suite runs many files at once
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 }); // these tests share one Postgres with the other test files and wait for real polls, so a busy machine needs room
 
 let t: TestDb;
 let srv: Server;

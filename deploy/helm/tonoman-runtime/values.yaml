@@ -4,6 +4,7 @@
 image:
   repository: ghcr.io/rodnavarro/tonoman
   tag: ""            # required: a published tag, for example pr-30 or v2.0.0
+  digest: ""         # optional: sha256:... pins the exact image; the tag is then only a label
   pullPolicy: IfNotPresent
 
 # The runtime database. Give an existing Secret with a DATABASE_URL key, or turn on
@@ -11,6 +12,14 @@ image:
 database:
   existingSecret: ""          # required unless externalSecrets.database.enabled
   key: DATABASE_URL
+  # A CA bundle for the database's TLS certificate (for example the RDS global bundle). The check
+  # of the certificate stays ON. runtime-api trusts the bundle through NODE_EXTRA_CA_CERTS.
+  # Give either a ConfigMap that exists (configMap + key), or the PEM text (pem), from which
+  # the chart makes the ConfigMap. Only runtime-api opens the database, so only it gets the bundle.
+  caBundle:
+    configMap: ""
+    key: ca.pem
+    pem: ""
 
 # Pools and agents of a standalone runtime (contract: "Configuration of a standalone runtime").
 pools:
@@ -56,6 +65,12 @@ worker:
   # Optional v1 turn users (setpriv). Empty = the harness runs as the worker's own user, which
   # is enough for jobs with no tools. Turn users need the worker to run as root.
   turnUsers: ""
+  # The worker touches a file after each answered poll or heartbeat. The probe restarts the
+  # worker when the file is older than `aliveMaxAgeSeconds`. It must be above the 30 s idle poll.
+  # The file is on /tmp, an emptyDir per pod, never on the shared homes volume.
+  liveness:
+    enabled: true
+    aliveMaxAgeSeconds: 90
   resources:
     requests: { cpu: 250m, memory: 1Gi }
     limits: { memory: 2Gi }
@@ -84,7 +99,7 @@ externalSecrets:
     enabled: false
     # A store entry with the keys host, port, dbname, username and password.
     remoteKey: ""
-    sslmode: require
+    sslmode: verify-full   # the chart verifies the certificate; "require" is weaker in pg 9
   internal:
     enabled: false
     # Where each key listed under "internal" above comes from. One Secret, keys from any entries:

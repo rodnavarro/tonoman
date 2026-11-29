@@ -11,7 +11,7 @@ import { HarnessFailure, runHarnessJob, type JobDeps, type JobPayload } from "./
 import { checkJobResult } from "./jobresult";
 import { EventRecorder, toRunUsage } from "./events";
 import { alivePath, touchAlive } from "./alive";
-import { startRosterRefresh } from "./refresh";
+import { startRosterRefresh, refreshIntervalMs } from "./refresh";
 import { runTurnItem, type TurnRuntime } from "./turns";
 import { runSkillItem, type SkillRuntime } from "./skills";
 
@@ -79,7 +79,7 @@ export async function runWorkerV2(env: NodeJS.ProcessEnv = process.env): Promise
     startSkillRun: (w, r) => client.startSkillRun(w, r),
   };
   // A worker whose agents only have scheduled Skills gets no message, so it looks at the roster itself.
-  const stopRefresh = startRosterRefresh({ client, runtime: lazy, intervalMs: Math.max(5, Number(env.ROSTER_RELOAD_SECONDS ?? 30)) * 1000, log: (l) => process.stderr.write(`worker: ${l}
+  const stopRefresh = startRosterRefresh({ client, runtime: lazy, intervalMs: refreshIntervalMs(env), log: (l) => process.stderr.write(`worker: ${l}
 `) });
   ac.signal.addEventListener("abort", stopRefresh, { once: true });
   await runWorkerLoop(
@@ -90,7 +90,7 @@ export async function runWorkerV2(env: NodeJS.ProcessEnv = process.env): Promise
       handler: makeHandler({ inference, apiUrl, turnUserUid }, turns),
       log: (l) => process.stderr.write(`worker: ${l}\n`),
       // The chart probes this file (`tonoman worker --v2 --alive <seconds>`).
-      onPoll: () => void touchAlive(alivePath(env)),
+      onAlive: () => void touchAlive(alivePath(env)),
     },
     ac.signal,
   );

@@ -22,8 +22,13 @@ export interface LoopOptions {
   /** Milliseconds between heartbeats. Default 1000. */
   heartbeatMs?: number;
   log?: (line: string) => void;
-  /** Called each time runtime-api answered a poll (a work item or "nothing yet"). */
-  onPoll?: () => void;
+  /**
+   * Called each time runtime-api answered the worker: a poll (a work item or "nothing yet") or a
+   * heartbeat of a running item. A slot that runs a long job sends no poll, so the heartbeat keeps the
+   * signal fresh. When a heartbeat fails, it is not called, and a worker that cannot reach runtime-api
+   * goes stale.
+   */
+  onAlive?: () => void;
 }
 
 const sleep = (ms: number, signal: AbortSignal) =>
@@ -46,7 +51,7 @@ export async function runWorkerLoop(o: LoopOptions, stop: AbortSignal): Promise<
         await sleep(2000, stop);
         continue;
       }
-      o.onPoll?.();
+      o.onAlive?.();
       if (!item) continue;
       await runItem(o, item, stop, log);
     }
@@ -60,15 +65,23 @@ async function runItem(o: LoopOptions, item: WorkItem, stop: AbortSignal, log: (
   stop.addEventListener("abort", abort, { once: true });
   let lost = false;
 
-  const beat = setInterval(() => {
+  const sendHeartbeat = () => {
     o.client.heartbeat(item.id).then(
-      (r) => { if (r.cancel) abort(); },
+      (r) => {
+        o.onAlive?.();
+        if (r.cancel) abort();
+      },
       (e) => {
         if (e instanceof LeaseLost) { lost = true; abort(); }
         else log(`heartbeat of ${item.id} failed: ${(e as Error).message}`);
       },
     );
-  }, o.heartbeatMs ?? 1000);
+  };
+  // The first heartbeat goes out NOW, before the handler does anything. A new claim holds the item for a short time
+  // only (CLAIM_LEASE_SECONDS), and this confirms it and makes it the full lease. A slow first setup (a turn builds its
+  // agents from the roster) is then covered from the first moment, and does not depend on the timer of the next second.
+  sendHeartbeat();
+  const beat = setInterval(sendHeartbeat, o.heartbeatMs ?? 1000);
 
   let result: WorkResult;
   try {

@@ -4,10 +4,11 @@
 {{- define "tr.labels" -}}
 app.kubernetes.io/name: tonoman-runtime
 app.kubernetes.io/instance: {{ .Release.Name }}
-app.kubernetes.io/version: {{ .Values.image.tag | quote }}
+app.kubernetes.io/version: {{ .Values.image.tag | trunc 63 | trimSuffix "-" | quote }}
 {{- end -}}
 {{- define "tr.image" -}}
-{{- required "image.tag is required" .Values.image.tag | printf "%s:%s" .Values.image.repository -}}
+{{- $ref := required "image.tag is required" .Values.image.tag | printf "%s:%s" .Values.image.repository -}}
+{{- if .Values.image.digest }}{{ printf "%s@%s" $ref .Values.image.digest }}{{ else }}{{ $ref }}{{ end -}}
 {{- end -}}
 {{- define "tr.dbSecret" -}}
 {{- if .Values.externalSecrets.database.enabled -}}{{ include "tr.name" . }}-database{{- else -}}{{ required "database.existingSecret is required" .Values.database.existingSecret }}{{- end -}}
@@ -21,4 +22,8 @@ app.kubernetes.io/version: {{ .Values.image.tag | quote }}
 
 {{- define "tr.internalSecret" -}}
 {{- if .Values.internal.existingSecret -}}{{ .Values.internal.existingSecret }}{{- else -}}{{ include "tr.name" . }}-internal{{- end -}}
+{{- end -}}
+
+{{- define "tr.caConfigMap" -}}
+{{- if .Values.database.caBundle.configMap -}}{{ .Values.database.caBundle.configMap }}{{- else if .Values.database.caBundle.pem -}}{{ include "tr.name" . }}-db-ca{{- end -}}
 {{- end -}}

@@ -5,6 +5,13 @@
 // rows would be filled, and no tick would run. So the worker looks at the roster at start and each interval:
 // when an agent can take turns (its row has `config.config`), the runtime is built (or checked, and built
 // again when the roster changed), which fills the rows of every agent.
+/** How often a worker looks at the roster: each 30 s (as v1's `ROSTER_RELOAD_SECONDS`), never faster than 5 s. */
+export const DEFAULT_REFRESH_SECONDS = 30;
+export function refreshIntervalMs(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env.ROSTER_RELOAD_SECONDS);
+  return Math.max(5, Number.isFinite(n) && env.ROSTER_RELOAD_SECONDS ? n : DEFAULT_REFRESH_SECONDS) * 1000;
+}
+
 export interface RefreshOptions {
   client: { roster(): Promise<{ version: number; agents: { id: string; config: Record<string, unknown> }[] } | null> };
   /** The turn runtime, made on the first call. */
