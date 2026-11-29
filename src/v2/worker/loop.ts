@@ -22,8 +22,13 @@ export interface LoopOptions {
   /** Milliseconds between heartbeats. Default 1000. */
   heartbeatMs?: number;
   log?: (line: string) => void;
-  /** Called each time runtime-api answered a poll (a work item or "nothing yet"). */
-  onPoll?: () => void;
+  /**
+   * Called each time runtime-api answered the worker: a poll (a work item or "nothing yet") or a
+   * heartbeat of a running item. A slot that runs a long job sends no poll, so the heartbeat keeps the
+   * signal fresh. When a heartbeat fails, it is not called, and a worker that cannot reach runtime-api
+   * goes stale.
+   */
+  onAlive?: () => void;
 }
 
 const sleep = (ms: number, signal: AbortSignal) =>
@@ -46,7 +51,7 @@ export async function runWorkerLoop(o: LoopOptions, stop: AbortSignal): Promise<
         await sleep(2000, stop);
         continue;
       }
-      o.onPoll?.();
+      o.onAlive?.();
       if (!item) continue;
       await runItem(o, item, stop, log);
     }
@@ -62,7 +67,10 @@ async function runItem(o: LoopOptions, item: WorkItem, stop: AbortSignal, log: (
 
   const beat = setInterval(() => {
     o.client.heartbeat(item.id).then(
-      (r) => { if (r.cancel) abort(); },
+      (r) => {
+        o.onAlive?.();
+        if (r.cancel) abort();
+      },
       (e) => {
         if (e instanceof LeaseLost) { lost = true; abort(); }
         else log(`heartbeat of ${item.id} failed: ${(e as Error).message}`);

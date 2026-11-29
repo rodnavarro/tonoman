@@ -1,0 +1,10 @@
+{{- if and .Values.database.caBundle.pem (not .Values.database.caBundle.configMap) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "tr.caConfigMap" . }}
+  labels: {{- include "tr.labels" . | nindent 4 }}
+data:
+  {{ .Values.database.caBundle.key }}: |
+    {{- .Values.database.caBundle.pem | nindent 4 }}
+{{- end }}
