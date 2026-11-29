@@ -75,7 +75,8 @@ describe("inbound receiver under an advisory lock", () => {
     await until(() => ra.holding());
     const rb = startInboundReceiver(t.pool, { ...opts, connector: b.c });
     // Kill the holder's database connection from outside, as a crash would.
-    await t.pool.query("SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype='advisory' AND granted AND pid <> pg_backend_pid()");
+    // Only this test's database: the shared server also holds the advisory locks of other test files.
+    await t.pool.query("SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype='advisory' AND granted AND pid <> pg_backend_pid() AND database = (SELECT oid FROM pg_database WHERE datname = current_database())");
     await until(() => rb.holding());
     await until(() => !ra.holding() || rb.holding());
     expect(a.running()).toBe(0);
