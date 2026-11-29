@@ -43,7 +43,20 @@ describe("slackAgentsOf", () => {
       { id: "d", pool_id: "p1", config: { instructions: "job only" } },
     ];
     expect(slackAgentsOf(rows, {}).map((a) => a.id)).toEqual(["a"]);
-    expect(slackAgentsOf(rows, { SLACK_APP_TOKEN: "xapp-e", SLACK_BOT_TOKEN: "xoxb-e" }).map((a) => a.id)).toEqual(["a", "b"]);
+    expect(slackAgentsOf(rows, { SLACK_APP_TOKEN: "xapp-e", SLACK_BOT_TOKEN: "xoxb-e" }).map((a) => a.id)).toEqual(["a", "b"]); // one agent without tokens: it uses the environment
+  });
+});
+
+describe("slackAgentsOf, the environment tokens", () => {
+  const env = { SLACK_APP_TOKEN: "xapp-e", SLACK_BOT_TOKEN: "xoxb-e" };
+  const bare = (id: string) => ({ id, pool_id: "p1", config: { config: { channel: "slack" } } });
+  it("gives them to one agent that has none, never to two (two sockets on one Slack app lose messages)", () => {
+    expect(slackAgentsOf([bare("a")], env).map((a) => a.id)).toEqual(["a"]);
+    expect(slackAgentsOf([bare("a"), bare("b")], env)).toEqual([]);
+  });
+  it("an agent with its own tokens does not count against the one that uses the environment", () => {
+    const own = { id: "own", pool_id: "p1", config: { config: { channel: "slack", slack: { app_token: "xapp-o", bot_token: "xoxb-o" } } } };
+    expect(slackAgentsOf([own, bare("a")], env).map((a) => a.id)).toEqual(["own", "a"]);
   });
 });
 
