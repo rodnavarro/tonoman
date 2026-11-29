@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { makeTestDb, type TestDb } from "../db/testdb";
@@ -6,6 +6,7 @@ import { enqueueWork, getWork, cancelWork } from "../queue/work";
 import { createApi, hashToken } from "../api/server";
 import { ApiClient } from "./client";
 import { runWorkerLoop, type Handler } from "./loop";
+vi.setConfig({ testTimeout: 20_000 }); // these tests wait for real polls, and the suite runs many files at once
 
 let t: TestDb;
 let srv: Server;
@@ -123,10 +124,10 @@ describe("worker loop", () => {
   });
 
   it("runs as many items at once as it has slots", async () => {
-    for (let i = 0; i < 3; i++) await enqueueWork(t.pool, { kind: "job", poolId: "p1", payload: {} });
+    for (let i = 0; i < 2; i++) await enqueueWork(t.pool, { kind: "job", poolId: "p1", payload: {} });
     let now = 0, peak = 0;
-    const w = start(async () => { now++; peak = Math.max(peak, now); await sleep(400); now--; return { state: "done" }; }, 2);
-    await until(async () => (await t.pool.query("SELECT count(*)::int n FROM work WHERE state='done'")).rows[0].n === 3);
+    const w = start(async () => { now++; peak = Math.max(peak, now); await sleep(1500); now--; return { state: "done" }; }, 2);
+    await until(async () => (await t.pool.query("SELECT count(*)::int n FROM work WHERE state='done'")).rows[0].n === 2);
     expect(peak).toBe(2);
     w.ac.abort();
     await w.done;

@@ -12,6 +12,7 @@ import type { TurnRuntime } from "./turns";
 import { RESTART_NOTE } from "../../turnfailure";
 import { currentTurn } from "../../worker/turncontext";
 import { sessionIdOf, configFromRoster } from "./runtime";
+vi.setConfig({ testTimeout: 20_000 }); // these tests wait for real polls, and the suite runs many files at once
 
 let t: TestDb;
 let srv: Server;

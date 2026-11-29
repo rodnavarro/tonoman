@@ -9,6 +9,15 @@ import { claimNext, endTurn, enqueueMessage } from "../queue/conversation";
 import { endSkillRun } from "../queue/schedules";
 import { releaseWork, heartbeatWork, finishWork, getWork } from "../queue/work";
 
+/** The `wait` of a long poll: a whole number of seconds from 0 to 30, 0 when there is none. `null` for anything else. */
+export function parseWait(url: URL): number | null {
+  const v = url.searchParams.get("wait");
+  if (v === null) return 0;
+  if (!/^\d{1,2}$/.test(v)) return null;
+  const n = Number(v);
+  return n >= 0 && n <= 30 ? n : null;
+}
+
 export const hashToken = (t: string): string => createHash("sha256").update(t).digest("hex");
 
 export interface Ctx {
@@ -91,7 +100,8 @@ export function createApi(opts: ApiOptions): http.Server {
 
     if (method === "GET" && p === "/v1/work") {
       if (!workerId) return err(400, "worker_id_required", "send the x-worker-id header from hello");
-      const wait = Math.min(30, Math.max(0, Number(url.searchParams.get("wait")) || 0));
+      const wait = parseWait(url);
+      if (wait === null) return err(400, "bad_request", "wait must be a whole number of seconds from 0 to 30");
       const end = Date.now() + wait * 1000;
       const ac = new AbortController();
       // The response closes when the client goes away. (The request closes as soon as its body is read.)

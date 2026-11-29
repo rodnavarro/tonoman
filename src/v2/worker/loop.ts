@@ -22,6 +22,8 @@ export interface LoopOptions {
   /** Milliseconds between heartbeats. Default 1000. */
   heartbeatMs?: number;
   log?: (line: string) => void;
+  /** Called each time runtime-api answered a poll (a work item or "nothing yet"). */
+  onPoll?: () => void;
 }
 
 const sleep = (ms: number, signal: AbortSignal) =>
@@ -44,6 +46,7 @@ export async function runWorkerLoop(o: LoopOptions, stop: AbortSignal): Promise<
         await sleep(2000, stop);
         continue;
       }
+      o.onPoll?.();
       if (!item) continue;
       await runItem(o, item, stop, log);
     }
