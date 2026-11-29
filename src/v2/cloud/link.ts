@@ -90,20 +90,20 @@ const setCursor = (db: Pool, poolId: string, name: string, value: string) =>
 export async function pushEvents(db: Pool, poolId: string, client: Pick<CloudClient, "events">): Promise<number> {
   const after = Number((await cursor(db, poolId, "events")) || 0);
   const r = await db.query(
-    `SELECT e.id, e.work_id, e.seq, e.kind, e.body, COALESCE(j.agent_id, c.agent_id) AS agent_id
+    `SELECT e.id, e.work_id, e.seq, e.kind, e.body, COALESCE(j.agent_id, c.agent_id) AS agent_id, c.id AS conversation_id
        FROM run_event e JOIN work w ON w.id = e.work_id
        LEFT JOIN job j ON j.work_id = w.id
        LEFT JOIN conversation c ON w.kind = 'turn' AND c.id = w.ref_id
       WHERE w.pool_id = $1 AND e.id > $2 ORDER BY e.id LIMIT 500`,
     [poolId, after],
   );
-  const byItem = new Map<string, { agent: string | null; events: Array<{ seq: number; kind: string; body: unknown }> }>();
+  const byItem = new Map<string, { agent: string | null; conversation: string | null; events: Array<{ seq: number; kind: string; body: unknown }> }>();
   for (const e of r.rows) {
-    const g = byItem.get(e.work_id) ?? { agent: e.agent_id as string | null, events: [] as Array<{ seq: number; kind: string; body: unknown }> };
+    const g = byItem.get(e.work_id) ?? { agent: e.agent_id as string | null, conversation: (e.conversation_id as string | null) ?? null, events: [] as Array<{ seq: number; kind: string; body: unknown }> };
     g.events.push({ seq: e.seq, kind: e.kind, body: e.body });
     byItem.set(e.work_id, g);
   }
-  for (const [item, g] of byItem) if (g.agent) await client.events(g.agent, item, g.events);
+  for (const [item, g] of byItem) if (g.agent) await client.events(g.agent, item, g.events, g.conversation ?? undefined);
   if (r.rows.length) await setCursor(db, poolId, "events", String(r.rows[r.rows.length - 1].id));
   return r.rows.length;
 }

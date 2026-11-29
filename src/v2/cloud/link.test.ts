@@ -94,8 +94,8 @@ describe("pushes", () => {
     expect(runs[0]![0]).toMatchObject({ key: ID(7), agent: "nova", conversation: "c1", state: "done", tokensIn: 10, tokensOut: 5, costUsd: 0.01 });
     expect(JSON.stringify(runs)).not.toContain("hello");
     expect(await pushRuns(t.pool, "p1", { runs: async () => { throw new Error("sent twice"); } })).toBe(0);
-    expect(await pushEvents(t.pool, "p1", { events: async (a, i, e) => void evs.push([a, i, e]) })).toBe(2);
-    expect(evs[0]).toMatchObject(["nova", ID(7), [{ seq: 1 }, { seq: 2 }]]);
+    expect(await pushEvents(t.pool, "p1", { events: async (a, i, e, c) => void evs.push([a, i, e, c]) })).toBe(2);
+    expect(evs[0]).toMatchObject(["nova", ID(7), [{ seq: 1 }, { seq: 2 }], "c1"]);
     expect(await pushEvents(t.pool, "p1", { events: async () => { throw new Error("sent twice"); } })).toBe(0);
   });
   it("another pool's work is not sent", async () => {

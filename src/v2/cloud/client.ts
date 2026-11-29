@@ -28,8 +28,8 @@ export class CloudClient {
   ack(items: string[]): Promise<{ acked: number }> {
     return this.call("POST", "/v1/runtime/ack", { items });
   }
-  events(agent: string, item: string, events: Array<{ seq: number; kind: string; body: unknown }>): Promise<unknown> {
-    return this.call("POST", "/v1/runtime/events", { agent, item, events });
+  events(agent: string, item: string, events: Array<{ seq: number; kind: string; body: unknown }>, conversation?: string): Promise<unknown> {
+    return this.call("POST", "/v1/runtime/events", { agent, item, conversation, events });
   }
   runs(runs: unknown[]): Promise<unknown> {
     return this.call("POST", "/v1/runtime/runs", { runs });
