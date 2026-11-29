@@ -11,6 +11,7 @@ import { createApi } from "./server";
 import { applyConfig, readConfig } from "./config";
 import { createJobRoutes, purgeOldJobs } from "../jobs/routes";
 import { createRunRoutes } from "../runs/routes";
+import { startScheduleTick } from "../queue/schedules";
 
 export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const url = env.DATABASE_URL;
@@ -44,6 +45,9 @@ export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void
   purge();
   const purgeTimer = setInterval(purge, 3600_000);
   purgeTimer.unref();
+  // Each instance ticks. Two instances never make the same run (SKIP LOCKED).
+  startScheduleTick(db, (l) => process.stderr.write(`${l}
+`));
   await new Promise<void>((r) => srv.listen(port, "0.0.0.0", r));
   process.stdout.write(`runtime-api listening on ${port}\n`);
   const stop = () => {

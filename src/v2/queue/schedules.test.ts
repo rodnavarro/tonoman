@@ -1,0 +1,148 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { makeTestDb, type TestDb } from "../db/testdb";
+import { claimWork, finishWork, getWork } from "./work";
+import { nextRun, upsertSchedule, tickSchedules, endSkillRun } from "./schedules";
+
+let t: TestDb;
+beforeAll(async () => { t = await makeTestDb("schedules"); });
+afterAll(async () => { await t.drop(); });
+beforeEach(async () => {
+  for (const tb of ["skill_run", "schedule", "work", "pool"]) await t.pool.query(`DELETE FROM ${tb}`);
+  await t.pool.query("INSERT INTO pool (id, name) VALUES ('p1','one')");
+});
+
+const sched = (over: Record<string, unknown> = {}) => ({ id: "s1", agentId: "bot", poolId: "p1", skill: "recap", cron: "*/5 * * * *", ...over });
+const due = (id = "s1") => t.pool.query("UPDATE schedule SET next_run_at = now() - interval '1 second' WHERE id = $1", [id]);
+const works = async () => (await t.pool.query("SELECT * FROM work WHERE kind = 'skill_run' ORDER BY created_at")).rows;
+
+describe("nextRun", () => {
+  it("finds the next time of a cron in UTC", () => {
+    expect(nextRun("*/15 * * * *", "UTC", new Date("2026-11-29T10:07:00Z")).toISOString()).toBe("2026-11-29T10:15:00.000Z");
+  });
+  it("reads the time in the schedule's own time zone, across a clock change", () => {
+    // 09:00 in New York is 14:00 UTC in winter and 13:00 UTC in summer.
+    expect(nextRun("0 9 * * *", "America/New_York", new Date("2026-11-29T00:00:00Z")).toISOString()).toBe("2026-11-29T14:00:00.000Z");
+    expect(nextRun("0 9 * * *", "America/New_York", new Date("2026-07-01T00:00:00Z")).toISOString()).toBe("2026-07-01T13:00:00.000Z");
+  });
+  it("refuses a cron that is not valid and a time zone that is not known", () => {
+    expect(() => nextRun("every day", "UTC", new Date())).toThrow();
+    expect(() => nextRun("0 9 * * *", "Mars/Base", new Date())).toThrow();
+  });
+});
+
+describe("upsertSchedule", () => {
+  it("sets the next run, and a cron that changes sets it again", async () => {
+    await upsertSchedule(t.pool, sched());
+    const a = (await t.pool.query("SELECT next_run_at, tz, enabled FROM schedule")).rows[0];
+    expect(a.tz).toBe("UTC");
+    expect(a.enabled).toBe(true);
+    expect(a.next_run_at.getTime()).toBeGreaterThan(Date.now() - 1000);
+    expect(a.next_run_at.getTime()).toBeLessThanOrEqual(Date.now() + 5 * 60_000);
+    await upsertSchedule(t.pool, sched({ cron: "0 0 1 1 *" }));
+    const next: Date = (await t.pool.query("SELECT next_run_at FROM schedule")).rows[0].next_run_at;
+    expect([next.getUTCMonth(), next.getUTCDate(), next.getUTCHours(), next.getUTCMinutes()]).toEqual([0, 1, 0, 0]);
+  });
+  it("does not move the next run when nothing changed", async () => {
+    await upsertSchedule(t.pool, sched());
+    const before = (await t.pool.query("SELECT next_run_at FROM schedule")).rows[0].next_run_at;
+    await upsertSchedule(t.pool, sched());
+    expect((await t.pool.query("SELECT next_run_at FROM schedule")).rows[0].next_run_at).toEqual(before);
+  });
+  it("refuses a bad cron", async () => {
+    await expect(upsertSchedule(t.pool, sched({ cron: "nope" }))).rejects.toThrow();
+  });
+});
+
+describe("tick", () => {
+  it("makes a skill_run work item for a due schedule, and moves the next run", async () => {
+    await upsertSchedule(t.pool, sched());
+    await due();
+    expect(await tickSchedules(t.pool)).toBe(1);
+    const w = (await works())[0];
+    expect(w).toMatchObject({ kind: "skill_run", pool_id: "p1", state: "queued", payload: { schedule: "s1", agent: "bot", skill: "recap" } });
+    const run = (await t.pool.query("SELECT * FROM skill_run")).rows[0];
+    expect(run).toMatchObject({ id: w.ref_id, schedule_id: "s1", agent_id: "bot", skill: "recap", state: "queued" });
+    const s = (await t.pool.query("SELECT next_run_at, last_work_id FROM schedule")).rows[0];
+    expect(s.last_work_id).toBe(w.id);
+    expect(s.next_run_at.getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it("does nothing for a schedule that is not due, is off, or has no next run", async () => {
+    await upsertSchedule(t.pool, sched());
+    await upsertSchedule(t.pool, sched({ id: "off", enabled: false }));
+    await due("off");
+    expect(await tickSchedules(t.pool)).toBe(0);
+    expect(await works()).toHaveLength(0);
+  });
+
+  it("two runtime-api instances ticking at once make one run", async () => {
+    await upsertSchedule(t.pool, sched());
+    await due();
+    const n = await Promise.all(Array.from({ length: 6 }, () => tickSchedules(t.pool)));
+    expect(n.reduce((a, b) => a + b, 0)).toBe(1);
+    expect(await works()).toHaveLength(1);
+  });
+
+  it("skips a run while the last one is still open, and still moves the next run", async () => {
+    await upsertSchedule(t.pool, sched());
+    await due();
+    await tickSchedules(t.pool);
+    await due();
+    expect(await tickSchedules(t.pool)).toBe(0);
+    expect(await works()).toHaveLength(1);
+    expect((await t.pool.query("SELECT next_run_at FROM schedule")).rows[0].next_run_at.getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it("runs again once the last run has ended", async () => {
+    await upsertSchedule(t.pool, sched());
+    await due();
+    await tickSchedules(t.pool);
+    const c = (await claimWork(t.pool, { poolId: "p1", workerId: "w1" }))!;
+    expect(c.kind).toBe("skill_run");
+    await finishWork(t.pool, c.id, "w1", { state: "done" });
+    await endSkillRun(t.pool, c.id, "done");
+    await due();
+    expect(await tickSchedules(t.pool)).toBe(1);
+    expect(await works()).toHaveLength(2);
+  });
+
+  it("a run that was missed for a long time runs once, not once per missed time", async () => {
+    await upsertSchedule(t.pool, sched());
+    await t.pool.query("UPDATE schedule SET next_run_at = now() - interval '3 hours'");
+    expect(await tickSchedules(t.pool)).toBe(1);
+    expect(await tickSchedules(t.pool)).toBe(0);
+  });
+
+  it("a schedule with a cron that cannot be read is switched off, and the others still run", async () => {
+    await upsertSchedule(t.pool, sched({ id: "good" }));
+    await t.pool.query("INSERT INTO schedule (id, agent_id, pool_id, skill, cron, tz, next_run_at) VALUES ('bad','bot','p1','x','not a cron','UTC', now() - interval '1 second')");
+    await due("good");
+    expect(await tickSchedules(t.pool)).toBe(1);
+    expect((await t.pool.query("SELECT enabled FROM schedule WHERE id='bad'")).rows[0].enabled).toBe(false);
+  });
+});
+
+describe("end of a run", () => {
+  it("stores how the skill run ended", async () => {
+    await upsertSchedule(t.pool, sched());
+    await due();
+    await tickSchedules(t.pool);
+    const c = (await claimWork(t.pool, { poolId: "p1", workerId: "w1" }))!;
+    await finishWork(t.pool, c.id, "w1", { state: "failed", error: "harness_error: x" });
+    await endSkillRun(t.pool, c.id, "failed");
+    expect((await t.pool.query("SELECT state, ended_at FROM skill_run")).rows[0]).toMatchObject({ state: "failed" });
+    expect((await getWork(t.pool, c.id))!.state).toBe("failed");
+  });
+
+  it("a skill run that is lost 3 times is failed too", async () => {
+    await upsertSchedule(t.pool, sched());
+    await due();
+    await tickSchedules(t.pool);
+    for (let i = 0; i < 3; i++) {
+      const c = (await claimWork(t.pool, { poolId: "p1", workerId: `w${i}` }))!;
+      await t.pool.query("UPDATE work SET lease_until = now() - interval '1 second' WHERE id=$1", [c.id]);
+    }
+    await claimWork(t.pool, { poolId: "p1", workerId: "w9" });
+    expect((await t.pool.query("SELECT state FROM skill_run")).rows[0].state).toBe("failed");
+  });
+});
