@@ -1185,6 +1185,21 @@ const DISABLED_NOTE = "flow_property enabled=false";
 const DISCONNECTED_NOTE = "the Plaud account was disconnected";
 const SCHEDULE_OFF_NOTE = "the skill's schedule is switched off";
 
+/** Starts the capability plane a Skill run spawns its CLI through, and puts it in `deps`. The v1 worker and
+ *  the v2 worker both call it. A plane that cannot start is said, and the worker goes on without Skills. */
+export async function startSkillPlane(deps: object, signal: AbortSignal): Promise<CapabilityPlane | undefined> {
+  try {
+    const plane = await startCapabilityPlane(deps as unknown as Parameters<typeof startCapabilityPlane>[0]);
+    (deps as { skillPlane?: CapabilityPlane }).skillPlane = plane;
+    console.log(`worker: capability plane listening on ${plane.url}`);
+    signal.addEventListener("abort", () => void plane.close());
+    return plane;
+  } catch (e) {
+    console.error(`worker: capability plane failed to start: ${String(e)}`);
+    return undefined;
+  }
+}
+
 /** What `buildTurnDeps` needs from whoever runs the worker. v1 runs it under Temporal and v2 under
  *  runtime-api, so the one thing that differs comes in here and everything else is the same code. */
 export interface TurnDepsCtx {
@@ -2875,7 +2890,7 @@ export async function run(
         taskQueue: o.taskQueue,
         args: [{ agent: name, conversation: conv, channel: "slack" }],
         signal: messageSignal,
-        // The platform's words (a recap steer), for `user` and on their subscription - not typed by them.
+        // The platform's words (a recap steer), for `user` and on their subscription — not typed by them.
         signalArgs: [{ text, user, ts: String(Date.now()), fromSystem: true, ...(drewOn?.length ? { drewOn } : {}) }],
       });
     },
@@ -2885,15 +2900,7 @@ export async function run(
     schedules: { ensureDrop: ensureDropSchedule, ensureVoice: ensureVoiceSchedule, ensureAgenda: ensureAgendaSchedule, pauseVoice: pauseVoiceSchedule },
   });
 
-  let skillPlane: CapabilityPlane | undefined;
-  try {
-    skillPlane = await startCapabilityPlane(deps as unknown as Parameters<typeof startCapabilityPlane>[0]);
-    (deps as { skillPlane?: CapabilityPlane }).skillPlane = skillPlane;
-    console.log(`worker: capability plane listening on ${skillPlane.url}`);
-    signal.addEventListener("abort", () => void skillPlane?.close());
-  } catch (e) {
-    console.error(`worker: capability plane failed to start: ${String(e)}`);
-  }
+  const skillPlane = await startSkillPlane(deps, signal);
 
   const activities = makeActivities(deps);
 

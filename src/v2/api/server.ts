@@ -6,6 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { issueToken } from "../gateway/gateway";
 import { claimNext, endTurn, enqueueMessage } from "../queue/conversation";
+import { startSkillRun } from "../queue/skillruns";
 import { endSkillRun } from "../queue/schedules";
 import { releaseWork, heartbeatWork, finishWork, getWork } from "../queue/work";
 
@@ -111,7 +112,7 @@ export function createApi(opts: ApiOptions): http.Server {
       for (;;) {
         await db.query("UPDATE worker SET last_seen_at = now() WHERE id = $1", [workerId]);
         const w = await claimNext(db, { poolId, workerId, claimLeaseSeconds: opts.claimLeaseSeconds });
-        if (w && ac.signal.aborted) {
+        if (w && (ac.signal.aborted || res.destroyed || res.socket?.destroyed)) {
           // The worker went away while we claimed. Nobody will run this item, so give it back.
           await releaseWork(db, w.id, workerId);
           return json(204);
@@ -120,7 +121,7 @@ export function createApi(opts: ApiOptions): http.Server {
           const payload = opts.gatewaySecret ? { ...(w.payload as object), gatewayToken: issueToken(opts.gatewaySecret, w.id) } : w.payload;
           return json(200, { id: w.id, kind: w.kind, attempt: w.attempt, lease_until: w.leaseUntil, payload });
         }
-        if (ac.signal.aborted || Date.now() >= end) return json(204);
+        if (ac.signal.aborted || res.destroyed || Date.now() >= end) return json(204);
         await sleep(Math.min(250, end - Date.now()), ac.signal);
       }
     }
@@ -164,6 +165,14 @@ export function createApi(opts: ApiOptions): http.Server {
         media: list(b.media), fromSystem: b.fromSystem === true, drewOn: list(b.drewOn),
       });
       return json(202, r);
+    }
+
+    if (method === "POST" && p === "/v1/skill-runs") {
+      const b = (body ?? {}) as { workflowId?: unknown; run?: { agent?: unknown; skill?: unknown } };
+      if (typeof b.workflowId !== "string" || !b.workflowId || !b.run || typeof b.run.agent !== "string" || typeof b.run.skill !== "string") return err(400, "bad_request", "workflowId and run {agent, skill, ...} are required");
+      if (!(await db.query("SELECT 1 FROM agent WHERE id = $1 AND pool_id = $2", [b.run.agent, poolId])).rowCount) return err(404, "unknown_agent", `no agent "${b.run.agent}" in this pool`);
+      const started = await startSkillRun(db, { poolId, workflowId: b.workflowId, run: b.run as { agent: string; skill: string } });
+      return started ? json(202, { started: true }) : err(409, "already_started", "a run with this id is already queued or running");
     }
 
     if (method === "GET" && p === "/v1/roster") {

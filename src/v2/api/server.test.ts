@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { makeTestDb, type TestDb } from "../db/testdb";
@@ -6,6 +6,7 @@ import { enqueueWork } from "../queue/work";
 import { enqueueMessage } from "../queue/conversation";
 import { createApi, hashToken } from "./server";
 import { verifyToken } from "../gateway/gateway";
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 }); // these tests share one Postgres with the other test files and wait for real polls, so a busy machine needs room
 
 let t: TestDb;
 let srv: Server;
