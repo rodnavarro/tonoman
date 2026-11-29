@@ -7,6 +7,8 @@ import type { CloudClient, SyncAnswer } from "./client";
 import { enrol } from "./client";
 import { seal, unseal } from "./seal";
 
+export const UNSTORED_PAUSE_MS = 5000;
+
 type Item = SyncAnswer["items"][number];
 
 /** Stores the roster. An agent's config is exactly the JSON Cloud serves a v1 worker. Returns how many agents changed. */
@@ -27,15 +29,15 @@ export async function applyRoster(db: Pool, poolId: string, roster: NonNullable<
 /** Stores one inbound item. Returns false for a kind this runtime does not handle yet (it is not acknowledged). */
 export async function applyItem(db: Pool, poolId: string, item: Item, answerTrace: (id: string, t: unknown) => Promise<unknown>): Promise<boolean> {
   const p = item.payload;
-  if ((item.kind === "chat" || item.kind === "teams") && item.agentId) {
+  if (item.kind === "chat" && item.agentId) {
     // The item id is the message id. Cloud may send an item again before the ack: the second insert is refused.
     if ((await db.query("SELECT 1 FROM message WHERE id = $1", [item.id])).rowCount) return true;
     await enqueueMessage(db, {
       id: item.id,
-      conversationId: String(p.conversationId ?? `${item.kind}:${item.agentId}:${p.userId ?? ""}`),
+      conversationId: String(p.conversationId ?? `hub:${item.agentId}:${p.userId ?? ""}`),
       agentId: item.agentId,
       poolId,
-      channel: item.kind === "chat" ? "hub" : "teams",
+      channel: "hub",
       userId: p.userId ? String(p.userId) : undefined,
       text: String(p.text ?? ""),
     });
@@ -160,8 +162,9 @@ export async function loadOf(db: Pool, poolId: string) {
 
 // --- the loop ----------------------------------------------------------------------------------
 
-/** One round: sync (waiting up to `wait` s), store, acknowledge, push. Returns the version held. */
-export async function round(db: Pool, poolId: string, client: CloudClient, since: string, wait: number, signal?: AbortSignal): Promise<string> {
+/** One round: sync (waiting up to `wait` s), store, acknowledge, push. Returns the version held, and how many
+ *  items it could not store (a kind this runtime does not handle yet). Those are not acknowledged and not dropped. */
+export async function round(db: Pool, poolId: string, client: CloudClient, since: string, wait: number, signal?: AbortSignal): Promise<{ version: string; unstored: number }> {
   const a = await client.sync(since, wait, signal);
   if (a.roster) await applyRoster(db, poolId, a.roster);
   const stored: string[] = [];
@@ -169,7 +172,7 @@ export async function round(db: Pool, poolId: string, client: CloudClient, since
   if (stored.length) await client.ack(stored);
   await pushRuns(db, poolId, client);
   await pushEvents(db, poolId, client);
-  return a.version;
+  return { version: a.version, unstored: a.items.length - stored.length };
 }
 
 /** Starts the loop of every pool that holds a Cloud credential. Returns the way to stop. */
@@ -189,7 +192,11 @@ export async function startCloudLink(
       let beat = 0;
       while (!ac.signal.aborted) {
         try {
-          since = await round(db, poolId, client, since, 25, ac.signal);
+          const r = await round(db, poolId, client, since, 25, ac.signal);
+          since = r.version;
+          // Cloud answers `sync` at once while an item is pending. An item this runtime cannot store stays
+          // pending, so wait before asking again, or the loop would call Cloud as fast as it can.
+          if (r.unstored > 0) await new Promise((res) => setTimeout(res, UNSTORED_PAUSE_MS));
           if (Date.now() - beat > 30_000) {
             beat = Date.now();
             await client.heartbeat({ version: o.version, ...(await loadOf(db, poolId)) });

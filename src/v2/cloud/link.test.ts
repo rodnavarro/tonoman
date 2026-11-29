@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { makeTestDb, type TestDb } from "../db/testdb";
-import { applyRoster, applyItem, pushEvents, pushRuns, loadOf, round, enrolPools } from "./link";
+import { applyRoster, applyItem, pushEvents, pushRuns, loadOf, round, enrolPools, startCloudLink } from "./link";
 import { seal, unseal } from "./seal";
 import type { CloudClient, SyncAnswer } from "./client";
 
@@ -8,7 +8,7 @@ let t: TestDb;
 beforeAll(async () => { t = await makeTestDb("cloudlink"); });
 afterAll(async () => { await t.drop(); });
 beforeEach(async () => {
-  for (const tb of ["schedule", "cloud_cursor", "run_event", "turn", "message", "job", "skill_run", "work", "conversation", "worker", "agent", "pool"]) await t.pool.query(`DELETE FROM ${tb}`);
+  for (const tb of ["sealed_credential", "schedule", "cloud_cursor", "run_event", "turn", "message", "job", "skill_run", "work", "conversation", "worker", "agent", "pool"]) await t.pool.query(`DELETE FROM ${tb}`);
   await t.pool.query("INSERT INTO pool (id, name) VALUES ('p1','one'), ('p2','two')");
 });
 
@@ -126,7 +126,7 @@ describe("round", () => {
       ],
     };
     const client = { sync: async () => answer, ack: async (ids: string[]) => void acked.push(ids), runs: async () => ({}), events: async () => ({}), trace: async () => ({}) } as unknown as CloudClient;
-    expect(await round(t.pool, "p1", client, "", 0)).toBe("v9");
+    expect(await round(t.pool, "p1", client, "", 0)).toEqual({ version: "v9", unstored: 1 });
     expect(acked).toEqual([[ID(12)]]);
     expect((await t.pool.query("SELECT count(*)::int AS n FROM agent")).rows[0].n).toBe(1);
   });
@@ -143,5 +143,24 @@ describe("enrolPools", () => {
     const row = (await t.pool.query("SELECT sealed FROM sealed_credential WHERE pool_id = 'p1' AND name = 'cloud'")).rows[0];
     expect(row.sealed.toString("utf8")).not.toContain("tpc_credential");
     expect(unseal(row.sealed, env.TONOMAN_SEAL_KEY)).toBe("tpc_credential");
+  });
+});
+
+describe("startCloudLink", () => {
+  it("does not spin when Cloud keeps sending an item this runtime cannot store", async () => {
+    // Cloud answers `sync` at once while an item is pending. An item the runtime cannot handle is never
+    // acknowledged, so without a pause the loop would call Cloud as fast as it can.
+    const key = "ab".repeat(32);
+    await t.pool.query("INSERT INTO sealed_credential (pool_id, name, sealed) VALUES ('p1', 'cloud', $1)", [seal("tpc_x", key)]);
+    let calls = 0;
+    const client = {
+      sync: async () => (calls++, { version: "v1", roster: null, items: [{ id: ID(30), kind: "teams", agentId: "nova", payload: { activity: {} }, createdAt: "" }] }),
+      ack: async () => ({}), runs: async () => ({}), events: async () => ({}), trace: async () => ({}), heartbeat: async () => ({}),
+    } as unknown as CloudClient;
+    const stop = await startCloudLink(t.pool, { sealKey: key, version: "t" }, () => client);
+    await new Promise((r) => setTimeout(r, 1200));
+    stop();
+    expect(calls).toBeGreaterThanOrEqual(1);
+    expect(calls).toBeLessThanOrEqual(3);
   });
 });
