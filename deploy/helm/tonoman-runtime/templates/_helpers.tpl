@@ -4,10 +4,11 @@
 {{- define "tr.labels" -}}
 app.kubernetes.io/name: tonoman-runtime
 app.kubernetes.io/instance: {{ .Release.Name }}
-app.kubernetes.io/version: {{ .Values.image.tag | quote }}
+app.kubernetes.io/version: {{ .Values.image.tag | trunc 63 | trimSuffix "-" | quote }}
 {{- end -}}
 {{- define "tr.image" -}}
-{{- required "image.tag is required" .Values.image.tag | printf "%s:%s" .Values.image.repository -}}
+{{- $ref := required "image.tag is required" .Values.image.tag | printf "%s:%s" .Values.image.repository -}}
+{{- if .Values.image.digest }}{{ printf "%s@%s" $ref .Values.image.digest }}{{ else }}{{ $ref }}{{ end -}}
 {{- end -}}
 {{- define "tr.dbSecret" -}}
 {{- if .Values.externalSecrets.database.enabled -}}{{ include "tr.name" . }}-database{{- else -}}{{ required "database.existingSecret is required" .Values.database.existingSecret }}{{- end -}}
