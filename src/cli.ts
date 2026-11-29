@@ -120,7 +120,7 @@ const RESOURCES: Record<string, Resource> = {
 };
 
 export type Resolved =
-  | { kind: "up" | "worker" | "api" | "down" | "auth" | "version" | "help" | "logs" | "runtime" | "sync" }
+  | { kind: "up" | "worker" | "workerv2" | "api" | "down" | "auth" | "version" | "help" | "logs" | "runtime" | "sync" }
   | { kind: "get" | "create" | "delete" | "set" | "open" | "close"; resource: Resource }
   | { kind: "backend"; agent: string; mode?: string }
   | { kind: "learn"; args: string[] }
@@ -147,7 +147,8 @@ export function resolveCommand(argv: string[]): Resolved {
     case "worker":
       // `tonoman worker` â€” same connectors and harness as `up`, with Temporal between the message
       // and the turn, so a turn survives a restart and can be interrupted rather than raced.
-      return { kind: "worker" };
+      // `tonoman worker --v2` - runtime v2's worker: it pulls work from runtime-api (docs/v2/contract.md).
+      return argv.includes("--v2") ? { kind: "workerv2" } : { kind: "worker" };
     case "api":
       // `tonoman api` — runtime v2's HTTP server (docs/v2/contract.md). It owns the runtime database.
       return { kind: "api" };
@@ -1009,6 +1010,9 @@ async function main(): Promise<void> {
       return;
     case "api":
       await (await import("./v2/api/main")).runApi();
+      return;
+    case "workerv2":
+      await (await import("./v2/worker/main")).runWorkerV2();
       return;
     case "down":
       echoEnv(env);

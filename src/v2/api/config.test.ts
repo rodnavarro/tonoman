@@ -1,0 +1,52 @@
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { promises as fs } from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { makeTestDb, type TestDb } from "../db/testdb";
+import { applyConfig, readConfig } from "./config";
+import { hashToken } from "./server";
+
+let t: TestDb;
+beforeAll(async () => { t = await makeTestDb("config"); });
+afterAll(async () => { await t.drop(); });
+
+const write = async (o: unknown) => {
+  const f = path.join(await fs.mkdtemp(path.join(os.tmpdir(), "cfg-")), "runtime.json");
+  await fs.writeFile(f, JSON.stringify(o));
+  return f;
+};
+
+describe("config", () => {
+  it("stores the hash of the tokens the file names, and the agents", async () => {
+    const f = await write({
+      pools: [{ name: "default", slots: 3, appTokenEnv: "APP_T", workerTokenEnv: "WORK_T" }],
+      agents: [{ id: "cat", pool: "default", instructions: "Sort lines.", tools: false }],
+    });
+    await applyConfig(t.pool, await readConfig(f), { APP_T: "app-secret", WORK_T: "work-secret" }, "model-x");
+    const pool = (await t.pool.query("SELECT * FROM pool WHERE id='default'")).rows[0];
+    expect(pool).toMatchObject({ slots_cap: 3, token_hash: hashToken("work-secret"), app_token_hash: hashToken("app-secret") });
+    const agent = (await t.pool.query("SELECT * FROM agent WHERE id='cat'")).rows[0];
+    expect(agent.config).toEqual({ instructions: "Sort lines.", model: "model-x", tools: false });
+    expect(agent.config_version).toBe(1);
+  });
+
+  it("applying the same file again changes nothing, a changed agent raises the version", async () => {
+    const cfg = { pools: [{ name: "default", workerTokenEnv: "WORK_T" }], agents: [{ id: "cat", pool: "default", instructions: "Sort lines." }] };
+    const env = { WORK_T: "work-secret" };
+    await applyConfig(t.pool, await readConfig(await write(cfg)), env, "model-x");
+    expect((await t.pool.query("SELECT config_version v FROM agent WHERE id='cat'")).rows[0].v).toBe(1);
+    cfg.agents[0].instructions = "Sort lines well.";
+    await applyConfig(t.pool, await readConfig(await write(cfg)), env, "model-x");
+    expect((await t.pool.query("SELECT config_version v FROM agent WHERE id='cat'")).rows[0].v).toBe(2);
+  });
+
+  it("refuses a token variable that is not set", async () => {
+    const f = await write({ pools: [{ name: "p", workerTokenEnv: "MISSING" }], agents: [] });
+    await expect(applyConfig(t.pool, await readConfig(f), {})).rejects.toThrow(/MISSING/);
+  });
+
+  it("refuses an agent in an unknown pool", async () => {
+    const f = await write({ pools: [{ name: "p" }], agents: [{ id: "a", pool: "nope", instructions: "x" }] });
+    await expect(readConfig(f)).rejects.toThrow(/nope/);
+  });
+});

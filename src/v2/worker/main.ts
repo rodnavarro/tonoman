@@ -1,0 +1,56 @@
+// `tonoman worker --v2`: runtime-worker. It pulls work from runtime-api over HTTP and runs a harness.
+// It never opens a database. The variables are in docs/v2/contract.md, "Configuration of a standalone runtime":
+//   TONOMAN_API_URL, TONOMAN_WORKER_TOKEN, TONOMAN_WORKER_SLOTS (default 2),
+//   TONOMAN_INFERENCE (bedrock | anthropic | subscription; default bedrock),
+//   TONOMAN_TURN_USERS (on = run the harness as its own Linux user), TONOMAN_JOB_UID (that user's number, default 20000).
+import type { WorkItem, WorkResult } from "./client";
+import { ApiClient } from "./client";
+import { runWorkerLoop, type Handler } from "./loop";
+import { dropAwsCredentials, type Inference } from "./harnessenv";
+import { HarnessFailure, runHarnessJob, type JobDeps, type JobPayload } from "./job";
+
+const VERSION = "0.1.0-dev";
+
+/** The handler of a worker: it picks the code that runs each kind of work item. */
+export function makeHandler(deps: JobDeps): Handler {
+  return async (item: WorkItem, ctx): Promise<WorkResult> => {
+    if (item.kind !== "job") return { state: "failed", error: `this worker cannot run work of kind "${item.kind}"` };
+    try {
+      const out = await runHarnessJob(deps, item.id, item.payload as JobPayload, ctx.signal);
+      return { state: "done", result: { text: out.text }, usage: out.usage };
+    } catch (e) {
+      if (e instanceof HarnessFailure) return { state: e.code === "cancelled" ? "cancelled" : "failed", error: `${e.code}: ${e.message}` };
+      throw e;
+    }
+  };
+}
+
+export async function runWorkerV2(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const apiUrl = env.TONOMAN_API_URL;
+  const token = env.TONOMAN_WORKER_TOKEN;
+  if (!apiUrl) throw new Error("TONOMAN_API_URL is not set");
+  if (!token) throw new Error("TONOMAN_WORKER_TOKEN is not set");
+  const inference = (env.TONOMAN_INFERENCE ?? "bedrock") as Inference;
+  if (!["bedrock", "anthropic", "subscription"].includes(inference)) throw new Error(`TONOMAN_INFERENCE must be bedrock, anthropic or subscription, not "${inference}"`);
+  // The harness never gets an AWS credential. The worker does not keep one either.
+  const dropped = dropAwsCredentials(process.env);
+  if (dropped.length) process.stderr.write(`worker: removed ${dropped.join(", ")} from its environment\n`);
+
+  const slots = Math.max(1, Number(env.TONOMAN_WORKER_SLOTS ?? 2) || 2);
+  const turnUserUid = (env.TONOMAN_TURN_USERS ?? "").toLowerCase() === "on" ? Number(env.TONOMAN_JOB_UID ?? 20000) : undefined;
+  const ac = new AbortController();
+  process.once("SIGTERM", () => ac.abort());
+  process.once("SIGINT", () => ac.abort());
+
+  process.stdout.write(`worker: ${slots} slots, inference ${inference}, api ${apiUrl}\n`);
+  await runWorkerLoop(
+    {
+      client: new ApiClient(apiUrl, token),
+      slots,
+      version: VERSION,
+      handler: makeHandler({ inference, apiUrl, turnUserUid }),
+      log: (l) => process.stderr.write(`worker: ${l}\n`),
+    },
+    ac.signal,
+  );
+}

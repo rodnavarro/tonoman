@@ -101,6 +101,16 @@ export async function finishWork(
   return (q.rowCount ?? 0) > 0;
 }
 
+/** Gives a claimed item back to the queue, as if it was never claimed. For a claim whose worker went away before it got the answer. */
+export async function releaseWork(db: Pool, id: string, workerId: string): Promise<boolean> {
+  const r = await db.query(
+    `UPDATE work SET state = 'queued', lease_owner = NULL, lease_until = NULL, attempts = attempts - 1
+     WHERE id = $1 AND lease_owner = $2 AND state = 'running'`,
+    [id, workerId],
+  );
+  return (r.rowCount ?? 0) > 0;
+}
+
 /** Cancels an item. A queued item ends at once. A running item learns it on its next heartbeat. */
 export async function cancelWork(db: Pool, id: string): Promise<void> {
   await db.query(
