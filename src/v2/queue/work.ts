@@ -49,6 +49,8 @@ export async function failExhausted(db: Pool, poolId?: string): Promise<number> 
      RETURNING id, kind`,
     [MAX_ATTEMPTS, poolId ?? null],
   );
+  const lostRuns = r.rows.filter((x) => x.kind === "skill_run").map((x) => x.id as string);
+  if (lostRuns.length) await db.query("UPDATE skill_run SET state = 'failed', ended_at = now() WHERE id IN (SELECT ref_id FROM work WHERE id = ANY($1))", [lostRuns]);
   const turns = r.rows.filter((x) => x.kind === "turn").map((x) => x.id as string);
   if (turns.length) {
     // A lost turn fails, frees its conversation, and asks a worker to tell the channel (the v1 restart notice).

@@ -6,6 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { issueToken } from "../gateway/gateway";
 import { claimNext, endTurn } from "../queue/conversation";
+import { endSkillRun } from "../queue/schedules";
 import { releaseWork, heartbeatWork, finishWork, getWork } from "../queue/work";
 
 export const hashToken = (t: string): string => createHash("sha256").update(t).digest("hex");
@@ -134,6 +135,7 @@ export function createApi(opts: ApiOptions): http.Server {
       const b = (body ?? {}) as { state?: string; result?: unknown; error?: string; usage?: unknown };
       if (b.state !== "done" && b.state !== "cancelled" && b.state !== "failed") return err(400, "bad_request", "state must be done, cancelled or failed");
       const ok = await finishWork(db, id, workerId, { state: b.state, result: b.result, usage: b.usage, error: b.error });
+      if (ok && w.kind === "skill_run") await endSkillRun(db, id, b.state);
       if (ok && w.kind === "turn") await endTurn(db, id, { state: b.state, partial: (b as { partial?: string }).partial, error: b.error });
       return ok ? json(200, { ok: true }) : err(409, "lease_lost", "this worker no longer owns the item");
     }

@@ -43,6 +43,7 @@
     "@temporalio/worker": "^1.21.0",
     "@temporalio/workflow": "^1.21.0",
     "ajv": "^8.20.0",
+    "cron-parser": "^5.10.7",
     "drizzle-orm": "^0.45.4",
     "ical.js": "^2.2.1",
     "pg": "^8.23.1"
