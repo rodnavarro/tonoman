@@ -1,6 +1,6 @@
 import { FILE_DENY_RULES } from "./turnenv";
 import { describe, it, expect } from "vitest";
-import { Runner, spec, KIND, parseLine, decodeTrace, resolveTraceMode, localEnv, toolPreview } from "./claudecode";
+import { Runner, spec, KIND, parseLine, decodeTrace, resolveTraceMode, localEnv, toolPreview, observeLine } from "./claudecode";
 
 /** Pull the value following a flag in an argv (or undefined if the flag is absent). */
 function flagValue(args: string[], flag: string): string | undefined {
@@ -357,5 +357,30 @@ describe("tonoman, the only command (Tonoman Cloud docs/definition/objects/cli.m
     expect(flagValue(full, "--disallowedTools")!.split(",")).not.toContain("Bash");
     const unset = new Runner({ container: "cody", closedShell: true, disallowedTools: ["Bash", "Write"] }).podmanArgs({ ...req, cli } as never);
     expect(unset).not.toContain("--dangerously-skip-permissions");
+  });
+});
+
+describe("observeLine: the tap of a harness run", () => {
+  it("gives each line to the tap", () => {
+    const seen: string[] = [];
+    observeLine((l) => seen.push(l), "a");
+    observeLine((l) => seen.push(l), "b");
+    expect(seen).toEqual(["a", "b"]);
+  });
+
+  it("a tap that throws never breaks the loop that reads the lines: the next lines still arrive", () => {
+    let calls = 0;
+    const tap = (line: string) => {
+      calls++;
+      if (line === "bad") throw new Error("the tap broke");
+    };
+    const read = (lines: string[]) => lines.map((l) => (observeLine(tap, l), l)); // what the read loop does
+    expect(() => read(["ok", "bad", "ok again"])).not.toThrow();
+    expect(read(["ok", "bad", "ok again"])).toEqual(["ok", "bad", "ok again"]);
+    expect(calls).toBe(6);
+  });
+
+  it("no tap is fine", () => {
+    expect(() => observeLine(undefined, "x")).not.toThrow();
   });
 });

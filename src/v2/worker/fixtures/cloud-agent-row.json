@@ -1,0 +1,308 @@
+{
+  "id": "00000000-0000-4000-8000-000000000001",
+  "pool_id": "default",
+  "source": "cloud",
+  "enabled": true,
+  "config_version": 1,
+  "config": {
+    "guid": "00000000-0000-4000-8000-000000000001",
+    "name": "Test Agent",
+    "role": "test role",
+    "flows": {
+      "voice": {
+        "enabled": "test-enabled",
+        "route.rei": "test-route.rei",
+        "notify_user": "test-notify_user",
+        "plaud_scope": "test-plaud_scope",
+        "journal.path": "test-journal.path",
+        "poll_seconds": "test-poll_seconds",
+        "notify_channel": "test-notify_channel",
+        "summarize.1.url": "test-summarize.1.url",
+        "calendar.exclude": "test-calendar.exclude",
+        "journal.fallback": "test-journal.fallback",
+        "summarize.1.name": "test-summarize.1.name",
+        "transcribe.1.url": "test-transcribe.1.url",
+        "summarize.1.model": "sonnet",
+        "transcribe.1.name": "test-transcribe.1.name",
+        "transcribe.1.model": "test-transcribe.1.model",
+        "transcribe.1.biases": "test-transcribe.1.biases",
+        "calendar.route.alpha": "test-calendar.route.alpha",
+        "route.alpha-meetings": "test-route.alpha-meetings",
+        "route.beta-meetings": "test-route.beta-meetings",
+        "route.personal-meetings": "test-route.personal-meetings"
+      }
+    },
+    "model": "sonnet",
+    "tools": [
+      "test-tools"
+    ],
+    "skills": [
+      {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "name": "test-name",
+        "since": "2026-01-01T00:00:00.000Z",
+        "config": {},
+        "source": null,
+        "version": 1,
+        "bindings": {},
+        "instance": "test-instance",
+        "requires": [],
+        "instanceId": "00000000-0000-4000-8000-000000000003",
+        "tenantSkill": null,
+        "scheduleEnabled": true
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000004",
+        "name": "test-name",
+        "since": "2026-01-01T00:00:00.000Z",
+        "config": {
+          "times": "test-times"
+        },
+        "source": null,
+        "version": 1,
+        "bindings": {},
+        "instance": "test-instance",
+        "requires": [
+          {
+            "kind": "test-kind",
+            "providers": [
+              "ics",
+              "google"
+            ]
+          }
+        ],
+        "instanceId": "00000000-0000-4000-8000-000000000005",
+        "tenantSkill": null,
+        "scheduleEnabled": true
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000006",
+        "name": "test-name",
+        "since": "2026-01-01T00:00:00.000Z",
+        "config": {
+          "brain": "00000000-0000-4000-8000-000000000007"
+        },
+        "source": null,
+        "version": 1,
+        "bindings": {},
+        "instance": "test-instance",
+        "requires": [],
+        "instanceId": "00000000-0000-4000-8000-000000000008",
+        "tenantSkill": null,
+        "scheduleEnabled": true
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000009",
+        "name": "test-name",
+        "since": "2026-01-01T00:00:00.000Z",
+        "config": {},
+        "source": null,
+        "version": 1,
+        "bindings": {},
+        "instance": "test-instance",
+        "requires": [
+          {
+            "kind": "test-kind"
+          }
+        ],
+        "instanceId": "00000000-0000-4000-8000-000000000010",
+        "tenantSkill": null,
+        "scheduleEnabled": true
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000011",
+        "name": "test-name",
+        "since": "2026-01-01T00:00:00.000Z",
+        "config": {
+          "poll_seconds": 120
+        },
+        "source": null,
+        "version": 1,
+        "bindings": {},
+        "instance": "test-instance",
+        "requires": [
+          {
+            "kind": "plaud"
+          },
+          {
+            "kind": "test-kind"
+          },
+          {
+            "kind": "test-kind",
+            "fallback": "test-fallback",
+            "providers": [
+              "ics",
+              "google"
+            ]
+          }
+        ],
+        "instanceId": "00000000-0000-4000-8000-000000000012",
+        "tenantSkill": null,
+        "scheduleEnabled": true
+      }
+    ],
+    "teamId": "TTEST00001",
+    "tenant": "test-tenant",
+    "channel": "slack",
+    "harness": "claude-code",
+    "mission": "test-mission",
+    "talents": [
+      {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "name": "test-name",
+        "since": "2026-01-01T00:00:00.000Z",
+        "config": {},
+        "source": null,
+        "version": 1,
+        "bindings": {},
+        "instance": "test-instance",
+        "requires": [],
+        "instanceId": "00000000-0000-4000-8000-000000000003",
+        "tenantSkill": null,
+        "scheduleEnabled": true
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000004",
+        "name": "test-name",
+        "since": "2026-01-01T00:00:00.000Z",
+        "config": {
+          "times": "test-times"
+        },
+        "source": null,
+        "version": 1,
+        "bindings": {},
+        "instance": "test-instance",
+        "requires": [
+          {
+            "kind": "test-kind",
+            "providers": [
+              "ics",
+              "google"
+            ]
+          }
+        ],
+        "instanceId": "00000000-0000-4000-8000-000000000005",
+        "tenantSkill": null,
+        "scheduleEnabled": true
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000006",
+        "name": "test-name",
+        "since": "2026-01-01T00:00:00.000Z",
+        "config": {
+          "brain": "00000000-0000-4000-8000-000000000007"
+        },
+        "source": null,
+        "version": 1,
+        "bindings": {},
+        "instance": "test-instance",
+        "requires": [],
+        "instanceId": "00000000-0000-4000-8000-000000000008",
+        "tenantSkill": null,
+        "scheduleEnabled": true
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000009",
+        "name": "test-name",
+        "since": "2026-01-01T00:00:00.000Z",
+        "config": {},
+        "source": null,
+        "version": 1,
+        "bindings": {},
+        "instance": "test-instance",
+        "requires": [
+          {
+            "kind": "test-kind"
+          }
+        ],
+        "instanceId": "00000000-0000-4000-8000-000000000010",
+        "tenantSkill": null,
+        "scheduleEnabled": true
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000011",
+        "name": "test-name",
+        "since": "2026-01-01T00:00:00.000Z",
+        "config": {
+          "poll_seconds": 120
+        },
+        "source": null,
+        "version": 1,
+        "bindings": {},
+        "instance": "test-instance",
+        "requires": [
+          {
+            "kind": "plaud"
+          },
+          {
+            "kind": "test-kind"
+          },
+          {
+            "kind": "test-kind",
+            "fallback": "test-fallback",
+            "providers": [
+              "ics",
+              "google"
+            ]
+          }
+        ],
+        "instanceId": "00000000-0000-4000-8000-000000000012",
+        "tenantSkill": null,
+        "scheduleEnabled": true
+      }
+    ],
+    "identity": "test-identity",
+    "maxTurns": 40,
+    "tenantId": "00000000-0000-4000-8000-000000000016",
+    "timezone": "America/New_York",
+    "authState": "ok",
+    "cloudTools": [],
+    "principals": [
+      {
+        "kind": "test-kind",
+        "label": "test-label",
+        "value": "test-value",
+        "accountId": null
+      }
+    ],
+    "repoSkills": [],
+    "toolCopies": [],
+    "vocabulary": "test-vocabulary",
+    "appTokenRef": "test-secret:SLACK_APP_TOKEN",
+    "botTokenRef": "test-secret:SLACK_BOT_TOKEN",
+    "credentials": [
+      {
+        "id": "00000000-0000-4000-8000-000000000014",
+        "kind": "ics",
+        "alias": "test-alias",
+        "label": "test-label",
+        "scope": "shared",
+        "accounts": [
+          {
+            "status": "pending",
+            "accountId": null,
+            "expiresAt": null,
+            "secretRef": "test-secret:KEY",
+            "externalAccount": null
+          }
+        ]
+      }
+    ],
+    "secondbrain": [
+      {
+        "id": "00000000-0000-4000-8000-000000000015",
+        "label": "test-label",
+        "branch": "test-branch",
+        "repoUrl": "test-repoUrl",
+        "subpath": "test-subpath",
+        "authKind": "test-authKind",
+        "readOnly": false,
+        "secretRef": "test-secret:KEY"
+      }
+    ],
+    "allowedUsers": [],
+    "inferenceMode": "per_user",
+    "inferenceProvider": "claude",
+    "credentialSecretRef": null
+  }
+}

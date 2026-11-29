@@ -3,8 +3,8 @@
 import type { Pool } from "pg";
 
 /** The agents a pool's workers are told about, with their config. The version counts disabled agents too: a removal changes it. */
-export async function rosterAgents(db: Pool, poolId: string): Promise<{ id: string; config: unknown; config_version: number }[]> {
-  return (await db.query("SELECT id, config, config_version FROM agent WHERE pool_id = $1 AND enabled ORDER BY id", [poolId])).rows;
+export async function rosterAgents(db: Pool, poolId: string): Promise<{ id: string; source: string; config: unknown; config_version: number }[]> {
+  return (await db.query("SELECT id, source, config, config_version FROM agent WHERE pool_id = $1 AND enabled ORDER BY id", [poolId])).rows;
 }
 
 export async function rosterVersion(db: Pool, poolId: string): Promise<number> {

@@ -1,0 +1,118 @@
+// The roster has two shapes of agent row, by `source`, and both must be able to take turns.
+//  - source "cloud": `config` IS the entry that Cloud's roster serves (what the Cloud link stored); the row id is the guid.
+//    The v1 worker maps that entry to its AgentConfig (`agentConfigFromRegistry`); so does the v2 worker.
+//  - source "file": the standalone config file. `config.config` is the AgentConfig. The row id is the agent's name.
+// The fixture is a real Cloud row with every name, id and value made fake (the repository is public). Its shape is the real one.
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import fixture from "./fixtures/cloud-agent-row.json";
+import type { Envelope } from "../../core/contracts";
+import { wire } from "../../worker/worker";
+import { configFromRoster } from "./runtime";
+import { runTurnItem, type TurnRuntime } from "./turns";
+import type { WorkItem } from "./client";
+
+const cloudRow = { id: fixture.id, source: "cloud" as const, config: fixture.config as Record<string, unknown> };
+const fileRow = { id: "chat", source: "file" as const, config: { instructions: "", config: { channel: "slack", displayName: "Chat" } } };
+const jobRow = { id: "jobs", source: "file" as const, config: { instructions: "x" } };
+
+// A Slack agent needs its two tokens to be wired. In the worker they come from the environment (or, later, from the refs).
+const SAVED = { bot: process.env.SLACK_BOT_TOKEN, app: process.env.SLACK_APP_TOKEN };
+beforeEach(() => {
+  process.env.SLACK_BOT_TOKEN = "xoxb-test";
+  process.env.SLACK_APP_TOKEN = "xapp-test";
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.spyOn(console, "log").mockImplementation(() => {});
+});
+afterEach(() => {
+  for (const [k, v] of [["SLACK_BOT_TOKEN", SAVED.bot], ["SLACK_APP_TOKEN", SAVED.app]] as const) (v === undefined ? delete process.env[k] : (process.env[k] = v));
+  vi.restoreAllMocks();
+});
+
+describe("an agent that Cloud serves can take turns", () => {
+  it("is in the Config under its guid, which is the row id", () => {
+    const cfg = configFromRoster([cloudRow]);
+    expect(cfg.agents.map((a) => a.name)).toEqual([fixture.id]);
+    expect(cfg.agents[0].guid).toBe(fixture.id);
+  });
+
+  it("is mapped as v1 maps it: the names the v1 worker reads (snake_case), the display name, the login mode and the Slack team", () => {
+    const a = configFromRoster([cloudRow]).agents[0];
+    expect(a).toMatchObject({
+      displayName: "Test Agent",
+      tenant: "test-tenant",
+      harness: "claude-code",
+      inference_mode: "per_user",
+      inference_provider: "claude",
+      auth_state: "ok",
+      timezone: "America/New_York",
+      max_turns: 40,
+      channel: "slack",
+      container: "",
+    });
+    expect(a.slack?.team_id).toBe("TTEST00001");
+    expect(a.principals?.length).toBeGreaterThan(0);
+    expect(a.skills?.length).toBeGreaterThan(0);
+    expect(a.skills![0]).toMatchObject({ name: expect.any(String), instance: expect.any(String) });
+    expect(Object.keys(a)).not.toContain("inferenceMode"); // the raw Cloud names are not what wire() reads
+  });
+
+  it("is wired by wire(), under its guid", () => {
+    const wired = wire(configFromRoster([cloudRow]), new Set());
+    expect([...wired.keys()]).toEqual([fixture.id]);
+  });
+
+  it("its identity text is written to a file, as v1 does, because the harness takes a file", () => {
+    const written: Record<string, string> = {};
+    const row = { ...cloudRow, config: { ...cloudRow.config, identity: "You are a test agent." } };
+    const a = configFromRoster([row], { identityFile: (name, text) => ((written[name] = text), `/identity/${name}.md`) }).agents[0];
+    expect(written).toEqual({ [fixture.id]: "You are a test agent." });
+    expect(a.system_prompt_file).toBe(`/identity/${fixture.id}.md`);
+    expect(configFromRoster([cloudRow]).agents[0].system_prompt_file).toBeUndefined(); // no identity text, no file
+  });
+
+  it("a turn for it is not failed with 'no agent in the roster' (the error of the stack run)", async () => {
+    const wired = wire(configFromRoster([cloudRow]), new Set());
+    const turns: string[] = [];
+    // What the real runtime does: the gates run for an agent that is wired, and an agent that is not is null.
+    const rt: TurnRuntime = {
+      admit: async (agent: string, _env: Envelope) => (wired.has(agent) ? { admitted: true as const } : null),
+      runTurn: async (input) => void turns.push(input.agent),
+      postNotice: async () => {},
+    };
+    const item = { id: "w1", kind: "turn", attempt: 1, lease_until: "", payload: { agent: fixture.id, conversation: "hub:1", channel: "hub", user: "U1", text: "hi", sessionKey: "hub:1#U1", resume: false } } as WorkItem;
+    const result = await runTurnItem(rt, item, { signal: new AbortController().signal, postEvents: async () => {} });
+    expect(result.error ?? "").not.toContain("in the roster");
+    expect(result.state).toBe("done");
+    expect(turns).toEqual([fixture.id]);
+  });
+});
+
+describe("an agent of the standalone file still works", () => {
+  it("takes the AgentConfig from config.config, and the row id is its name", () => {
+    const cfg = configFromRoster([fileRow]);
+    expect(cfg.agents.map((a) => a.name)).toEqual(["chat"]);
+    expect(cfg.agents[0]).toMatchObject({ channel: "slack", displayName: "Chat" });
+    expect([...wire(cfg, new Set()).keys()]).toEqual(["chat"]);
+  });
+
+  it("a file agent with no config.config is job-only, and is not in the Config", () => {
+    expect(configFromRoster([jobRow]).agents).toEqual([]);
+  });
+
+  it("a row with no source is a file row (the roster of an older runtime-api)", () => {
+    const { source: _s, ...noSource } = fileRow;
+    expect(configFromRoster([noSource]).agents.map((a) => a.name)).toEqual(["chat"]);
+  });
+
+  it("both kinds side by side, and a cloud entry is not mistaken for a file one", () => {
+    const cfg = configFromRoster([cloudRow, fileRow, jobRow]);
+    expect(cfg.agents.map((a) => a.name).sort()).toEqual(["chat", fixture.id].sort());
+  });
+});
+
+describe("a cloud entry that cannot be wired here", () => {
+  it("a channel the worker has no connector for is skipped, as v1 skips it, and the others stay", () => {
+    const hubOnly = { ...cloudRow, id: "g2", config: { ...cloudRow.config, guid: "g2", channel: "webchat" } };
+    expect(configFromRoster([hubOnly, fileRow]).agents.map((a) => a.name)).toEqual(["chat"]);
+  });
+});

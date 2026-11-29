@@ -2,6 +2,10 @@
 //   roster -> Config -> wire() -> buildTurnDeps() -> makeActivities()
 // `buildTurnDeps` is the same function v1's `run()` calls. Only the hooks that were Temporal's differ.
 import { AsyncLocalStorage } from "node:async_hooks";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { agentConfigFromRegistry, agentLocalName, type RegistryAgent } from "../../core/controlplane";
 import { createHash } from "node:crypto";
 import type { Config, AgentConfig } from "../../config";
 import { applyDefaults } from "../../config";
@@ -16,6 +20,8 @@ import { ToolTracker, traced } from "./trace";
 import { admit } from "../../worker/admit";
 import { queueConversation } from "../channels/keys";
 import { makeItemScope } from "./itemscope";
+import { scheduleSpecs, scheduleRows, factsFor } from "../../worker/schedulespec";
+import { dropWatch } from "../../worker/skills/drop-watch";
 import { HubConnector } from "../channels/hub";
 import type { ApiClient } from "./client";
 import type { TurnRuntime } from "./turns";
@@ -30,15 +36,55 @@ export function sessionIdOf(key: string): string {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
-/** PURE: the roster rows that can take turns (they have a `config`), as the Config `wire` takes. */
-export function configFromRoster(agents: { id: string; config: Record<string, unknown> }[]): Config {
-  const cfg = {
-    agents: agents
-      .filter((a) => a.config && typeof a.config.config === "object" && a.config.config)
-      .map((a) => ({ ...(a.config.config as object), name: a.id }) as AgentConfig),
-  } as Config;
+export interface RosterRow {
+  id: string;
+  /** Where the agent came from: "cloud" (the roster the Cloud link pulled) or "file" (the standalone config file). Absent is "file". */
+  source?: string;
+  config: Record<string, unknown>;
+}
+
+/**
+ * PURE (the identity file is given in): the roster rows that can take turns, as the Config `wire` takes. A row has one of two shapes,
+ * by `source`:
+ *  - "cloud": `config` IS the entry Cloud's roster serves. The v1 worker maps it with `agentConfigFromRegistry`, and so does this.
+ *    The row id is the guid. The channel tokens are not read from their refs here: `wire` takes them from the environment.
+ *  - "file": the standalone file. `config.config` is the AgentConfig, and the row id is the agent's name. A file agent with no
+ *    `config.config` is job-only and is left out.
+ */
+export function configFromRoster(agents: RosterRow[], o: { identityFile?: (name: string, text: string) => string | undefined; log?: (s: string) => void } = {}): Config {
+  const out: AgentConfig[] = [];
+  for (const row of agents) {
+    if ((row.source ?? "file") === "cloud") {
+      const entry = row.config as unknown as RegistryAgent;
+      // The channels v1 knows how to wire from a registry entry (as RegistryControlPlane.roster does).
+      if (entry.channel !== "slack" && entry.channel !== "teams") {
+        o.log?.(`roster: skipping ${entry.name ?? row.id} - channel "${entry.channel}" is not wired here yet`);
+        continue;
+      }
+      const identityFile = entry.identity ? o.identityFile?.(agentLocalName(entry), entry.identity) : undefined;
+      out.push(agentConfigFromRegistry(entry, { botToken: "", appToken: entry.channel === "teams" ? (entry.externalAppId ?? "") : "", identityFile }));
+    } else if (row.config && typeof row.config.config === "object" && row.config.config) {
+      out.push({ ...(row.config.config as object), name: row.id } as AgentConfig);
+    }
+  }
+  const cfg = { agents: out } as Config;
   applyDefaults(cfg);
   return cfg;
+}
+
+/** Writes the identity text of an agent to a file, as v1 does (the harness takes a file). Failing to write is said and leaves the agent without it. */
+export function writeIdentityFile(dir: string, log: (s: string) => void = () => {}): (name: string, text: string) => string | undefined {
+  return (name, text) => {
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, `${name.replace(/[^A-Za-z0-9_-]/g, "_")}.md`);
+      fs.writeFileSync(file, text, "utf8");
+      return file;
+    } catch (e) {
+      log(`roster: could not write the identity of ${name}: ${(e as Error).message}`);
+      return undefined;
+    }
+  };
 }
 
 interface Built {
@@ -46,6 +92,8 @@ interface Built {
   wired: ReturnType<typeof wire>;
   admitDeps: Awaited<ReturnType<typeof buildTurnDeps>>["admitDeps"];
   activities: ReturnType<typeof makeActivities>;
+  /** The capability plane of this build. It is closed when a newer build takes over. */
+  plane?: Awaited<ReturnType<typeof startSkillPlane>>;
 }
 
 export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, log: (s: string) => void = () => {}): Promise<TurnRuntime & SkillRuntime> {
@@ -59,13 +107,26 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
   const build = async (): Promise<Built> => {
     const roster = await client.roster();
     if (!roster) throw new Error("the roster did not answer");
-    const cfg = configFromRoster(roster.agents);
+    const identityDir = process.env.TONOMAN_IDENTITY_DIR ?? path.join(process.env.TONOMAN_STATE_ROOT ?? path.join(os.homedir(), ".tonoman"), "identity");
+    const cfg = configFromRoster(roster.agents, { identityFile: writeIdentityFile(identityDir, log), log });
     const only = new Set<string>();
     // The Hub chat is a channel of the v2 runtime only. Its replies are events of the turn's recorder.
     const hub = new HubConnector();
     const wired = wire(cfg, only, { hub: () => hub });
     const store = tokenstore.chooseStore(process.env, (name) => wired.get(name)?.cfg.guid);
     tokenstore.useStore(store);
+    // The schedules a Skill needs are rows of the `schedule` table (the v2 home of v1's Temporal schedules). The
+    // plan is `scheduleSpecs`, the same function v1 builds its Temporal schedules from.
+    let ready: Awaited<ReturnType<typeof buildTurnDeps>> | undefined;
+    const fill = async (name: string, group: "skills" | "drops"): Promise<void> => {
+      if (!ready) return;
+      const a = wired.get(name);
+      const hasGrant = !!a?.cfg.skills?.some((t) => t.name === dropWatch.name);
+      const connected = group === "drops" && a && hasGrant ? (await ready.drops.users(name).catch(() => [])).length : 0;
+      const plan = scheduleSpecs(factsFor(name, a?.cfg, ready.voiceCreds.get(name), connected));
+      const rows = scheduleRows(plan, { agentId: name, poolId: "" })[group].map(({ agentId: _a, poolId: _p, ...row }) => row);
+      await client.putSchedules(name, group, rows);
+    };
     const b = await buildTurnDeps({
       cfg,
       signal,
@@ -84,7 +145,12 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
           throw e;
         }
       },
-      schedules: { ensureDrop: async () => {}, ensureVoice: async () => {}, ensureAgenda: async () => {}, pauseVoice: async () => {} },
+      schedules: {
+        ensureDrop: (name) => fill(name, "drops"),
+        ensureVoice: (name) => fill(name, "skills"),
+        ensureAgenda: (name) => fill(name, "skills"),
+        pauseVoice: (name) => fill(name, "skills"),
+      },
     });
     // The queue owns sessions. `key` is what the turn code asked for (v1's `<conversation>#<user>`,
     // plus `@codex`); the queue's key adds `~<n>` after a `/new`.
@@ -113,9 +179,15 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       resetSession: async (_agent: string, key: string) => ({ id: sessionIdOf(`${queueKey(key)}:${Date.now()}`), isNew: true }),
     };
     // The plane a Skill run spawns its CLI through, as v1 starts it.
-    await startSkillPlane(deps, signal);
+    const plane = await startSkillPlane(deps, signal);
+    // The rows of every agent, as v1 sets its Temporal schedules at start. A failure is said, and does not stop the worker.
+    ready = b;
+    for (const name of wired.keys()) {
+      await fill(name, "skills").catch((e) => log(`schedules of ${name} (skills): ${(e as Error).message}`));
+      await fill(name, "drops").catch((e) => log(`schedules of ${name} (drops): ${(e as Error).message}`));
+    }
     log(`roster ${roster.version}: ${wired.size} agent(s) can take turns`);
-    return { version: roster.version, wired, admitDeps: b.admitDeps, activities: makeActivities(deps as typeof b.deps) };
+    return { version: roster.version, wired, admitDeps: b.admitDeps, activities: makeActivities(deps as typeof b.deps), plane };
   };
 
   /** The runtime of the current roster. It is built again when the roster version changes. */
@@ -125,7 +197,9 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       if (!r) return built;
     }
     building ??= build().finally(() => (building = undefined));
-    built = await building;
+    const next = await building;
+    if (built && built !== next) void built.plane?.close().catch(() => {}); // the old build's plane. Its other timers keep running (a known limit).
+    built = next;
     return built;
   };
   // Inside a work item, `current` is the runtime the item took when it started (itemscope.ts).
@@ -153,6 +227,10 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     },
     async postNotice(input) {
       return (await current()).activities.postNotice(input);
+    },
+    /** Builds the runtime when it has not been built, or when the roster changed. Fills the schedule rows. */
+    async refresh() {
+      await current();
     },
     async skillActs() {
       return (await current()).activities as unknown as Awaited<ReturnType<SkillRuntime["skillActs"]>>;

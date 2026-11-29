@@ -5,8 +5,9 @@ import * as http from "node:http";
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { issueToken } from "../gateway/gateway";
-import { claimNext, endTurn, enqueueMessage } from "../queue/conversation";
+import { claimNext, endTurn, enqueueMessage, ConversationIdTaken } from "../queue/conversation";
 import { startSkillRun } from "../queue/skillruns";
+import { replaceSchedules, ScheduleIdTaken } from "../queue/schedules";
 import { endSkillRun } from "../queue/schedules";
 import { releaseWork, heartbeatWork, finishWork, getWork } from "../queue/work";
 import { rosterAgents, rosterVersion } from "../db/agents";
@@ -160,11 +161,16 @@ export function createApi(opts: ApiOptions): http.Server {
       if (!agent || !conversation || !channel || typeof b.text !== "string") return err(400, "bad_request", "agent, conversation, channel and text are required");
       if (!(await db.query("SELECT 1 FROM agent WHERE id = $1 AND pool_id = $2", [agent, poolId])).rowCount) return err(404, "unknown_agent", `no agent "${agent}" in this pool`);
       const list = (v: unknown): string[] | undefined => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : undefined);
-      const r = await enqueueMessage(db, {
-        conversationId: conversation, agentId: agent, poolId, channel, userId: str("user"), text: b.text,
-        media: list(b.media), fromSystem: b.fromSystem === true, drewOn: list(b.drewOn),
-      });
-      return json(202, r);
+      try {
+        const r = await enqueueMessage(db, {
+          conversationId: conversation, agentId: agent, poolId, channel, userId: str("user"), text: b.text,
+          media: list(b.media), fromSystem: b.fromSystem === true, drewOn: list(b.drewOn),
+        });
+        return json(202, r);
+      } catch (e) {
+        if (e instanceof ConversationIdTaken) return err(409, "conversation_id_taken", e.message);
+        throw e;
+      }
     }
 
     if (method === "POST" && p === "/v1/skill-runs") {
@@ -175,12 +181,30 @@ export function createApi(opts: ApiOptions): http.Server {
       return started ? json(202, { started: true }) : err(409, "already_started", "a run with this id is already queued or running");
     }
 
+    const sched = /^\/v1\/schedules\/([^/]+)$/.exec(p);
+    if (method === "PUT" && sched) {
+      const agent = decodeURIComponent(sched[1]);
+      const b = (body ?? {}) as { group?: unknown; rows?: unknown };
+      if ((b.group !== "skills" && b.group !== "drops") || !Array.isArray(b.rows)) return err(400, "bad_request", "group (skills or drops) and rows are required");
+      if (!(await db.query("SELECT 1 FROM agent WHERE id = $1 AND pool_id = $2", [agent, poolId])).rowCount) return err(404, "unknown_agent", `no agent "${agent}" in this pool`);
+      try {
+        // The pool comes from the token and the agent from the path, never from the body.
+        const rows = (b.rows as Record<string, unknown>[]).map((r) => ({ ...r, agentId: agent, poolId })) as Parameters<typeof replaceSchedules>[1]["rows"];
+        await replaceSchedules(db, { poolId, agentId: agent, group: b.group, rows });
+      } catch (e) {
+        // The id is another pool's or another agent's. Nothing was changed.
+        if (e instanceof ScheduleIdTaken) return err(409, "schedule_id_taken", e.message);
+        return err(400, "bad_request", (e as Error).message);
+      }
+      return json(200, { rows: b.rows.length });
+    }
+
     if (method === "GET" && p === "/v1/roster") {
       const r = { rows: await rosterAgents(db, poolId) };
       const version = await rosterVersion(db, poolId);
       const since = url.searchParams.get("since");
       if (since !== null && Number(since) === version) return json(304);
-      return json(200, { version, agents: r.rows.map((x) => ({ id: x.id, config: x.config })) });
+      return json(200, { version, agents: r.rows.map((x) => ({ id: x.id, source: x.source, config: x.config })) });
     }
     return null;
   };

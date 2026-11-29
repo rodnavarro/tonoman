@@ -68,16 +68,21 @@ export class ApiClient {
   }
 
   /** The pool's agents. `null` when nothing changed since `since` (304). */
-  async roster(since?: number): Promise<{ version: number; agents: { id: string; config: Record<string, unknown> }[] } | null> {
+  async roster(since?: number): Promise<{ version: number; agents: { id: string; source?: string; config: Record<string, unknown> }[] } | null> {
     const r = await fetch(this.base.replace(/\/+$/, "") + "/v1/roster" + (since === undefined ? "" : `?since=${since}`), { headers: this.headers() });
     if (r.status === 304) return null;
     if (!r.ok) throw new Error(`runtime-api GET /v1/roster: ${r.status} ${await r.text().catch(() => "")}`);
-    return (await r.json()) as { version: number; agents: { id: string; config: Record<string, unknown> }[] };
+    return (await r.json()) as { version: number; agents: { id: string; source?: string; config: Record<string, unknown> }[] };
   }
 
   /** Puts a message in the queue (the worker's own `ask`: a Skill's steer for a person). */
   async sendMessage(m: { agent: string; conversation: string; channel: string; user?: string; text: string; fromSystem?: boolean; drewOn?: string[] }): Promise<void> {
     await this.call("POST", "/v1/messages", m);
+  }
+
+  /** Sets the schedule rows of one agent's group (`skills` or `drops`), and removes its other rows of that group. */
+  async putSchedules(agent: string, group: "skills" | "drops", rows: Record<string, unknown>[]): Promise<void> {
+    await this.call("PUT", `/v1/schedules/${encodeURIComponent(agent)}`, { group, rows });
   }
 
   /** Starts a run of a Skill as its own work item. Throws `AlreadyStarted` when that run is still open. */
