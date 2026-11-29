@@ -7,7 +7,7 @@ import type { Pool } from "pg";
 import { issueToken } from "../gateway/gateway";
 import { claimNext, endTurn, enqueueMessage } from "../queue/conversation";
 import { startSkillRun } from "../queue/skillruns";
-import { replaceSchedules } from "../queue/schedules";
+import { replaceSchedules, ScheduleIdTaken } from "../queue/schedules";
 import { endSkillRun } from "../queue/schedules";
 import { releaseWork, heartbeatWork, finishWork, getWork } from "../queue/work";
 
@@ -187,6 +187,8 @@ export function createApi(opts: ApiOptions): http.Server {
         const rows = (b.rows as Record<string, unknown>[]).map((r) => ({ ...r, agentId: agent, poolId })) as Parameters<typeof replaceSchedules>[1]["rows"];
         await replaceSchedules(db, { poolId, agentId: agent, group: b.group, rows });
       } catch (e) {
+        // The id is another pool's or another agent's. Nothing was changed.
+        if (e instanceof ScheduleIdTaken) return err(409, "schedule_id_taken", e.message);
         return err(400, "bad_request", (e as Error).message);
       }
       return json(200, { rows: b.rows.length });

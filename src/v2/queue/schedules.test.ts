@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { makeTestDb, type TestDb } from "../db/testdb";
 import { claimWork, finishWork, getWork } from "./work";
-import { nextRun, upsertSchedule, tickSchedules, endSkillRun, replaceSchedules } from "./schedules";
+import { nextRun, upsertSchedule, tickSchedules, endSkillRun, replaceSchedules, ScheduleIdTaken } from "./schedules";
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 }); // these tests share one Postgres with the other test files and wait for real polls, so a busy machine needs room
 
 let t: TestDb;
@@ -223,6 +223,17 @@ describe("replaceSchedules", () => {
     expect((await t.pool.query("SELECT next_run_at FROM schedule WHERE id='skills:g1:every'")).rows[0].next_run_at).toEqual(before);
     await replaceSchedules(t.pool, { poolId: "p1", agentId: "bot", group: "skills", rows: [] });
     expect((await t.pool.query("SELECT id FROM schedule ORDER BY id")).rows.map((r) => r.id)).toEqual(["drops:g1", "skills:g2:every"]);
+  });
+
+  it("a row that another pool or agent owns is refused with ScheduleIdTaken, upsertSchedule says false, and nothing of the call is kept", async () => {
+    await t.pool.query("INSERT INTO pool (id, name) VALUES ('p3','three')");
+    await replaceSchedules(t.pool, { poolId: "p1", agentId: "bot", group: "skills", rows: [row("skills:ax:every")] });
+    const before = (await t.pool.query("SELECT * FROM schedule WHERE id='skills:ax:every'")).rows[0];
+    expect(await upsertSchedule(t.pool, row("skills:ax:every", { poolId: "p3", agentId: "other", cron: "0 3 * * *" }))).toBe(false);
+    await expect(replaceSchedules(t.pool, { poolId: "p3", agentId: "other", group: "skills", rows: [row("skills:free:every", { poolId: "p3", agentId: "other" }), row("skills:ax:every", { poolId: "p3", agentId: "other" })] })).rejects.toBeInstanceOf(ScheduleIdTaken);
+    expect((await t.pool.query("SELECT * FROM schedule WHERE id='skills:ax:every'")).rows[0]).toEqual(before);
+    expect((await t.pool.query("SELECT count(*)::int n FROM schedule WHERE id='skills:free:every'")).rows[0].n).toBe(0);
+    expect(await upsertSchedule(t.pool, row("skills:ax:every", { cron: "*/10 * * * *" }))).toBe(true); // the owner can
   });
 
   it("enabled false keeps the row but it does not run", async () => {

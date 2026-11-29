@@ -218,6 +218,46 @@ describe("PUT /v1/schedules/:agent", () => {
     expect((await t.pool.query("SELECT count(*)::int n FROM schedule")).rows[0].n).toBe(1);
   });
 
+  describe("a schedule id belongs to the pool and the agent that made it", () => {
+    const B = { authorization: "Bearer w2", "content-type": "application/json" };
+    beforeEach(async () => {
+      await t.pool.query("INSERT INTO pool (id, name, token_hash) VALUES ('p2','two',$1)", [hashToken("w2")]);
+      await t.pool.query(`INSERT INTO agent (id, pool_id, config) VALUES ('botB','p2','{"instructions":"x"}'), ('bot2','p1','{"instructions":"x"}')`);
+    });
+    const theRow = async (id: string) => (await t.pool.query("SELECT id, pool_id, agent_id, cron, tz, skill, enabled, input, next_run_at FROM schedule WHERE id = $1", [id])).rows[0];
+
+    it("a worker of another pool that names this pool's schedule id is refused, and the row is not changed", async () => {
+      expect((await put("bot", { group: "skills", rows: [row("skills:ax:every")] })).status).toBe(200);
+      const before = await theRow("skills:ax:every");
+      const r = await put("botB", { group: "skills", rows: [row("skills:ax:every", { cron: "0 3 * * *", input: { agent: "botB" } })] }, B);
+      expect(r.status).toBe(409);
+      expect((await r.json()).error.code).toBe("schedule_id_taken");
+      expect(await theRow("skills:ax:every")).toEqual(before); // still pool p1, agent bot, cron */5
+    });
+
+    it("another agent of the same pool is refused too", async () => {
+      await put("bot", { group: "skills", rows: [row("skills:ax:every")] });
+      const before = await theRow("skills:ax:every");
+      const r = await put("bot2", { group: "skills", rows: [row("skills:ax:every", { input: { agent: "bot2" } })] });
+      expect(r.status).toBe(409);
+      expect(await theRow("skills:ax:every")).toEqual(before);
+    });
+
+    it("a refused PUT changes nothing at all, not even its rows that were free (all or nothing), and does not touch this pool's other rows", async () => {
+      await put("bot", { group: "skills", rows: [row("skills:ax:every"), row("skills:ax:at:09:00", { cron: "0 9 * * *" })] });
+      const r = await put("botB", { group: "skills", rows: [row("skills:b:every"), row("skills:ax:every")] }, B);
+      expect(r.status).toBe(409);
+      expect(await theRow("skills:b:every")).toBeUndefined();
+      expect((await t.pool.query("SELECT id FROM schedule WHERE pool_id = 'p1' ORDER BY id")).rows.map((x) => x.id)).toEqual(["skills:ax:at:09:00", "skills:ax:every"]);
+    });
+
+    it("the same agent can still change its own row", async () => {
+      await put("bot", { group: "skills", rows: [row("skills:ax:every")] });
+      expect((await put("bot", { group: "skills", rows: [row("skills:ax:every", { cron: "*/10 * * * *" })] })).status).toBe(200);
+      expect((await theRow("skills:ax:every")).cron).toBe("*/10 * * * *");
+    });
+  });
+
   it("the body cannot name another pool or agent", async () => {
     await put("bot", { group: "skills", rows: [row("skills:g1:every", { poolId: "p9", agentId: "other" })] });
     expect((await t.pool.query("SELECT pool_id, agent_id FROM schedule")).rows).toEqual([{ pool_id: "p1", agent_id: "bot" }]);

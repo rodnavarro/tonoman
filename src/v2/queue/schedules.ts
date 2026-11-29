@@ -28,18 +28,33 @@ export interface ScheduleInput {
 }
 
 /** Creates or updates a schedule. The next run is set when the schedule is new or its cron or zone changed. */
-export async function upsertSchedule(db: Db, s: ScheduleInput): Promise<void> {
+/** A schedule id is taken: another pool or another agent made it. The row is not changed. */
+export class ScheduleIdTaken extends Error {
+  constructor(readonly id: string) {
+    super(`the schedule id "${id}" belongs to another pool or agent`);
+  }
+}
+
+/**
+ * Creates or updates a schedule. An existing row is changed only by the pool and the agent that own it: the update has a
+ * guard, so another pool that names the same id changes nothing (the id format is not the guard, because plan ids use the
+ * agent's guid or its name). Returns false when the row was not written.
+ */
+export async function upsertSchedule(db: Db, s: ScheduleInput): Promise<boolean> {
   const tz = s.tz ?? "UTC";
   const next = nextRun(s.cron, tz, new Date()); // throws first, so a bad cron is never stored
-  await db.query(
+  const r = await db.query(
     `INSERT INTO schedule (id, agent_id, pool_id, skill, cron, tz, next_run_at, enabled, input)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
      ON CONFLICT (id) DO UPDATE SET agent_id = excluded.agent_id, pool_id = excluded.pool_id, skill = excluded.skill,
        enabled = excluded.enabled, input = excluded.input,
        next_run_at = CASE WHEN schedule.cron = excluded.cron AND schedule.tz = excluded.tz THEN schedule.next_run_at ELSE excluded.next_run_at END,
-       cron = excluded.cron, tz = excluded.tz`,
+       cron = excluded.cron, tz = excluded.tz
+     WHERE schedule.pool_id = excluded.pool_id AND schedule.agent_id = excluded.agent_id
+     RETURNING id`,
     [s.id, s.agentId, s.poolId, s.skill, s.cron, tz, next, s.enabled ?? true, s.input ? JSON.stringify(s.input) : null],
   );
+  return (r.rowCount ?? 0) > 0;
 }
 
 /** Makes the runs that are due. Returns how many it made. */
@@ -113,7 +128,8 @@ export async function replaceSchedules(db: Pool, o: { poolId: string; agentId: s
   try {
     await c.query("BEGIN");
     await c.query("DELETE FROM schedule WHERE pool_id = $1 AND agent_id = $2 AND id LIKE $3 AND NOT (id = ANY($4))", [o.poolId, o.agentId, `${o.group}:%`, o.rows.map((r) => r.id)]);
-    for (const r of o.rows) await upsertSchedule(c, r);
+    // A row that is not written is one that another pool or agent owns. Nothing of this call is kept.
+    for (const r of o.rows) if (!(await upsertSchedule(c, r))) throw new ScheduleIdTaken(r.id);
     await c.query("COMMIT");
   } catch (e) {
     await c.query("ROLLBACK").catch(() => {});
