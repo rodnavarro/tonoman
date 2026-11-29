@@ -2,10 +2,13 @@
 // long-polls for one work item, runs the handler, sends a heartbeat each second while the handler
 // runs, and posts the result. A cancel or a lost lease aborts the handler's signal.
 import { ApiClient, LeaseLost, type WorkItem, type WorkResult } from "./client";
+import type { PostedEvent } from "./events";
 
 export interface HandlerContext {
   /** Aborts when the item is cancelled, the lease is lost or the worker stops. */
   signal: AbortSignal;
+  /** Sends trace events. Like a heartbeat, it also extends the lease and learns of a cancel. */
+  postEvents(batch: PostedEvent[]): Promise<void>;
 }
 export type Handler = (item: WorkItem, ctx: HandlerContext) => Promise<WorkResult>;
 
@@ -66,7 +69,17 @@ async function runItem(o: LoopOptions, item: WorkItem, stop: AbortSignal, log: (
 
   let result: WorkResult;
   try {
-    result = await o.handler(item, { signal: ac.signal });
+    result = await o.handler(item, {
+      signal: ac.signal,
+      postEvents: async (batch) => {
+        try {
+          if ((await o.client.events(item.id, batch)).cancel) abort();
+        } catch (e) {
+          if (e instanceof LeaseLost) { lost = true; abort(); return; }
+          throw e;
+        }
+      },
+    });
   } catch (e) {
     result = ac.signal.aborted ? { state: "cancelled" } : { state: "failed", error: (e as Error).message };
   } finally {

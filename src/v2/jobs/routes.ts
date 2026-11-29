@@ -58,7 +58,7 @@ const SELECT = `SELECT j.id, j.agent_id, j.metadata, j.created_at, w.id AS w_id,
   w.started_at AS w_started_at, w.ended_at AS w_ended_at, w.result AS w_result, w.usage AS w_usage, w.error AS w_error
   FROM job j JOIN work w ON w.id = j.work_id`;
 
-const STATE: Record<string, string> = { queued: "queued", running: "running", done: "succeeded", failed: "failed", cancelled: "cancelled" };
+export const STATE: Record<string, string> = { queued: "queued", running: "running", done: "succeeded", failed: "failed", cancelled: "cancelled" };
 const ENDED = new Set(["succeeded", "failed", "cancelled"]);
 
 /** PURE: a job as the app sees it. */
@@ -76,13 +76,18 @@ export function jobView(r: JobRow): Record<string, unknown> {
     metadata: r.metadata ?? {},
   };
   if (state === "succeeded") out.result = r.w_result;
-  if (state === "failed" || state === "cancelled") {
-    const text = r.w_error ?? (state === "cancelled" ? "cancelled" : "harness_error");
-    const m = /^(schema_mismatch|timeout|model_error|harness_error|worker_lost|cancelled)(?:: ([\s\S]*))?$/.exec(text);
-    out.error = m ? { code: m[1], message: m[2] || defaultMessage(m[1]) } : { code: "harness_error", message: text };
-  }
+  const error = errorOf(state, r.w_error);
+  if (error) out.error = error;
   if (r.w_usage) out.usage = r.w_usage;
   return out;
+}
+
+/** PURE: the `error` of a failed or cancelled job or run, from the text the worker stored (`code: message`). */
+export function errorOf(state: string, stored: string | null): { code: string; message: string } | undefined {
+  if (state !== "failed" && state !== "cancelled") return undefined;
+  const text = stored ?? (state === "cancelled" ? "cancelled" : "harness_error");
+  const m = /^(schema_mismatch|timeout|model_error|harness_error|worker_lost|cancelled)(?:: ([\s\S]*))?$/.exec(text);
+  return m ? { code: m[1], message: m[2] || defaultMessage(m[1]) } : { code: "harness_error", message: text };
 }
 
 const defaultMessage = (code: string): string =>

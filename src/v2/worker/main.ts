@@ -9,6 +9,7 @@ import { runWorkerLoop, type Handler } from "./loop";
 import { dropAwsCredentials, type Inference } from "./harnessenv";
 import { HarnessFailure, runHarnessJob, type JobDeps, type JobPayload } from "./job";
 import { checkJobResult } from "./jobresult";
+import { EventRecorder } from "./events";
 
 const VERSION = "0.1.0-dev";
 
@@ -16,9 +17,11 @@ const VERSION = "0.1.0-dev";
 export function makeHandler(deps: JobDeps): Handler {
   return async (item: WorkItem, ctx): Promise<WorkResult> => {
     if (item.kind !== "job") return { state: "failed", error: `this worker cannot run work of kind "${item.kind}"` };
+    // The trace goes to runtime-api while the run goes on. A trace that fails to arrive never fails the run.
+    const rec = new EventRecorder(ctx.postEvents, 500);
     try {
       const payload = item.payload as JobPayload & { resultSchema?: object };
-      const out = await runHarnessJob(deps, item.id, payload, ctx.signal);
+      const out = await runHarnessJob(deps, item.id, payload, ctx.signal, rec);
       const usage = out.usage && { inputTokens: out.usage.inputTokens, outputTokens: out.usage.outputTokens, cacheReadTokens: out.usage.cacheReadTokens, cacheWriteTokens: out.usage.cacheWriteTokens, costUsd: out.usage.costUsd ?? 0 };
       // A job whose answer does not match its schema fails. It does not run again.
       const checked = checkJobResult(out.text, payload.resultSchema ?? {});
@@ -27,6 +30,8 @@ export function makeHandler(deps: JobDeps): Handler {
     } catch (e) {
       if (e instanceof HarnessFailure) return { state: e.code === "cancelled" ? "cancelled" : "failed", error: `${e.code}: ${e.message}` };
       throw e;
+    } finally {
+      await rec.close();
     }
   };
 }

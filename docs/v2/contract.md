@@ -231,3 +231,21 @@ A runtime that is not enrolled in Cloud reads its pools and agents from one JSON
 Checked with Claude Code 2.1.332: in Bedrock mode it sends `ANTHROPIC_CUSTOM_HEADERS` and `POST <base>/model/<model id, not encoded>/invoke-with-response-stream`. It also sends `GET <base>/inference-profiles` without the header; the gateway answers it `401`, and Claude Code goes on.
 
 **Subscription mode.** With `TONOMAN_INFERENCE=subscription` the harness gets the model name and, when the worker has one, `CLAUDE_CODE_OAUTH_TOKEN`. It gets nothing else. Its login folder is `$CLAUDE_CONFIG_DIR`, or `$HOME/.claude`, so a worker that is not root can write it.
+
+## Runs and traces (#369 in Tonoman Cloud)
+A run is one work item. Its trace is the `run_event` rows that the worker posted with `POST /v1/work/:id/events`. Traces stay in the runtime database.
+
+**Events the worker sends for a job.** `seq` counts from 1, so a retried post changes nothing. The worker joins text deltas, and sends a batch each 500 ms while the run goes on.
+| `kind` | `body` |
+|---|---|
+| `prompt` | `{text, model}`: what the harness was asked |
+| `text` | `{text}`: a piece of the model's answer |
+| `tool` | `{tool, text}`: a tool the harness used |
+| `usage` | tokens, cost and model: `{inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd, model, contextTokens, ...}` |
+| `done` | `{text, capped}`: the final answer |
+| `error` | `{message}` |
+
+**Routes.** Auth: the pool's app token. A pool sees only its own runs (others answer `404`).
+- `GET /v1/runs?limit=50&before=<ISO time>&state=&kind=&agent=`: newest first. Answers `{runs: [...], next}`. `next` is the `before` value for the next page, or `null`. `limit` is 1-200.
+- `GET /v1/runs/:id`: one run with its `events: [{seq, at, kind, body}]` in order.
+- A run: `{id, kind, agent, jobId, state, attempts, model, createdAt, startedAt, endedAt, tokens: {input, output, cacheRead, cacheWrite}, costUsd, error?}`. `state` is `queued | running | succeeded | failed | cancelled`. For a job, `id` is the job's `traceId`.
