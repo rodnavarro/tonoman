@@ -147,6 +147,17 @@ ALTER TABLE conversation ADD COLUMN session_epoch integer NOT NULL DEFAULT 0;
 CREATE UNIQUE INDEX work_one_queued_turn ON work (ref_id) WHERE kind = 'turn' AND state = 'queued';
 CREATE INDEX message_unread_idx ON message (conversation_id) WHERE turn_id IS NULL;`,
   },
+  {
+    id: "0004_cloud_link",
+    sql: `
+-- Where the push to Cloud stopped, per pool (docs/v2/contract.md, "Hop 2"): the last run_event id and the last run time sent.
+CREATE TABLE cloud_cursor (
+  pool_id text NOT NULL REFERENCES pool(id) ON DELETE CASCADE,
+  name text NOT NULL,
+  value text NOT NULL,
+  PRIMARY KEY (pool_id, name)
+);`,
+  },
 ];
 
 /** Runs the migrations that have not run yet. Safe to call from several processes. */

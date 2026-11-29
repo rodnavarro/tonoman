@@ -10,6 +10,8 @@ export interface PoolConfig {
   slots?: number;
   appTokenEnv?: string;
   workerTokenEnv?: string;
+  /** The variable that holds the one-time token from the Hub's enrol command. Used once, when the pool has no Cloud credential. */
+  cloudEnrolEnv?: string;
 }
 export interface AgentConfig {
   id: string;

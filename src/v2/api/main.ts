@@ -12,6 +12,8 @@ import { applyConfig, readConfig } from "./config";
 import { createJobRoutes, purgeOldJobs } from "../jobs/routes";
 import { createRunRoutes } from "../runs/routes";
 import { startScheduleTick } from "../queue/schedules";
+import { startCloudLink, enrolPools } from "../cloud/link";
+import { CloudClient } from "../cloud/client";
 
 export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const url = env.DATABASE_URL;
@@ -48,9 +50,20 @@ export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void
   // Each instance ticks. Two instances never make the same run (SKIP LOCKED).
   startScheduleTick(db, (l) => process.stderr.write(`${l}
 `));
+  // Hop 2: with TONOMAN_CLOUD_URL set, each pool that holds a Cloud credential pulls from Cloud.
+  // The runtime opens every connection. It needs no inbound port for this.
+  let stopLink = () => {};
+  const cloudUrl = env.TONOMAN_CLOUD_URL;
+  if (cloudUrl) {
+    const version = env.TONOMAN_VERSION ?? "dev";
+    const log = (l: string) => process.stderr.write(`${l}\n`);
+    if (env.TONOMAN_CONFIG) await enrolPools(db, cloudUrl, (await readConfig(env.TONOMAN_CONFIG)).pools, env, version).catch((e) => log(`cloud enrol: ${e}`));
+    stopLink = await startCloudLink(db, { sealKey: env.TONOMAN_SEAL_KEY, version, log }, (cred) => new CloudClient(cloudUrl, cred));
+  }
   await new Promise<void>((r) => srv.listen(port, "0.0.0.0", r));
   process.stdout.write(`runtime-api listening on ${port}\n`);
   const stop = () => {
+    stopLink();
     srv.closeAllConnections();
     srv.close(() => void db.end().then(() => process.exit(0)));
   };

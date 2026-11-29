@@ -117,6 +117,15 @@ Auth: the pool's Cloud credential (see Credentials). All calls go out from runti
 | `PUT /v1/pool/heartbeat` | the existing heartbeat, with `{version, workers, queued, running, freeSlots}` |
 | `POST /v1/runtime/traces/:requestId` | the answer to a trace request (below) |
 
+**Bodies and answers** (built in `src/v2/cloud/` here and `tonomancloud-api/src/runtime/link.ts` in Cloud):
+- `sync` answers `{version, roster, items}`. `roster` is `{agents: [...]}`, the same JSON Cloud serves a v1 worker at `/v1/system/roster`, one entry per agent with `guid`. It is `null` when `since` equals `version`. runtime-api stores each entry unchanged in `agent.config`. An item is `{id, kind, agentId, payload, createdAt}` with `kind` one of `chat | teams | skill_run | trace_request`. The item `id` is the message id (chat, teams) or the work id (skill_run), so an item sent twice is stored once.
+- `ack` takes `{items: [id]}` and answers `{acked: n}`. runtime-api acknowledges only the items it stored.
+- `events` takes `{agent, item, events: [{seq, kind, body}]}`. `seq` makes a retry safe.
+- `runs` takes `{runs: [{key, agent, conversation?, user?, kind, state, startedAt?, finishedAt?, tokensIn?, tokensOut?, costUsd?}]}`. `key` is the work id. Cloud updates a run by `key`. There is no message text.
+- `PUT /v1/pool/heartbeat` takes `{version, workers, queued, running, freeSlots}`.
+- A pool names an agent that is not its own: Cloud answers `404`.
+- Enrolment: a pool config entry may name `cloudEnrolEnv`, the variable that holds the one-time token from the Hub. At start, runtime-api exchanges it at `POST /v1/pool/enrol` and seals the credential in `sealed_credential` (name `cloud`) with `TONOMAN_SEAL_KEY` (64 hex characters). `TONOMAN_CLOUD_URL` turns the link on.
+
 **Traces stay in the runtime database.** To show one, the Hub asks Cloud. Cloud puts a trace request in the queue that `sync` answers, and the waiting long-poll returns at once. runtime-api answers with `POST /v1/runtime/traces/:requestId`. Cloud keeps no copy.
 
 ## Jobs an app starts and waits for (#381 in Tonoman Cloud)
