@@ -118,7 +118,7 @@ export async function enqueueMessage(db: Pool, m: NewMessage): Promise<Enqueued>
  * one waiting longest) into the turn and builds the turn's payload. A retry of a turn gets the same
  * payload and takes no more messages.
  */
-export async function claimNext(db: Pool, o: { poolId: string; workerId: string; kinds?: string[] }): Promise<Claimed | null> {
+export async function claimNext(db: Pool, o: { poolId: string; workerId: string; kinds?: string[]; claimLeaseSeconds?: number }): Promise<Claimed | null> {
   const w = await claimWork(db, o);
   if (!w || w.kind !== "turn") return w;
   const payload = await prepareTurn(db, w, o.workerId);

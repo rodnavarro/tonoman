@@ -2,7 +2,7 @@
 // at a time (docs/v2/contract.md, Seam 3). The instance that holds a Postgres advisory lock runs the
 // connector's `receive()` and queues each envelope. The other instances wait and try again. When the
 // holder stops or dies, Postgres frees the lock and a waiting instance takes it.
-import type { Pool, PoolClient } from "pg";
+import { Client, type Pool } from "pg";
 import type { Connector, Envelope } from "../../core/contracts";
 import { enqueueMessage } from "../queue/conversation";
 
@@ -42,11 +42,13 @@ export function startInboundReceiver(db: Pool, o: InboundOptions): InboundReceiv
     const attempt = new AbortController();
     const onStop = () => attempt.abort();
     stopAll.signal.addEventListener("abort", onStop, { once: true });
-    let c: PoolClient | undefined;
+    let c: Client | undefined;
     try {
-      c = await db.connect();
-      // A dead connection frees the lock in Postgres. This side must stop receiving too.
-      c.on("error", () => attempt.abort());
+      // The lock has its own connection, not one of the pool's: a holder keeps it as long as it holds the
+      // lock, and holders must not take the connections that the API's queries need.
+      c = new Client(db.options);
+      c.on("error", () => attempt.abort()); // a dead connection frees the lock in Postgres. This side must stop receiving too.
+      await c.connect();
       const got = (await c.query("SELECT pg_try_advisory_lock(hashtext($1)) AS ok", [o.lockKey])).rows[0].ok as boolean;
       if (!got) return;
       holding = true;
@@ -60,8 +62,8 @@ export function startInboundReceiver(db: Pool, o: InboundOptions): InboundReceiv
     } finally {
       holding = false;
       stopAll.signal.removeEventListener("abort", onStop);
-      // Close the connection, never return it to the pool: closing the session frees the lock.
-      c?.release(true);
+      // Closing the session frees the lock.
+      await c?.end().catch(() => {});
     }
   }
 

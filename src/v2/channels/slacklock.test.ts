@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { makeTestDb, type TestDb } from "../db/testdb";
 import type { Connector, Envelope } from "../../core/contracts";
 import { startInboundReceiver } from "./slacklock";
+import { Pool } from "pg";
 
 let t: TestDb;
 beforeAll(async () => { t = await makeTestDb("slacklock"); });
@@ -81,6 +82,17 @@ describe("inbound receiver under an advisory lock", () => {
     await until(() => !ra.holding() || rb.holding());
     expect(a.running()).toBe(0);
     await ra.stop(); await rb.stop();
+  });
+
+  it("holders do not use the pool's connections: N holders on a pool of N, a query still answers", async () => {
+    const small = new Pool({ connectionString: t.url, max: 3 });
+    const rs = [1, 2, 3].map((i) => startInboundReceiver(small, { ...opts, lockKey: `slack:pool${i}`, connector: fakeConnector().c }));
+    await until(() => rs.every((r) => r.holding()));
+    const started = Date.now();
+    await small.query("SELECT 1");
+    expect(Date.now() - started).toBeLessThan(1000);
+    await Promise.all(rs.map((r) => r.stop()));
+    await small.end();
   });
 
   it("a different key is a different lock", async () => {

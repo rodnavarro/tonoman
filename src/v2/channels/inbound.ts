@@ -21,18 +21,24 @@ interface Row {
   config: { config?: { channel?: string; slack?: { app_token?: string; bot_token?: string; allowed_users?: string[] } } };
 }
 
-/** PURE: the agents that take Slack messages and have both tokens. The tokens come from the agent's config, then the environment (as v1 reads them). */
+/**
+ * PURE: the agents that take Slack messages and have both tokens. The tokens come from the agent's config.
+ * The environment tokens (v1's `SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN`) go to ONE agent that has none. Given to
+ * two, they would open the same Socket Mode app twice, and Slack splits the events between the sockets.
+ */
 export function slackAgentsOf(rows: Row[], env: NodeJS.ProcessEnv): SlackAgent[] {
-  const out: SlackAgent[] = [];
-  for (const r of rows) {
+  const slack = rows.filter((r) => {
     const c = r.config?.config;
-    if (!c) continue; // a job-only agent
-    const channel = c.channel ?? (c.slack ? "slack" : undefined);
-    if (channel !== "slack") continue;
-    const appToken = c.slack?.app_token || env.SLACK_APP_TOKEN || "";
-    const botToken = c.slack?.bot_token || env.SLACK_BOT_TOKEN || "";
-    if (!appToken || !botToken) continue;
-    out.push({ id: r.id, poolId: r.pool_id, appToken, botToken, allowedUsers: c.slack?.allowed_users });
+    return c && (c.channel ?? (c.slack ? "slack" : undefined)) === "slack";
+  });
+  const own = (r: Row) => !!(r.config.config!.slack?.app_token && r.config.config!.slack?.bot_token);
+  const bare = slack.filter((r) => !own(r));
+  const useEnv = bare.length === 1 && !!env.SLACK_APP_TOKEN && !!env.SLACK_BOT_TOKEN;
+  const out: SlackAgent[] = [];
+  for (const r of slack) {
+    const s = r.config.config!.slack;
+    if (own(r)) out.push({ id: r.id, poolId: r.pool_id, appToken: s!.app_token!, botToken: s!.bot_token!, allowedUsers: s?.allowed_users });
+    else if (useEnv) out.push({ id: r.id, poolId: r.pool_id, appToken: env.SLACK_APP_TOKEN!, botToken: env.SLACK_BOT_TOKEN!, allowedUsers: s?.allowed_users });
   }
   return out;
 }
@@ -58,7 +64,7 @@ export function startSlackInbound(db: Pool, o: SlackInboundOptions): SlackInboun
   let stopped = false;
 
   const scan = async (): Promise<void> => {
-    const rows = (await db.query("SELECT id, pool_id, config FROM agent")).rows as Row[];
+    const rows = (await db.query("SELECT id, pool_id, config FROM agent WHERE enabled")).rows as Row[];
     const want = new Map(slackAgentsOf(rows, o.env).map((a) => [a.id, a]));
     for (const [id, cur] of receivers) {
       const a = want.get(id);

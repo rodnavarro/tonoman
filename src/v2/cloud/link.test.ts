@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { makeTestDb, type TestDb } from "../db/testdb";
 import { applyRoster, applyItem, pushEvents, pushRuns, loadOf, round, enrolPools, startCloudLink } from "./link";
+import { CloudError } from "./client";
+import { applyConfig } from "../api/config";
 import { seal, unseal } from "./seal";
 import type { CloudClient, SyncAnswer } from "./client";
 
@@ -8,7 +10,7 @@ let t: TestDb;
 beforeAll(async () => { t = await makeTestDb("cloudlink"); });
 afterAll(async () => { await t.drop(); });
 beforeEach(async () => {
-  for (const tb of ["sealed_credential", "schedule", "cloud_cursor", "run_event", "turn", "message", "job", "skill_run", "work", "conversation", "worker", "agent", "pool"]) await t.pool.query(`DELETE FROM ${tb}`);
+  for (const tb of ["job", "sealed_credential", "schedule", "cloud_cursor", "run_event", "turn", "message", "job", "skill_run", "work", "conversation", "worker", "agent", "pool"]) await t.pool.query(`DELETE FROM ${tb}`);
   await t.pool.query("INSERT INTO pool (id, name) VALUES ('p1','one'), ('p2','two')");
 });
 
@@ -34,8 +36,8 @@ describe("applyRoster", () => {
     expect(await applyRoster(t.pool, "p1", { agents: [agent({ model: "m2" })] })).toBe(1);
     expect((await t.pool.query("SELECT config_version FROM agent WHERE id = 'nova'")).rows[0].config_version).toBe(2);
   });
-  it("does not take over an agent of another pool", async () => {
-    await applyRoster(t.pool, "p1", { agents: [agent()] });
+  it("does not take over an agent of the standalone file, whichever pool names it", async () => {
+    await applyConfig(t.pool, { pools: [{ name: "p1" }], agents: [{ id: "nova", pool: "p1", instructions: "file", model: "m1" }] }, {}, undefined);
     await applyRoster(t.pool, "p2", { agents: [agent({ model: "other" })] });
     expect((await t.pool.query("SELECT pool_id, config->>'model' AS model FROM agent WHERE id = 'nova'")).rows[0]).toEqual({ pool_id: "p1", model: "m1" });
   });
@@ -54,7 +56,7 @@ describe("applyItem", () => {
   it("a skill_run item becomes a queued skill_run work item", async () => {
     await applyItem(t.pool, "p1", { id: ID(2), kind: "skill_run", agentId: "nova", payload: { skill: "recap" }, createdAt: "" }, noTrace);
     const w = (await t.pool.query("SELECT kind, state, payload FROM work WHERE id = $1", [ID(2)])).rows[0];
-    expect(w).toEqual({ kind: "skill_run", state: "queued", payload: { skill: "recap", agentId: "nova" } });
+    expect(w).toEqual({ kind: "skill_run", state: "queued", payload: { body: "run-skill", input: { skill: "recap", agent: "nova" }, agentId: "nova" } });
   });
   it("a trace request is answered from run_event, and another pool's run is not found", async () => {
     await t.pool.query("INSERT INTO work (id, kind, pool_id) VALUES ($1, 'turn', 'p1')", [ID(3)]);
@@ -87,7 +89,7 @@ describe("pushes", () => {
       "INSERT INTO work (id, kind, pool_id, ref_id, state, started_at, ended_at, usage) VALUES ($1,'turn','p1','c1','done', now(), now(), '{\"inputTokens\":10,\"outputTokens\":5,\"costUsd\":0.01}')",
       [ID(7)],
     );
-    await t.pool.query("INSERT INTO run_event (work_id, seq, kind, body) VALUES ($1, 1, 'text', '{}'), ($1, 2, 'done', '{}')", [ID(7)]);
+    await t.pool.query("INSERT INTO run_event (work_id, seq, kind, body) VALUES ($1, 1, 'reply', '{}'), ($1, 2, 'error', '{}')", [ID(7)]);
     const runs: any[][] = [];
     const evs: any[][] = [];
     expect(await pushRuns(t.pool, "p1", { runs: async (r) => void runs.push(r) })).toBe(1);
@@ -162,5 +164,144 @@ describe("startCloudLink", () => {
     stop();
     expect(calls).toBeGreaterThanOrEqual(1);
     expect(calls).toBeLessThanOrEqual(3);
+  });
+});
+
+const turnWork = async (id: string, conv: string, channel: string, agent: string, pool = "p1") => {
+  await t.pool.query("INSERT INTO conversation (id, agent_id, pool_id, channel) VALUES ($1,$2,$3,$4) ON CONFLICT (id) DO NOTHING", [conv, agent, pool, channel]);
+  await t.pool.query("INSERT INTO work (id, kind, pool_id, ref_id, state, started_at, ended_at) VALUES ($1,'turn',$2,$3,'done', now(), now())", [id, pool, conv]);
+};
+const ev = (work: string, seq: number, kind: string, body: object = {}) => t.pool.query("INSERT INTO run_event (work_id, seq, kind, body) VALUES ($1,$2,$3,$4)", [work, seq, kind, JSON.stringify(body)]);
+
+describe("TRACES-STAY-HOME: what is pushed to Cloud", () => {
+  it("sends only the reply and error events of Hub chat: a Slack turn, a job and a skill run send nothing", async () => {
+    await turnWork(ID(40), "hub:nova:ann", "hub", "nova");
+    await turnWork(ID(41), "C123:ts", "slack", "nova");
+    await t.pool.query("INSERT INTO work (id, kind, pool_id, state) VALUES ($1,'job','p1','done'), ($2,'skill_run','p1','done')", [ID(42), ID(43)]);
+    await t.pool.query("INSERT INTO job (id, pool_id, agent_id, idempotency_key, request_hash, work_id) VALUES ('j1','p1','nova','k','h',$1)", [ID(42)]);
+    for (const w of [ID(40), ID(41), ID(42), ID(43)]) {
+      await ev(w, 1, "prompt", { text: "SECRET PROMPT" });
+      await ev(w, 2, "tool", { output: "SECRET TOOL OUTPUT" });
+      await ev(w, 3, "reply", { op: "send", id: "r", text: "answer" });
+    }
+    await ev(ID(40), 4, "error", { message: "failed" });
+    const calls: any[][] = [];
+    await pushEvents(t.pool, "p1", { events: async (a, i, e, c) => void calls.push([a, i, e, c]) });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![1]).toBe(ID(40));
+    expect(calls[0]![2].map((e: any) => e.kind)).toEqual(["reply", "error"]);
+    expect(JSON.stringify(calls)).not.toContain("SECRET");
+    // The cursor moved past every scanned row: nothing is scanned again.
+    expect(await pushEvents(t.pool, "p1", { events: async () => { throw new Error("scanned again"); } })).toBe(0);
+  });
+});
+
+describe("one agent Cloud does not know does not wedge the link", () => {
+  it("skips what Cloud refuses with 404, sends the rest, and moves the cursor past both", async () => {
+    await turnWork(ID(50), "hub:nova:ann", "hub", "nova");
+    await turnWork(ID(51), "hub:ghost:ann", "hub", "ghost");
+    for (const w of [ID(50), ID(51)]) await ev(w, 1, "reply", { op: "send", id: "r", text: "x" });
+    const sent: string[] = [];
+    const client = {
+      events: async (agent: string) => { if (agent === "ghost") throw new CloudError(404, "events"); sent.push(agent); },
+      runs: async (runs: any[]) => { if (runs.every((r) => r.agent === "ghost")) throw new CloudError(404, "runs"); sent.push(...runs.map((r) => r.agent)); },
+    };
+    await pushEvents(t.pool, "p1", client);
+    await pushRuns(t.pool, "p1", client);
+    expect(sent).toEqual(["nova", "nova"]);
+    expect(await pushEvents(t.pool, "p1", { events: async () => { throw new Error("again"); } })).toBe(0);
+    expect(await pushRuns(t.pool, "p1", { runs: async () => { throw new Error("again"); } })).toBe(0);
+  });
+
+  it("keeps the cursor before a send that failed for another reason, and retries it", async () => {
+    await turnWork(ID(52), "hub:nova:ann", "hub", "nova");
+    await ev(ID(52), 1, "reply", { op: "send", id: "r", text: "x" });
+    await expect(pushEvents(t.pool, "p1", { events: async () => { throw new CloudError(500, "events"); } })).rejects.toThrow();
+    const got: string[] = [];
+    await pushEvents(t.pool, "p1", { events: async (a) => void got.push(a) });
+    expect(got).toEqual(["nova"]);
+  });
+
+  it("round does not throw when a push fails, and still returns the version", async () => {
+    await turnWork(ID(53), "hub:nova:ann", "hub", "nova");
+    await ev(ID(53), 1, "reply", { op: "send", id: "r", text: "x" });
+    const client = { sync: async () => ({ version: "v7", roster: null, items: [] }), ack: async () => ({}), runs: async () => { throw new CloudError(500, "runs"); }, events: async () => { throw new CloudError(500, "events"); }, trace: async () => ({}) } as unknown as CloudClient;
+    expect(await round(t.pool, "p1", client, "", 0)).toEqual({ version: "v7", unstored: 0 });
+  });
+
+  it("sends the heartbeat even when every round throws", async () => {
+    const key = "ab".repeat(32);
+    await t.pool.query("INSERT INTO sealed_credential (pool_id, name, sealed) VALUES ('p1','cloud',$1)", [seal("tpc_x", key)]);
+    let beats = 0;
+    const client = { sync: async () => { throw new Error("cloud down"); }, heartbeat: async () => void beats++ } as unknown as CloudClient;
+    const stop = await startCloudLink(t.pool, { sealKey: key, version: "t", heartbeatMs: 100 }, () => client);
+    await new Promise((r) => setTimeout(r, 450));
+    stop();
+    expect(beats).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe("the roster removes agents it no longer names", () => {
+  const cloudAgent = (guid: string, over: object = {}) => ({ guid, name: guid, ...over });
+  const state = async (id: string) => (await t.pool.query("SELECT pool_id, enabled, source, config_version FROM agent WHERE id = $1", [id])).rows[0];
+
+  it("disables a Cloud agent that left the roster, bumps the version, and brings it back when it returns", async () => {
+    await applyRoster(t.pool, "p1", { agents: [cloudAgent("a1"), cloudAgent("a2")] });
+    const v0 = (await t.pool.query("SELECT max(config_version)::int AS v FROM agent WHERE pool_id = 'p1'")).rows[0].v;
+    await applyRoster(t.pool, "p1", { agents: [cloudAgent("a1")] });
+    expect(await state("a2")).toMatchObject({ enabled: false, source: "cloud" });
+    expect((await t.pool.query("SELECT max(config_version)::int AS v FROM agent WHERE pool_id = 'p1'")).rows[0].v).toBeGreaterThan(v0);
+    await applyRoster(t.pool, "p1", { agents: [cloudAgent("a1"), cloudAgent("a2")] });
+    expect(await state("a2")).toMatchObject({ enabled: true });
+  });
+
+  it("never disables an agent that comes from the standalone file, and the file does not take a Cloud agent", async () => {
+    await applyConfig(t.pool, { pools: [{ name: "p1" }], agents: [{ id: "filebot", pool: "p1", instructions: "hi" }] }, {}, undefined);
+    await applyRoster(t.pool, "p1", { agents: [cloudAgent("a1")] });
+    expect(await state("filebot")).toMatchObject({ enabled: true, source: "file" });
+    await applyRoster(t.pool, "p1", { agents: [cloudAgent("filebot", { model: "cloud-model" })] }); // a name clash: the file wins
+    expect((await t.pool.query("SELECT config FROM agent WHERE id = 'filebot'")).rows[0].config.instructions).toBe("hi");
+    await applyConfig(t.pool, { pools: [{ name: "p1" }], agents: [{ id: "a1", pool: "p1", instructions: "from file" }] }, {}, undefined);
+    expect((await t.pool.query("SELECT config FROM agent WHERE id = 'a1'")).rows[0].config.guid).toBe("a1"); // still Cloud's
+  });
+
+  it("a move between two pools of one runtime ends on the new pool, in either order", async () => {
+    await t.pool.query("INSERT INTO pool (id, name) VALUES ('p3','three') ON CONFLICT DO NOTHING");
+    for (const order of [["p1", "p3"], ["p3", "p1"]]) {
+      await t.pool.query("DELETE FROM agent WHERE id = 'mv'");
+      await applyRoster(t.pool, "p1", { agents: [cloudAgent("mv")] });
+      for (const pool of order) await applyRoster(t.pool, pool, { agents: pool === "p3" ? [cloudAgent("mv")] : [] });
+      expect(await state("mv")).toMatchObject({ pool_id: "p3", enabled: true });
+    }
+  });
+
+  it("a disabled agent takes no job and is not in the worker's roster", async () => {
+    await applyRoster(t.pool, "p1", { agents: [cloudAgent("a1")] });
+    await applyRoster(t.pool, "p1", { agents: [] });
+    const { rosterAgents, agentTakesJobs } = await import("../db/agents");
+    expect((await rosterAgents(t.pool, "p1")).map((a) => a.id)).not.toContain("a1");
+    expect(await agentTakesJobs(t.pool, "p1", "a1")).toBe(false);
+  });
+});
+
+describe("a Cloud skill_run item", () => {
+  it("becomes a skill_run work item of lane A's shape: body run-skill, with the agent in the input", async () => {
+    await applyItem(t.pool, "p1", { id: ID(60), kind: "skill_run", agentId: "nova", payload: { skill: "recap", week: "48" }, createdAt: "" }, async () => ({}));
+    const w = (await t.pool.query("SELECT payload FROM work WHERE id = $1", [ID(60)])).rows[0];
+    expect(w.payload).toMatchObject({ body: "run-skill", input: { agent: "nova", skill: "recap", week: "48" } });
+  });
+});
+
+describe("TONOMAN_SEAL_KEY", () => {
+  it("startCloudLink fails at once when a sealed credential exists and the key is missing or wrong", async () => {
+    await t.pool.query("INSERT INTO sealed_credential (pool_id, name, sealed) VALUES ('p1','cloud',$1)", [seal("tpc_x", "ab".repeat(32))]);
+    const make = () => ({}) as CloudClient;
+    await expect(startCloudLink(t.pool, { sealKey: undefined, version: "t" }, make)).rejects.toThrow(/TONOMAN_SEAL_KEY/);
+    await expect(startCloudLink(t.pool, { sealKey: "cd".repeat(32), version: "t" }, make)).rejects.toThrow();
+  });
+
+  it("enrolPools throws without the key, and stores nothing", async () => {
+    await expect(enrolPools(t.pool, "https://cloud.example", [{ name: "p1", cloudEnrolEnv: "ENROL_X" }], { ENROL_X: "tpe_t" }, "1", async () => "tpc_cred")).rejects.toThrow(/TONOMAN_SEAL_KEY/);
+    expect((await t.pool.query("SELECT count(*)::int AS n FROM sealed_credential")).rows[0].n).toBe(0);
   });
 });

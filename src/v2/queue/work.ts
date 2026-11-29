@@ -4,6 +4,13 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 
 export const LEASE_SECONDS = 30;
+/**
+ * How long a NEW claim holds an item, until the worker's first heartbeat makes it the full lease. A poll whose client is
+ * gone can still win a claim (its connection looks open until the close is noticed, and a write to a closed socket still
+ * succeeds), so a claim must be confirmed. A worker sends its first heartbeat about a second after it takes an item.
+ * Ten seconds leaves room for a busy machine, and is three times shorter than waiting out the lease.
+ */
+export const CLAIM_LEASE_SECONDS = 10;
 export const MAX_ATTEMPTS = 3;
 
 export type WorkState = "queued" | "running" | "done" | "cancelled" | "failed";
@@ -71,7 +78,7 @@ export async function failExhausted(db: Pool, poolId?: string): Promise<number> 
  * Claims the oldest work item of the pool that is queued, or running with a lease that
  * ran out. One statement, so two workers never get the same item.
  */
-export async function claimWork(db: Pool, o: { poolId: string; workerId: string; kinds?: string[] }): Promise<Claimed | null> {
+export async function claimWork(db: Pool, o: { poolId: string; workerId: string; kinds?: string[]; claimLeaseSeconds?: number }): Promise<Claimed | null> {
   await failExhausted(db, o.poolId);
   const r = await db.query(
     `UPDATE work SET state = 'running', started_at = COALESCE(started_at, now()), lease_owner = $2, lease_until = now() + make_interval(secs => $3), attempts = attempts + 1
@@ -86,7 +93,7 @@ export async function claimWork(db: Pool, o: { poolId: string; workerId: string;
        ORDER BY created_at, id
        FOR UPDATE SKIP LOCKED LIMIT 1)
      RETURNING id, kind, attempts, lease_until, payload, ref_id`,
-    [o.poolId, o.workerId, LEASE_SECONDS, MAX_ATTEMPTS, o.kinds ?? null],
+    [o.poolId, o.workerId, o.claimLeaseSeconds ?? CLAIM_LEASE_SECONDS, MAX_ATTEMPTS, o.kinds ?? null],
   );
   const row = r.rows[0];
   if (!row) return null;

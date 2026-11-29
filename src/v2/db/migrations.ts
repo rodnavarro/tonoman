@@ -172,7 +172,15 @@ CREATE TABLE cloud_cursor (
 );`,
   },
   {
-    id: "0008_channel_ref",
+    id: "0009_agent_source",
+    sql: `
+-- Where an agent came from: 'file' (the standalone config file) or 'cloud' (the roster that sync pulls). The roster
+-- disables only 'cloud' agents that it no longer names. A disabled agent takes no job and is not in the worker roster.
+ALTER TABLE agent ADD COLUMN source text NOT NULL DEFAULT 'file';
+ALTER TABLE agent ADD COLUMN enabled boolean NOT NULL DEFAULT true;`,
+  },
+  {
+    id: "0010_channel_ref",
     sql: `
 -- How to address a reply on the channel (for Teams, the conversation reference of the inbound activity).
 ALTER TABLE conversation ADD COLUMN channel_ref jsonb;`,
