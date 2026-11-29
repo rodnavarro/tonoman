@@ -117,6 +117,9 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
   };
 
   return {
+    async adopt(agent: string, conversation: string, channelRef: unknown) {
+      (await current()).wired.get(agent)?.conn.adopt?.(conversation, channelRef);
+    },
     async admit(agent: string, env: Envelope) {
       const b = await current();
       const a = b.wired.get(agent);

@@ -16,6 +16,8 @@ import type { HandlerContext } from "./loop";
 export interface TurnRuntime {
   /** Runs the gates for one message. `null` when the agent is not in the roster. */
   admit(agent: string, env: Envelope): Promise<Admission | null>;
+  /** Gives the agent's connector the channel address that runtime-api saved with the conversation (Teams). Before any send. */
+  adopt?(agent: string, conversation: string, channelRef: unknown): Promise<void>;
   /**
    * Runs one turn. `session` is what the queue says: the key, and whether to resume it. `rec` records
    * the events of the work item (its trace, and the replies of a Hub chat); the caller closes it. Answers the usage of the turn, when there is one.
@@ -31,6 +33,7 @@ interface TurnPayload {
   agent: string;
   conversation: string;
   channel: string;
+  channelRef?: unknown;
   user: string | null;
   text: string;
   fromSystem?: boolean;
@@ -45,6 +48,7 @@ interface NoticePayload {
   agent: string;
   conversation: string;
   channel: string;
+  channelRef?: unknown;
   notice: "restart";
 }
 
@@ -65,6 +69,7 @@ export async function runTurnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerC
     // The Hub connector posts to the work item, so a notice runs in a context that names it.
     const rec = new EventRecorder(ctx.postEvents, 500);
     try {
+      if (n.channelRef) await rt.adopt?.(n.agent, n.conversation, n.channelRef);
       await runInTurn(contextFor(ctx.signal, item.id, rec), () => rt.postNotice({ agent: n.agent, conversation: n.conversation, channel: n.channel, text: RESTART_NOTE }));
     } finally {
       await rec.close();
@@ -88,6 +93,7 @@ async function turnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext, re
   const signal = AbortSignal.any([ctx.signal, timeout]);
   // The gates may answer in the channel, and the Hub connector posts to the work item: they run in the turn's context too.
   const turnCtx = contextFor(signal, item.id, rec);
+  if (p.channelRef) await rt.adopt?.(p.agent, p.conversation, p.channelRef);
   const admission = await runInTurn(turnCtx, () => rt.admit(p.agent, env));
   if (!admission) return { state: "failed", error: `harness_error: no agent "${p.agent}" in the roster` };
   // A message the gates stopped starts no turn. The gate has said what it had to say in the channel.

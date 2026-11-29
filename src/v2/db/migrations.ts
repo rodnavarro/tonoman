@@ -162,6 +162,12 @@ CREATE TABLE cloud_cursor (
   PRIMARY KEY (pool_id, name)
 );`,
   },
+  {
+    id: "0007_channel_ref",
+    sql: `
+-- How to address a reply on the channel (for Teams, the conversation reference of the inbound activity).
+ALTER TABLE conversation ADD COLUMN channel_ref jsonb;`,
+  },
 ];
 
 /** Runs the migrations that have not run yet. Safe to call from several processes. */

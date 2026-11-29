@@ -3,6 +3,7 @@
 // them, and pushes events, run summaries and the heartbeat. The runtime opens every connection.
 import type { Pool } from "pg";
 import { enqueueMessage } from "../queue/conversation";
+import { teamsInbound } from "../channels/teams";
 import type { CloudClient, SyncAnswer } from "./client";
 import { enrol } from "./client";
 import { seal, unseal } from "./seal";
@@ -30,14 +31,18 @@ export async function applyItem(db: Pool, poolId: string, item: Item, answerTrac
   if ((item.kind === "chat" || item.kind === "teams") && item.agentId) {
     // The item id is the message id. Cloud may send an item again before the ack: the second insert is refused.
     if ((await db.query("SELECT 1 FROM message WHERE id = $1", [item.id])).rowCount) return true;
+    // A Teams item carries the raw activity: the text, the sender and the reply address come from it.
+    const teams = item.kind === "teams" ? teamsInbound((p.activity ?? {}) as never) : null;
+    if (item.kind === "teams" && !teams) return true; // typing, a member added: nothing to answer, nothing to keep
     await enqueueMessage(db, {
       id: item.id,
-      conversationId: String(p.conversationId ?? `${item.kind}:${item.agentId}:${p.userId ?? ""}`),
+      conversationId: teams?.conversationId ?? String(p.conversationId ?? `${item.kind}:${item.agentId}:${p.userId ?? ""}`),
       agentId: item.agentId,
       poolId,
       channel: item.kind === "chat" ? "hub" : "teams",
-      userId: p.userId ? String(p.userId) : undefined,
-      text: String(p.text ?? ""),
+      channelRef: teams?.channelRef,
+      userId: teams?.userId ?? (p.userId ? String(p.userId) : undefined),
+      text: teams?.text ?? String(p.text ?? ""),
     });
     return true;
   }

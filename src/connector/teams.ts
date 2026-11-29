@@ -130,6 +130,23 @@ export class TeamsWebhook {
   }
 }
 
+/** PURE: the conversation reference of an inbound activity (teams-conversation-reference), or null when it has none. */
+export function convRefOf(activity: TeamsActivity, defaultTenant: string): ConvRef | null {
+  const conv = activity.conversation;
+  const serviceUrl = activity.serviceUrl;
+  if (!conv?.id || !serviceUrl) return null;
+  return {
+    serviceUrl: serviceUrl.endsWith("/") ? serviceUrl : serviceUrl + "/",
+    conversationId: conv.id,
+    conversationType: conv.conversationType || "personal",
+    fromId: activity.from?.id || "",
+    fromAad: activity.from?.aadObjectId || "",
+    botId: activity.recipient?.id || "",
+    channelId: activity.channelId || "msteams",
+    tenantId: conv.tenantId || activity.channelData?.tenant?.id || defaultTenant,
+  };
+}
+
 /** What we capture from an inbound activity to address a reply later
  * (teams-conversation-reference). */
 export interface ConvRef {
@@ -315,21 +332,16 @@ export class TeamsConnector implements Connector {
 
   /** Captures + stores the conversationReference for a conversation (teams-conversation-reference). */
   captureRef(activity: TeamsActivity): ConvRef | null {
-    const conv = activity.conversation;
-    const serviceUrl = activity.serviceUrl;
-    if (!conv?.id || !serviceUrl) return null;
-    const ref: ConvRef = {
-      serviceUrl: serviceUrl.endsWith("/") ? serviceUrl : serviceUrl + "/",
-      conversationId: conv.id,
-      conversationType: conv.conversationType || "personal",
-      fromId: activity.from?.id || "",
-      fromAad: activity.from?.aadObjectId || "",
-      botId: activity.recipient?.id || "",
-      channelId: activity.channelId || "msteams",
-      tenantId: conv.tenantId || activity.channelData?.tenant?.id || this.o.tenantId,
-    };
-    this.refs.set(ref.conversationId, ref);
+    const ref = convRefOf(activity, this.o.tenantId);
+    if (ref) this.refs.set(ref.conversationId, ref);
     return ref;
+  }
+
+  /** Takes a conversation reference that another process captured (the v2 runtime-api saves it with the
+   *  conversation), so this connector can reply without having seen the inbound activity. */
+  adopt(conversation: string, ref: unknown): void {
+    const r = ref as ConvRef | null | undefined;
+    if (r && typeof r.serviceUrl === "string" && typeof r.conversationId === "string") this.refs.set(conversation, r);
   }
 
   reply(conversation: string, opts?: { stream?: boolean }): Reply {

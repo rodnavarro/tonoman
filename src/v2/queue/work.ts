@@ -59,7 +59,7 @@ export async function failExhausted(db: Pool, poolId?: string): Promise<number> 
     await db.query(
       `INSERT INTO work (id, kind, pool_id, ref_id, payload)
        SELECT gen_random_uuid()::text, 'notice', w.pool_id, c.id,
-              jsonb_build_object('conversation', c.id, 'agent', c.agent_id, 'channel', c.channel, 'notice', 'restart')
+              jsonb_build_object('conversation', c.id, 'agent', c.agent_id, 'channel', c.channel, 'channelRef', c.channel_ref, 'notice', 'restart')
        FROM work w JOIN conversation c ON c.id = w.ref_id WHERE w.id = ANY($1)`,
       [turns],
     );
