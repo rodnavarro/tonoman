@@ -192,9 +192,10 @@ describe("a turn on the worker", () => {
 
   it("the adopt, the gates, the turn and the notice of one item all run inside one scope of the runtime", async () => {
     let open = 0, scopes = 0;
+    const channels: string[] = [];
     const inside: boolean[] = [];
     const { rt } = runtime({
-      scope: async (fn) => { scopes++; open++; try { return await fn(); } finally { open--; } },
+      scope: async (channel, fn) => { scopes++; open++; channels.push(channel); try { return await fn(); } finally { open--; } },
       adopt: async () => void inside.push(open > 0),
       admit: async () => (inside.push(open > 0), { admitted: true }),
       runTurn: async () => { inside.push(open > 0); throw new Error("boom"); },
@@ -207,6 +208,7 @@ describe("a turn on the worker", () => {
     await until(async () => inside.length === 4);
     expect(inside).toEqual([true, true, true, true]);
     expect(scopes).toBe(1);
+    expect(channels).toEqual(["slack"]); // the conversation's channel, which the item carries
     await stop();
   });
 

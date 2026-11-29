@@ -17,6 +17,7 @@ import { admit } from "../../worker/admit";
 import { scheduleSpecs, scheduleRows, factsFor } from "../../worker/schedulespec";
 import { dropWatch } from "../../worker/skills/drop-watch";
 import { queueConversation } from "../channels/keys";
+import { channelView } from "./channelview";
 import { makeItemScope } from "./itemscope";
 import { HubConnector } from "../channels/hub";
 import type { ApiClient } from "./client";
@@ -55,6 +56,8 @@ interface Built {
 export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, log: (s: string) => void = () => {}): Promise<TurnRuntime & SkillRuntime> {
   /** What the queue says about the session of the turn that is running. */
   const sessions = new AsyncLocalStorage<{ key: string; resume: boolean }>();
+  /** The channel of the work item that is running. */
+  const itemChannel = new AsyncLocalStorage<string>();
   /** The trace of the turn that is running. */
   const traces = new AsyncLocalStorage<{ rec: EventRecorder; tools: ToolTracker; state: { usage?: TurnUsage } }>();
   let built: Built | undefined;
@@ -67,7 +70,9 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     const only = new Set<string>();
     // The Hub chat is a channel of the v2 runtime only. Its replies are events of the turn's recorder.
     const hub = new HubConnector();
-    const wired = wire(cfg, only, { hub: () => hub });
+    const own = wire(cfg, only, { hub: () => hub });
+    // An agent answers each conversation through the connector of that conversation's channel (channelview.ts).
+    const wired = channelView(own, { hub }, () => itemChannel.getStore());
     const store = tokenstore.chooseStore(process.env, (name) => wired.get(name)?.cfg.guid);
     tokenstore.useStore(store);
     // The schedules a Skill needs are rows of the `schedule` table (the v2 home of v1's Temporal schedules). The
@@ -161,7 +166,7 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
   const { current, scope } = makeItemScope(refresh);
 
   return {
-    scope,
+    scope: (channel, fn) => scope(() => itemChannel.run(channel, fn)),
     async adopt(agent: string, conversation: string, channelRef: unknown) {
       (await current()).wired.get(agent)?.conn.adopt?.(conversation, channelRef);
     },

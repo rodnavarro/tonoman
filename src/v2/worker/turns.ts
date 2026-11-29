@@ -19,8 +19,9 @@ export interface TurnRuntime {
   admit(agent: string, env: Envelope): Promise<Admission | null>;
   /** Gives the agent's connector the channel address that runtime-api saved with the conversation (Teams). Before any send. */
   adopt?(agent: string, conversation: string, channelRef: unknown): Promise<void>;
-  /** Runs a whole work item with one built runtime, so a roster change in the middle does not swap the connectors. */
-  scope?<R>(fn: () => Promise<R>): Promise<R>;
+  /** Runs a whole work item with one built runtime, so a roster change in the middle does not swap the connectors.
+   *  `channel` is the conversation's channel: the agent answers through that channel's connector. */
+  scope?<R>(channel: string, fn: () => Promise<R>): Promise<R>;
   /**
    * Runs one turn. `session` is what the queue says: the key, and whether to resume it. `rec` records
    * the events of the work item (its trace, and the replies of a Hub chat); the caller closes it. Answers the usage of the turn, when there is one.
@@ -69,7 +70,8 @@ function contextFor(signal: AbortSignal, workId: string, events: EventRecorder):
 }
 
 export async function runTurnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext): Promise<WorkResult> {
-  return rt.scope ? rt.scope(() => runItem(rt, item, ctx)) : runItem(rt, item, ctx);
+  const channel = (item.payload as { channel?: string }).channel ?? "";
+  return rt.scope ? rt.scope(channel, () => runItem(rt, item, ctx)) : runItem(rt, item, ctx);
 }
 
 async function runItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext): Promise<WorkResult> {
