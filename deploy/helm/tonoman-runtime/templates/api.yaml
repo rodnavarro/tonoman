@@ -36,6 +36,9 @@ spec:
         app.kubernetes.io/component: api
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/config.yaml") . | sha256sum }}
+        {{- if .Values.database.caBundle.pem }}
+        checksum/db-ca: {{ .Values.database.caBundle.pem | sha256sum }}
+        {{- end }}
     spec:
       serviceAccountName: {{ .Values.api.serviceAccount.name }}
       securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000 }

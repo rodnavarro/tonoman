@@ -68,3 +68,33 @@ describe.skipIf(!hasHelm)("runtime chart: the database CA bundle", () => {
     for (const d of worker) expect(d).not.toContain("NODE_EXTRA_CA_CERTS");
   });
 });
+
+describe.skipIf(!hasHelm)("runtime chart: the worker probe", () => {
+  const tag = ["--set", "image.tag=x"];
+  const workers = (out: string) => out.split("---").filter((d) => d.includes("kind: Deployment") && d.includes("-worker-"));
+
+  it("probes the alive file, which is on a per-pod folder and never on the shared homes volume", () => {
+    const out = render([...tag, "--set", "worker.homes.existingClaim=shared"]);
+    const w = workers(out);
+    expect(w.length).toBeGreaterThan(0);
+    for (const d of w) {
+      expect(d).toContain("livenessProbe");
+      expect(d).toMatch(/"--alive", "90"/);
+      expect(d).toContain("TONOMAN_ALIVE_FILE, value: /tmp/tonoman-alive");
+      expect(d).toMatch(/name: tmp\r?\n\s+emptyDir/);
+    }
+  });
+
+  it("can be turned off, and the max age can be set", () => {
+    expect(workers(render([...tag, "--set", "worker.liveness.enabled=false"])).join("")).not.toContain("livenessProbe");
+    expect(workers(render([...tag, "--set", "worker.liveness.aliveMaxAgeSeconds=120"])).join("")).toMatch(/"--alive", "120"/);
+  });
+
+  it("checks the database certificate fully, and restarts runtime-api when the CA text changes", () => {
+    const es = ["--set", "externalSecrets.storeRef.name=s", "--set", "externalSecrets.database.enabled=true", "--set", "externalSecrets.database.remoteKey=k"];
+    expect(render([...tag, ...es])).toContain("sslmode=verify-full");
+    const sum = (pem: string) => render([...tag, "--set", `database.caBundle.pem=${pem}`]).match(/checksum\/db-ca: (\w+)/)?.[1];
+    expect(sum("AAA")).toBeTruthy();
+    expect(sum("AAA")).not.toBe(sum("BBB"));
+  });
+});
