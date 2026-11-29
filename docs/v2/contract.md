@@ -36,7 +36,8 @@ export interface TurnContext {
   heartbeat(note?: unknown): void;
   readonly cancellationSignal: AbortSignal;
   readonly cancelled: Promise<never>; // rejects when the signal aborts
-  readonly workId?: string; // the v2 work item of the turn. Only the v2 worker sets it. The Hub connector reads it.
+  readonly workId?: string; // the v2 work item of the turn. Only the v2 worker sets it.
+  readonly events?: { emit(kind: "reply", body: Record<string, unknown>): void }; // the work item's event recorder. Only the v2 worker sets it. The Hub connector emits its replies here.
 }
 export function currentTurn(): TurnContext; // AsyncLocalStorage; falls back to Temporal's Context in v1
 export function runInTurn<T>(ctx: TurnContext, fn: () => Promise<T>): Promise<T>;
@@ -53,7 +54,7 @@ Today `src/worker/worker.ts` runs these steps between a received message and `si
 - The worker posts a turn's reply to the channel itself, with the connector's send side, as v1 does (`conn.reply(...)`). This is safe: `SlackConnector` opens its socket only in `receive()`, and the worker never calls `receive()`.
 - runtime-api holds only the inbound side of a channel: the Slack socket, the Teams relay and the Hub messages.
 - The Hub is a connector like the others: `src/v2/channels/hub.ts`. Its `reply()` posts the turn's events to runtime-api (`POST /v1/work/:id/events`). runtime-api sends them to Cloud.
-- A Hub reply event has `kind: "reply"` and no `seq`: runtime-api numbers it from 1000000, after the trace's events (`POST /v1/work/:id/events` accepts events with no `seq`). Its body is `{op: "send"|"update"|"finalize", id, conversation, text}`; `id` is the message in the reply, counted from 1. The worker runs the gates, the turn and the notices inside `runInTurn` with `workId` set, so the connector knows which work item to post to.
+- A Hub reply is an event of the turn: `kind: "reply"`, body `{op: "send"|"update"|"finalize", id, conversation, text}` (`id` counts the messages of the reply from 1). The Hub connector emits it into the turn's own recorder (`TurnContext.events`), so it shares one `seq` with the trace's events, and a retry stays safe. The worker makes one recorder for each work item, and runs the gates, the turn and the notices inside `runInTurn` with `workId` and `events` set.
 - Slack: `src/v2/channels/slacklock.ts`. A runtime-api instance takes a Postgres advisory lock (`hashtext(lockKey)`, on its own connection) and only the holder runs `receive()` and calls `enqueueMessage`. The others retry every 5 s and take over when the lock frees.
 
 ## The runtime database (`tonoman_runtime`), owned by lane A
@@ -275,3 +276,5 @@ A run is one work item. Its trace is the `run_event` rows that the worker posted
 - Sessions: the queue owns them. The turn code asks for a session by its v1 key. The worker answers from the payload: the id comes from `sessionKey` (a hash of it, in the shape of a UUID), and `isNew` is `!resume`.
 - A `notice` item: the worker posts `RESTART_NOTE` (`src/turnfailure.ts`) to the conversation through the agent's connector, and ends the item `done`.
 - Not yet: `skill_run` items, and filling the `schedule` table.
+
+**Events of a turn.** A turn posts the same kinds as a job, through the same recorder: `prompt` (the whole prompt the harness got), `text`, `tool`, `usage`, `done`, `error`. For Claude Code, a `tool` event has `{tool, input, output, isError, inputCut, outputCut}`: one event for each call, made when the tool answers (a call that never answers is recorded at the end, with `output: null`). Input and output are cut at 8,000 characters. For another harness, a `tool` event has `{tool, input: <preview>, output: null}`. A turn shows in `GET /v1/runs` with `kind: "turn"` and the agent from its payload. Its `usage` is the usage of the turn.

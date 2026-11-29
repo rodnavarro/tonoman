@@ -1,12 +1,17 @@
 // The trace of a run, as the worker sends it: neutral events (docs/v2/contract.md, `run_event`),
 // numbered from 1 so that a retried post changes nothing. Text deltas are joined, so the trace holds
 // a few text events, not one per token.
-export type EventKind = "text" | "tool" | "done" | "error" | "usage" | "prompt";
+export type EventKind = "text" | "tool" | "done" | "error" | "usage" | "prompt" | "reply";
 
 export interface PostedEvent {
   seq: number;
   kind: EventKind;
   body: Record<string, unknown>;
+}
+
+/** The usage of a run as the work result and the run list show it. */
+export function toRunUsage(u: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd?: number }) {
+  return { inputTokens: u.inputTokens, outputTokens: u.outputTokens, cacheReadTokens: u.cacheReadTokens, cacheWriteTokens: u.cacheWriteTokens, costUsd: u.costUsd ?? 0 };
 }
 
 export class EventRecorder {

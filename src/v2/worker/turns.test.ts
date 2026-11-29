@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { makeTestDb, type TestDb } from "../db/testdb";
 import { createApi, hashToken } from "../api/server";
+import { createRunRoutes } from "../runs/routes";
 import { claimNext } from "../queue/conversation";
 import { ApiClient } from "./client";
 import { runWorkerLoop } from "./loop";
@@ -20,7 +21,7 @@ const H = { authorization: `Bearer ${WORKER}`, "content-type": "application/json
 
 beforeAll(async () => {
   t = await makeTestDb("turns");
-  srv = createApi({ db: t.pool });
+  srv = createApi({ db: t.pool, extraRoutes: [createRunRoutes(t.pool)] });
   await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
   base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
 });
@@ -32,7 +33,7 @@ afterAll(async () => {
 beforeEach(async () => {
   vi.spyOn(console, "log").mockImplementation(() => {});
   for (const tb of ["run_event", "message", "turn", "work", "conversation", "worker", "agent", "pool"]) await t.pool.query(`DELETE FROM ${tb}`);
-  await t.pool.query("INSERT INTO pool (id, name, token_hash) VALUES ('p1','one',$1)", [hashToken(WORKER)]);
+  await t.pool.query("INSERT INTO pool (id, name, token_hash, app_token_hash) VALUES ('p1','one',$1,$2)", [hashToken(WORKER), hashToken("app-token")]);
   await t.pool.query(`INSERT INTO agent (id, pool_id, config) VALUES ('bot','p1','{"instructions":"x","config":{"channel":"slack"}}')`);
 });
 
@@ -102,7 +103,7 @@ describe("a turn on the worker", () => {
     await send({ text: "second" });
     await ready();
     await until(async () => calls.turns.length === 2);
-    expect(calls.turns[1].session).toEqual({ key: "C1#U1", resume: true });
+    expect(calls.turns[1].session).toMatchObject({ key: "C1#U1", resume: true });
     await stop();
   });
 
@@ -176,6 +177,52 @@ describe("a turn on the worker", () => {
     await until(async () => (await t.pool.query("SELECT state FROM work WHERE id='n1'")).rows[0].state === "done");
     expect(calls.notices[0]).toEqual({ agent: "bot", conversation: "C1", channel: "slack", text: RESTART_NOTE });
     await stop();
+  });
+});
+
+describe("the trace of a turn", () => {
+  it("shows in the runs as kind turn, with its agent, its events in order, and its usage", async () => {
+    const usage = { inputTokens: 40, outputTokens: 9, cacheReadTokens: 3, cacheWriteTokens: 1, costUsd: 0.02 };
+    const { rt } = runtime({
+      runTurn: async (_input, session) => {
+        session.rec.emit("prompt", { text: "the prompt", model: null });
+        session.rec.emit("tool", { tool: "Read", input: { file_path: "a" }, output: "contents", isError: false });
+        session.rec.emit("text", { text: "the answer" });
+        session.rec.emit("done", { text: "the answer" });
+        return { usage };
+      },
+    });
+    const stop = startWorker(rt);
+    await send({ text: "question" });
+    await ready();
+    await until(async () => (await turnState())?.state === "done");
+    await stop();
+    const app = { authorization: "Bearer app-token" };
+    const list = await (await fetch(base + "/v1/runs", { headers: app })).json();
+    expect(list.runs).toHaveLength(1);
+    expect(list.runs[0]).toMatchObject({ kind: "turn", agent: "bot", state: "succeeded", tokens: { input: 40, output: 9 }, costUsd: 0.02 });
+    const run = await (await fetch(base + "/v1/runs/" + list.runs[0].id, { headers: app })).json();
+    expect(run.events.map((e: { kind: string }) => e.kind)).toEqual(["prompt", "tool", "text", "done"]);
+    expect(run.events[1].body).toMatchObject({ tool: "Read", output: "contents" });
+    expect((await (await fetch(base + "/v1/runs?agent=bot&kind=turn", { headers: app })).json()).runs).toHaveLength(1);
+  });
+
+  it("a channel's reply events and the trace's events share one seq, in order", async () => {
+    const { rt } = runtime({
+      runTurn: async (_input, session) => {
+        session.rec.emit("text", { text: "thinking" });
+        currentTurn().events!.emit("reply", { op: "send", id: "1", conversation: "C1", text: "hi" });
+        session.rec.emit("done", { text: "hi" });
+        currentTurn().events!.emit("reply", { op: "finalize", id: "1", conversation: "C1", text: "hi" });
+      },
+    });
+    const stop = startWorker(rt);
+    await send({ text: "question" });
+    await ready();
+    await until(async () => (await turnState())?.state === "done");
+    await stop();
+    const rows = (await t.pool.query("SELECT seq, kind FROM run_event ORDER BY seq")).rows;
+    expect(rows).toEqual([{ seq: 1, kind: "text" }, { seq: 2, kind: "reply" }, { seq: 3, kind: "done" }, { seq: 4, kind: "reply" }]);
   });
 });
 

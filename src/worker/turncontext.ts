@@ -14,6 +14,8 @@ export interface TurnContext {
   readonly cancelled: Promise<never>;
   /** The id of the v2 work item this turn runs for. Only the v2 worker sets it; v1 never does. */
   readonly workId?: string;
+  /** The recorder of that work item's events. A channel (the Hub connector) emits its replies here, so they share one `seq` with the trace. */
+  readonly events?: { emit(kind: "reply", body: Record<string, unknown>): void };
 }
 
 const store = new AsyncLocalStorage<TurnContext>();

@@ -1,25 +1,12 @@
 // The Hub chat as a connector (docs/v2/contract.md, Seam 3). Inbound Hub messages do not come here:
 // Cloud queues them and runtime-api pulls them with `sync`. This is the send side. The worker calls
 // `reply()` as it does for any channel, and each send, edit or final text becomes a `reply` event on
-// the turn's work item (`POST /v1/work/:id/events`). runtime-api sends the events to Cloud, and Cloud
+// the turn's event recorder (the same one as the trace, so they share one `seq`). runtime-api sends the events to Cloud, and Cloud
 // streams them to the Hub.
 import type { Connector, Envelope, Reply } from "../../core/contracts";
-import { currentTurn } from "../../worker/turncontext";
-
-/** An event without a seq: runtime-api numbers it after the trace's events. */
-export interface HubEvent {
-  kind: "reply";
-  body: { op: "send" | "update" | "finalize"; id: string; conversation: string; text: string };
-}
-
-export interface HubOptions {
-  /** Posts events to the work item. The v2 worker gives `ApiClient.events`. */
-  post(workId: string, events: HubEvent[]): Promise<unknown>;
-}
+import { currentTurn, type TurnContext } from "../../worker/turncontext";
 
 export class HubConnector implements Connector {
-  constructor(private readonly o: HubOptions) {}
-
   name(): string {
     return "hub";
   }
@@ -30,18 +17,19 @@ export class HubConnector implements Connector {
   }
 
   reply(conversation: string): Reply {
-    const workId = currentTurn().workId;
-    if (!workId) throw new Error("the Hub connector needs a v2 work item: reply() was called outside a turn");
-    return new HubReply(this.o, workId, conversation);
+    const events = currentTurn().events;
+    if (!events) throw new Error("the Hub connector needs a v2 work item: reply() was called outside a turn");
+    return new HubReply(events, conversation);
   }
 }
 
 class HubReply implements Reply {
   private n = 0;
-  constructor(private readonly o: HubOptions, private readonly workId: string, private readonly conversation: string) {}
+  constructor(private readonly events: NonNullable<TurnContext["events"]>, private readonly conversation: string) {}
 
-  private post(op: HubEvent["body"]["op"], id: string, text: string): Promise<unknown> {
-    return this.o.post(this.workId, [{ kind: "reply", body: { op, id, conversation: this.conversation, text } }]);
+  /** The recorder batches and sends it, in order, with the trace's events. */
+  private async post(op: "send" | "update" | "finalize", id: string, text: string): Promise<void> {
+    this.events.emit("reply", { op, id, conversation: this.conversation, text });
   }
   async send(text: string): Promise<string> {
     const id = String(++this.n);

@@ -1,17 +1,19 @@
 import { describe, it, expect } from "vitest";
-import { HubConnector, type HubEvent } from "./hub";
+import { HubConnector } from "./hub";
 import { runInTurn, type TurnContext } from "../../worker/turncontext";
 
-const ctx = (workId?: string): TurnContext => ({ heartbeat() {}, cancellationSignal: new AbortController().signal, cancelled: new Promise<never>(() => {}), workId });
-function make() {
-  const posted: { workId: string; events: HubEvent[] }[] = [];
-  const hub = new HubConnector({ post: async (workId, events) => void posted.push({ workId, events }) });
-  return { hub, posted };
-}
+type Emitted = { kind: string; body: Record<string, unknown> };
+const ctx = (events?: Emitted[]): TurnContext => ({
+  heartbeat() {},
+  cancellationSignal: new AbortController().signal,
+  cancelled: new Promise<never>(() => {}),
+  workId: "w1",
+  events: events && { emit: (kind, body) => void events.push({ kind, body }) },
+});
 
 describe("HubConnector", () => {
   it("is the hub channel and receives nothing itself (Cloud's sync brings the messages)", async () => {
-    const { hub } = make();
+    const hub = new HubConnector();
     expect(hub.name()).toBe("hub");
     const ac = new AbortController();
     const seen: unknown[] = [];
@@ -21,36 +23,33 @@ describe("HubConnector", () => {
     expect(seen).toEqual([]);
   });
 
-  it("posts send, update and finalize to the turn's work item as reply events", async () => {
-    const { hub, posted } = make();
-    await runInTurn(ctx("w1"), async () => {
+  it("emits send, update and finalize as reply events of the turn's recorder", async () => {
+    const hub = new HubConnector();
+    const out: Emitted[] = [];
+    await runInTurn(ctx(out), async () => {
       const r = hub.reply("conv1");
       expect(r.canEdit()).toBe(true);
       const id = await r.send("he");
       await r.update(id, "hello");
       await r.finalize(id, "hello there");
     });
-    expect(posted.every((p) => p.workId === "w1")).toBe(true);
-    const events = posted.flatMap((p) => p.events);
-    expect(events.map((e) => e.kind)).toEqual(["reply", "reply", "reply"]);
-    expect(events.map((e) => e.body)).toEqual([
-      { op: "send", id: "1", conversation: "conv1", text: "he" },
-      { op: "update", id: "1", conversation: "conv1", text: "hello" },
-      { op: "finalize", id: "1", conversation: "conv1", text: "hello there" },
+    expect(out).toEqual([
+      { kind: "reply", body: { op: "send", id: "1", conversation: "conv1", text: "he" } },
+      { kind: "reply", body: { op: "update", id: "1", conversation: "conv1", text: "hello" } },
+      { kind: "reply", body: { op: "finalize", id: "1", conversation: "conv1", text: "hello there" } },
     ]);
   });
 
   it("a second message of the same reply gets the next id", async () => {
-    const { hub } = make();
-    await runInTurn(ctx("w1"), async () => {
+    const hub = new HubConnector();
+    await runInTurn(ctx([]), async () => {
       const r = hub.reply("c");
       expect(await r.send("a")).toBe("1");
       expect(await r.send("b")).toBe("2");
     });
   });
 
-  it("refuses to reply in a turn that has no work item", async () => {
-    const { hub } = make();
-    await expect(runInTurn(ctx(), async () => hub.reply("c"))).rejects.toThrow(/work item/);
+  it("refuses to reply in a turn that has no recorder", async () => {
+    await expect(runInTurn(ctx(), async () => new HubConnector().reply("c"))).rejects.toThrow(/work item/);
   });
 });

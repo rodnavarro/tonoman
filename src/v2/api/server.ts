@@ -124,17 +124,10 @@ export function createApi(opts: ApiOptions): http.Server {
         return r ? json(200, r) : err(409, "lease_lost", "this worker no longer owns the item");
       }
       if (what === "events") {
-        const evs = Array.isArray(body) ? (body as { seq?: number; kind: string; body?: unknown }[]) : null;
+        const evs = Array.isArray(body) ? (body as { seq: number; kind: string; body?: unknown }[]) : null;
         if (!evs) return err(400, "bad_request", "send an array of events");
         for (const e of evs) {
-          // An event without a seq gets the next number from 1000000 up. The worker's trace numbers its own
-          // events from 1; a channel's reply events (the Hub connector) do not, so they never meet them.
-          await db.query(
-            `INSERT INTO run_event (work_id, seq, kind, body)
-             VALUES ($1, COALESCE($2::int, (SELECT GREATEST(max(seq), 999999) + 1 FROM run_event WHERE work_id = $1)), $3, $4)
-             ON CONFLICT (work_id, seq) DO NOTHING`,
-            [id, e.seq ?? null, e.kind, JSON.stringify(e.body ?? {})],
-          );
+          await db.query("INSERT INTO run_event (work_id, seq, kind, body) VALUES ($1,$2,$3,$4) ON CONFLICT (work_id, seq) DO NOTHING", [id, e.seq, e.kind, JSON.stringify(e.body ?? {})]);
         }
         const r = await heartbeatWork(db, id, workerId);
         return r ? json(200, r) : err(409, "lease_lost", "this worker no longer owns the item");

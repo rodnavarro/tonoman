@@ -3,20 +3,24 @@
 // A turn goes: the gates (`admit`), then the v1 turn code (`runTurn`) inside `runInTurn`, then the
 // result. The turn code is the same code v1 runs under Temporal. Here the cancel signal and the
 // heartbeat come from the worker's loop. A message that `admit` stops ends the item `done` with no turn.
-import type { Envelope } from "../../core/contracts";
+import type { Envelope, TurnUsage } from "../../core/contracts";
 import { failureReason, isNotLoggedInError, notLoggedInNotice, RESTART_NOTE } from "../../turnfailure";
 import { runInTurn, type TurnContext } from "../../worker/turncontext";
 import type { Admission } from "../../worker/admit";
 import type { NoticeInput, TurnInput } from "../../worker/activities";
 import type { WorkItem, WorkResult } from "./client";
+import { EventRecorder, toRunUsage } from "./events";
 import type { HandlerContext } from "./loop";
 
 /** What a turn needs from the worker's runtime. `createTurnRuntime` makes the real one. */
 export interface TurnRuntime {
   /** Runs the gates for one message. `null` when the agent is not in the roster. */
   admit(agent: string, env: Envelope): Promise<Admission | null>;
-  /** Runs one turn. `session` is what the queue says: the key, and whether to resume it. */
-  runTurn(input: TurnInput, session: { key: string; resume: boolean }): Promise<unknown>;
+  /**
+   * Runs one turn. `session` is what the queue says: the key, and whether to resume it. `rec` records
+   * the events of the work item (its trace, and the replies of a Hub chat); the caller closes it. Answers the usage of the turn, when there is one.
+   */
+  runTurn(input: TurnInput, session: { key: string; resume: boolean; rec: EventRecorder }): Promise<{ usage?: TurnUsage } | void>;
   postNotice(input: NoticeInput): Promise<void>;
 }
 
@@ -45,30 +49,45 @@ interface NoticePayload {
 }
 
 /** The context the turn code sees: no heartbeat of its own (the loop sends one each second), and the loop's cancel. */
-function contextFor(signal: AbortSignal, workId: string): TurnContext {
+function contextFor(signal: AbortSignal, workId: string, events: EventRecorder): TurnContext {
   const cancelled = new Promise<never>((_resolve, reject) => {
     const stop = () => reject(new Error("cancelled"));
     if (signal.aborted) stop();
     else signal.addEventListener("abort", stop, { once: true });
   });
   cancelled.catch(() => {}); // a turn that never listens must not end the process
-  return { heartbeat: () => {}, cancellationSignal: signal, cancelled, workId };
+  return { heartbeat: () => {}, cancellationSignal: signal, cancelled, workId, events };
 }
 
 export async function runTurnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext): Promise<WorkResult> {
   if (item.kind === "notice") {
     const n = item.payload as NoticePayload;
     // The Hub connector posts to the work item, so a notice runs in a context that names it.
-    await runInTurn(contextFor(ctx.signal, item.id), () => rt.postNotice({ agent: n.agent, conversation: n.conversation, channel: n.channel, text: RESTART_NOTE }));
+    const rec = new EventRecorder(ctx.postEvents, 500);
+    try {
+      await runInTurn(contextFor(ctx.signal, item.id, rec), () => rt.postNotice({ agent: n.agent, conversation: n.conversation, channel: n.channel, text: RESTART_NOTE }));
+    } finally {
+      await rec.close();
+    }
     return { state: "done" };
   }
 
+  // One recorder for the work item: the trace and the channel's replies share its numbers.
+  const rec = new EventRecorder(ctx.postEvents, 500);
+  try {
+    return await turnItem(rt, item, ctx, rec);
+  } finally {
+    await rec.close(); // a trace that did not arrive never fails the turn
+  }
+}
+
+async function turnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext, rec: EventRecorder): Promise<WorkResult> {
   const p = item.payload as TurnPayload;
   const env: Envelope = { channel: p.channel, conversation: p.conversation, user: p.user ?? "", text: p.text, mediaPaths: p.mediaPaths ?? [] };
   const timeout = AbortSignal.timeout(TURN_TIMEOUT_MS);
   const signal = AbortSignal.any([ctx.signal, timeout]);
   // The gates may answer in the channel, and the Hub connector posts to the work item: they run in the turn's context too.
-  const turnCtx = contextFor(signal, item.id);
+  const turnCtx = contextFor(signal, item.id, rec);
   const admission = await runInTurn(turnCtx, () => rt.admit(p.agent, env));
   if (!admission) return { state: "failed", error: `harness_error: no agent "${p.agent}" in the roster` };
   // A message the gates stopped starts no turn. The gate has said what it had to say in the channel.
@@ -86,9 +105,10 @@ export async function runTurnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerC
     drewOn: p.drewOn?.length ? p.drewOn : undefined,
   };
   try {
-    await runInTurn(turnCtx, () => rt.runTurn(input, { key: p.sessionKey, resume: p.resume }));
+    const ran = await runInTurn(turnCtx, () => rt.runTurn(input, { key: p.sessionKey, resume: p.resume, rec }));
+    const usage = ran && ran.usage ? toRunUsage(ran.usage) : undefined;
     // The turn code may end quietly after a cancel (it leaves the partial answer in the channel). It was still cancelled.
-    return ctx.signal.aborted ? { state: "cancelled" } : { state: "done" };
+    return ctx.signal.aborted ? { state: "cancelled", usage } : { state: "done", usage };
   } catch (e) {
     // Cancelled by a new message, `/stop` or a stop of the worker: the turn code already left what it
     // had said in the channel. Nothing more is owed.
