@@ -29,6 +29,13 @@ export interface NewMessage {
   drewOn?: string[];
 }
 
+/** A conversation key is the pool's own. Another pool named a key that exists in this one. */
+export class ConversationIdTaken extends Error {
+  constructor(readonly id: string) {
+    super(`the conversation "${id}" belongs to another pool`);
+  }
+}
+
 export type Enqueued =
   | { kind: "message"; messageId: string; steered: boolean }
   | { kind: "command"; command: "stop" | "new"; cancelledRunning: boolean };
@@ -75,12 +82,17 @@ export async function enqueueMessage(db: Pool, m: NewMessage): Promise<Enqueued>
   return inTransaction(db, async (c) => {
     // The upsert takes the conversation's row lock until the commit: two messages of one
     // conversation never run this at the same time.
-    await c.query(
+    // The key is the caller's choice (the channel's own id), so only the pool that made the conversation may change it
+    // or add to it. For another pool nothing is written, and nothing after this line runs: no message, no `/stop`.
+    const up = await c.query(
       `INSERT INTO conversation (id, agent_id, pool_id, channel, channel_ref) VALUES ($1, $2, $3, $4, $5)
        ON CONFLICT (id) DO UPDATE SET agent_id = excluded.agent_id, channel = excluded.channel,
-         channel_ref = COALESCE(excluded.channel_ref, conversation.channel_ref)`,
+         channel_ref = COALESCE(excluded.channel_ref, conversation.channel_ref)
+       WHERE conversation.pool_id = excluded.pool_id
+       RETURNING id`,
       [m.conversationId, m.agentId, m.poolId, m.channel, m.channelRef === undefined ? null : JSON.stringify(m.channelRef)],
     );
+    if (!up.rowCount) throw new ConversationIdTaken(m.conversationId);
 
     const command = COMMANDS[m.text.trim().toLowerCase()];
     if (command) {
