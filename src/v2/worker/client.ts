@@ -55,6 +55,11 @@ export class ApiClient {
     return (await (await this.call("POST", `/v1/work/${id}/heartbeat`, {})).json()) as { cancel: boolean };
   }
 
+  /** Sends trace events. The answer says whether the item was cancelled. */
+  async events(id: string, batch: { seq: number; kind: string; body: unknown }[]): Promise<{ cancel: boolean }> {
+    return (await (await this.call("POST", `/v1/work/${id}/events`, batch)).json()) as { cancel: boolean };
+  }
+
   async result(id: string, r: WorkResult): Promise<void> {
     await this.call("POST", `/v1/work/${id}/result`, r);
   }

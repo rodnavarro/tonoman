@@ -8,6 +8,7 @@ import type { TurnEvent, TurnRunner, TurnUsage } from "../../core/contracts";
 import { Runner } from "../../harness/claudecode";
 import { asUser, asTheUser, removeAsUser, type TurnUser } from "../../harness/launch";
 import { harnessEnvFor, type Inference } from "./harnessenv";
+import type { EventRecorder } from "./events";
 
 export interface JobPayload {
   /** The whole prompt: the agent's instructions, the request's, the input and the schema. */
@@ -62,7 +63,7 @@ async function workspace(id: string, user?: TurnUser): Promise<{ dir: string; re
   return { dir, remove: () => fs.rm(dir, { recursive: true, force: true }) };
 }
 
-export async function runHarnessJob(deps: JobDeps, id: string, p: JobPayload, signal: AbortSignal): Promise<HarnessOutput> {
+export async function runHarnessJob(deps: JobDeps, id: string, p: JobPayload, signal: AbortSignal, rec?: EventRecorder): Promise<HarnessOutput> {
   if (deps.inference !== "subscription" && !p.gatewayToken) throw new HarnessFailure("harness_error", "the work item has no gateway token");
   const env = harnessEnvFor({ inference: deps.inference, apiUrl: deps.apiUrl, gatewayToken: p.gatewayToken, model: p.model, oauthToken: process.env.CLAUDE_CODE_OAUTH_TOKEN });
   const runner = (deps.makeRunner ?? defaultRunner(deps.inference))(env);
@@ -74,9 +75,16 @@ export async function runHarnessJob(deps: JobDeps, id: string, p: JobPayload, si
   const stop = AbortSignal.any([signal, timer]);
   try {
     let done: TurnEvent | undefined;
+    rec?.emit("prompt", { text: p.prompt, model: p.model ?? null });
     for await (const ev of runner.run({ prompt: p.prompt, lean: true, model: p.model, cwd: ws.dir, ...(user ? { runAs: user } : {}) }, stop)) {
-      if (ev.kind === "done") done = ev;
-      else if (ev.kind === "error") {
+      if (ev.kind === "text" && ev.text) rec?.text(ev.text);
+      else if (ev.kind === "tool") rec?.emit("tool", { tool: ev.tool ?? "", text: ev.text ?? "" });
+      if (ev.kind === "done") {
+        done = ev;
+        if (ev.usage) rec?.emit("usage", { ...ev.usage });
+        rec?.emit("done", { text: ev.final ?? "", capped: ev.capped ?? false });
+      } else if (ev.kind === "error") {
+        rec?.emit("error", { message: ev.err?.message ?? "error" });
         if (signal.aborted) throw new HarnessFailure("cancelled", "the job was cancelled");
         if (timer.aborted) throw new HarnessFailure("timeout", `the job ran longer than ${timeoutMs / 1000} seconds`);
         throw new HarnessFailure("model_error", ev.err?.message ?? "the model returned an error");
