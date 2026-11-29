@@ -81,7 +81,7 @@ export async function runWorkerV2(env: NodeJS.ProcessEnv = process.env): Promise
       handler: makeHandler({ inference, apiUrl, turnUserUid }, turns),
       log: (l) => process.stderr.write(`worker: ${l}\n`),
       // The chart probes this file (`tonoman worker --v2 --alive <seconds>`).
-      onPoll: () => void touchAlive(alivePath(env)),
+      onAlive: () => void touchAlive(alivePath(env)),
     },
     ac.signal,
   );

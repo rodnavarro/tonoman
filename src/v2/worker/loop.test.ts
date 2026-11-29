@@ -133,3 +133,38 @@ describe("worker loop", () => {
     await w.done;
   });
 });
+
+describe("the liveness signal", () => {
+  /** Runs one item that takes `ms`, and returns when the worker said it was alive. */
+  async function aliveTimesDuring(ms: number, client: ApiClient) {
+    const times: number[] = [];
+    const ran = { from: 0, to: 0 };
+    await enqueueWork(t.pool, { kind: "job", poolId: "p1", payload: {} });
+    const ac = new AbortController();
+    const done = runWorkerLoop({ client, slots: 1, version: "t", pollWaitSeconds: 1, onAlive: () => times.push(Date.now()), handler: async () => { ran.from = Date.now(); await sleep(ms); ran.to = Date.now(); return { state: "done" }; } }, ac.signal);
+    await until(async () => (await t.pool.query("SELECT state FROM work")).rows[0].state === "done", 15_000);
+    ac.abort();
+    await done;
+    return { times, ran };
+  }
+
+  it("while a long job runs, the worker keeps saying it is alive (about each second)", async () => {
+    const { times } = await aliveTimesDuring(3200, new ApiClient(url, TOKEN));
+    // The poll that took the item, then a heartbeat each second until the job ends.
+    expect(times.length).toBeGreaterThanOrEqual(4);
+    const gaps = times.slice(1).map((x, i) => x - times[i]);
+    expect(Math.max(...gaps)).toBeLessThan(2000);
+  });
+
+  it("when the heartbeat cannot reach runtime-api, the worker does NOT say it is alive", async () => {
+    class DeafClient extends ApiClient {
+      override async heartbeat(): Promise<{ cancel: boolean }> {
+        throw new Error("runtime-api is not reachable");
+      }
+    }
+    const client = new DeafClient(url, TOKEN);
+    const { times, ran } = await aliveTimesDuring(2500, client);
+    // While the handler ran, the heartbeats failed, so nothing touched the signal: it went stale.
+    expect(times.filter((x) => x > ran.from && x < ran.to)).toEqual([]);
+  });
+});
