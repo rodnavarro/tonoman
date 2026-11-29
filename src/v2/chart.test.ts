@@ -1,0 +1,70 @@
+import { spawnSync } from "node:child_process";
+import * as path from "node:path";
+import { describe, expect, it } from "vitest";
+
+const chart = path.resolve(__dirname, "../../deploy/helm/tonoman-runtime");
+const hasHelm = spawnSync("helm", ["version", "--short"]).status === 0;
+
+/** `helm template` with the least values a release needs. */
+function render(extra: string[]): string {
+  const base = [
+    "template", "t", chart,
+    "--set", "database.existingSecret=db",
+    "--set", "inference.defaultModel=m",
+    "--set", "inference.bedrock.region=r",
+    "--set", "pools[0].name=default",
+    "--set", "pools[0].appTokenSecret=app",
+  ];
+  const r = spawnSync("helm", [...base, ...extra], { encoding: "utf8" });
+  if (r.status !== 0) throw new Error(r.stderr);
+  return r.stdout;
+}
+
+describe.skipIf(!hasHelm)("runtime chart: the image", () => {
+  const digest = "sha256:" + "a".repeat(64);
+
+  it("pins the image by digest when one is set, and the version label stays a valid label", () => {
+    const out = render(["--set", "image.tag=pr-31", "--set", `image.digest=${digest}`]);
+    expect(out).toContain(`image: ghcr.io/rodnavarro/tonoman:pr-31@${digest}`);
+    const labels = [...out.matchAll(/app\.kubernetes\.io\/version: "([^"]*)"/g)].map((m) => m[1]);
+    expect(labels.length).toBeGreaterThan(0);
+    for (const l of labels) expect(l).toMatch(/^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$/);
+  });
+
+  it("uses the tag alone when there is no digest", () => {
+    expect(render(["--set", "image.tag=v2.0.0"])).toMatch(/image: ghcr\.io\/rodnavarro\/tonoman:v2\.0\.0\r?\n/);
+  });
+
+  it("cuts a long tag to 63 characters for the label", () => {
+    const out = render(["--set", `image.tag=${"x".repeat(80)}`]);
+    expect(out).toContain(`app.kubernetes.io/version: "${"x".repeat(63)}"`);
+  });
+});
+
+describe.skipIf(!hasHelm)("runtime chart: the database CA bundle", () => {
+  const tag = ["--set", "image.tag=x"];
+  const pem = "-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----";
+
+  it("makes a ConfigMap from the PEM and gives runtime-api the mount and NODE_EXTRA_CA_CERTS", () => {
+    const out = render([...tag, "--set", `database.caBundle.pem=${pem}`]);
+    expect(out).toContain("name: t-db-ca");
+    expect(out).toContain('NODE_EXTRA_CA_CERTS, value: "/etc/tonoman-ca/ca.pem"');
+    expect(out).toContain("mountPath: /etc/tonoman-ca");
+  });
+
+  it("uses a ConfigMap that exists, and makes none itself", () => {
+    const out = render([...tag, "--set", "database.caBundle.configMap=rds-ca", "--set", "database.caBundle.key=bundle.pem"]);
+    expect(out).toContain('configMap: { name: "rds-ca" }');
+    expect(out).toContain('value: "/etc/tonoman-ca/bundle.pem"');
+    expect(out).not.toContain("t-db-ca");
+  });
+
+  it("adds nothing without a bundle, and never the worker", () => {
+    const none = render(tag);
+    expect(none).not.toContain("NODE_EXTRA_CA_CERTS");
+    const withCa = render([...tag, "--set", `database.caBundle.pem=${pem}`]);
+    const worker = withCa.split("---").filter((d) => d.includes("kind: Deployment") && d.includes("-worker-"));
+    expect(worker.length).toBeGreaterThan(0);
+    for (const d of worker) expect(d).not.toContain("NODE_EXTRA_CA_CERTS");
+  });
+});
