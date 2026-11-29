@@ -87,8 +87,9 @@ externalSecrets:
     sslmode: require
   internal:
     enabled: false
-    # A store entry with the keys listed under "internal" above.
-    remoteKey: ""
+    # Where each key listed under "internal" above comes from. One Secret, keys from any entries:
+    # - { secretKey: TONOMAN_GATEWAY_SECRET, remoteKey: <entry>, remoteProperty: <key in it> }
+    data: []
   poolToken:
     enabled: false
     # A store entry with the pool's app token under remoteProperty.
