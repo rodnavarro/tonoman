@@ -78,21 +78,23 @@ describe("the worker replies on an adopted reference", () => {
     }) as unknown as typeof fetch;
     return { f, calls };
   }
-  const connector = (f: typeof fetch) => new TeamsConnector({ appId: "app", appPassword: "secret", tenantId: "tenant-1", fetchImpl: f, validateToken: async () => true, workingCue: "none" });
+  const connector = (f: typeof fetch) => new TeamsConnector({ appId: "app", appPassword: "secret", tenantId: "tenant-1", fetchImpl: f, validateToken: async () => true, workingCue: "none", streamOnlyWhenAsked: true, notesAsTrace: true });
 
-  it("posts the answer to the saved serviceUrl", async () => {
+  it("posts the answer, and writes the trace card then edits it in place, at the saved serviceUrl", async () => {
     const bot = fakeBot();
     const c = connector(bot.f);
     c.adopt("a:1conv", teamsInbound(activity())!.channelRef);
     const r = c.reply("a:1conv", { stream: false });
+    // The worker's work log is a note: first a POST, then edits of the same activity (notesAsTrace).
+    const card = await r.note!(undefined, "🔧 Bash: ls");
+    await r.note!(card, "🔧 Bash: ls | 🔧 Read: a.ts");
     const id = await r.send("working on it");
     await r.finalize(id, "done");
-    const posts = bot.calls.filter((x) => x.url.includes("/activities"));
-    expect(posts[0].method).toBe("POST");
-    expect(posts[0].url).toBe("https://smba.trafficmanager.net/teams/v3/conversations/a%3A1conv/activities");
-    // The answer (send, then finalize) reached the saved serviceUrl. The trace card is a status activity of the same reply, so it uses the same address.
-    expect(posts.length).toBeGreaterThanOrEqual(2);
-    expect(posts.every((x) => x.url.startsWith("https://smba.trafficmanager.net/teams/v3/"))).toBe(true);
+    const acts = bot.calls.filter((x) => x.url.includes("/activities"));
+    expect(acts.every((x) => x.url.startsWith("https://smba.trafficmanager.net/teams/v3/conversations/a%3A1conv/activities"))).toBe(true);
+    expect(acts.slice(0, 2).map((x) => x.method)).toEqual(["POST", "PUT"]);
+    expect(acts[1].url.endsWith("/activities/act-1")).toBe(true);
+    expect(acts.length).toBeGreaterThanOrEqual(4);
   });
   it("without the reference the connector sends nothing (the failure this adoption removes)", async () => {
     const bot = fakeBot();
