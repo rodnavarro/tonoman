@@ -18,6 +18,8 @@ export interface NewMessage {
   agentId: string;
   poolId: string;
   channel: string;
+  /** How to address a reply on the channel. Saved with the conversation; the newest message wins. */
+  channelRef?: unknown;
   userId?: string;
   text: string;
   /** Paths of the files attached to the message. */
@@ -83,11 +85,12 @@ export async function enqueueMessage(db: Pool, m: NewMessage): Promise<Enqueued>
     // The key is the caller's choice (the channel's own id), so only the pool that made the conversation may change it
     // or add to it. For another pool nothing is written, and nothing after this line runs: no message, no `/stop`.
     const up = await c.query(
-      `INSERT INTO conversation (id, agent_id, pool_id, channel) VALUES ($1, $2, $3, $4)
-       ON CONFLICT (id) DO UPDATE SET agent_id = excluded.agent_id, channel = excluded.channel
+      `INSERT INTO conversation (id, agent_id, pool_id, channel, channel_ref) VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (id) DO UPDATE SET agent_id = excluded.agent_id, channel = excluded.channel,
+         channel_ref = COALESCE(excluded.channel_ref, conversation.channel_ref)
        WHERE conversation.pool_id = excluded.pool_id
        RETURNING id`,
-      [m.conversationId, m.agentId, m.poolId, m.channel],
+      [m.conversationId, m.agentId, m.poolId, m.channel, m.channelRef === undefined ? null : JSON.stringify(m.channelRef)],
     );
     if (!up.rowCount) throw new ConversationIdTaken(m.conversationId);
 
@@ -155,6 +158,7 @@ async function prepareTurn(db: Pool, w: Claimed, workerId: string): Promise<Reco
       conversation: conv.id,
       agent: conv.agent_id,
       channel: conv.channel,
+      channelRef: conv.channel_ref ?? undefined,
       user,
       text: msgs.map((x) => x.text).join("\n"),
       fromSystem: msgs.every((x) => x.from_system),

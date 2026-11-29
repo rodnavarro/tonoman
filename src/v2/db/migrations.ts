@@ -161,7 +161,32 @@ CREATE UNIQUE INDEX work_one_open_skill_run ON work ((payload->>'workflowId'))
   WHERE kind = 'skill_run' AND state IN ('queued','running') AND payload->>'workflowId' IS NOT NULL;`,
   },
   {
-    id: "0008_skill_run_index_per_pool",
+    id: "0007_cloud_link",
+    sql: `
+-- Where the push to Cloud stopped, per pool (docs/v2/contract.md, "Hop 2"): the last run_event id and the last run time sent.
+CREATE TABLE cloud_cursor (
+  pool_id text NOT NULL REFERENCES pool(id) ON DELETE CASCADE,
+  name text NOT NULL,
+  value text NOT NULL,
+  PRIMARY KEY (pool_id, name)
+);`,
+  },
+  {
+    id: "0009_agent_source",
+    sql: `
+-- Where an agent came from: 'file' (the standalone config file) or 'cloud' (the roster that sync pulls). The roster
+-- disables only 'cloud' agents that it no longer names. A disabled agent takes no job and is not in the worker roster.
+ALTER TABLE agent ADD COLUMN source text NOT NULL DEFAULT 'file';
+ALTER TABLE agent ADD COLUMN enabled boolean NOT NULL DEFAULT true;`,
+  },
+  {
+    id: "0010_channel_ref",
+    sql: `
+-- How to address a reply on the channel (for Teams, the conversation reference of the inbound activity).
+ALTER TABLE conversation ADD COLUMN channel_ref jsonb;`,
+  },
+  {
+    id: "0011_skill_run_index_per_pool",
     sql: `
 -- A workflow id is chosen by the caller, so it is only unique inside its pool. Another pool must not be able to
 -- block a run by choosing the same id.
