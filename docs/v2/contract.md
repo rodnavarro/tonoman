@@ -115,3 +115,68 @@ Auth: the pool's Cloud credential (see Credentials). All calls go out from runti
 | `POST /v1/runtime/traces/:requestId` | the answer to a trace request (below) |
 
 **Traces stay in the runtime database.** To show one, the Hub asks Cloud. Cloud puts a trace request in the queue that `sync` answers, and the waiting long-poll returns at once. runtime-api answers with `POST /v1/runtime/traces/:requestId`. Cloud keeps no copy.
+
+## Jobs an app starts and waits for (#381 in Tonoman Cloud)
+An app in the same install starts a job and reads its result. Nothing calls the app back.
+
+**Auth:** `Authorization: Bearer <pool credential>`. The credential names the pool. The app gets the token from its own secret. A job runs on that pool, and the app sees only that pool's jobs (others answer `404`).
+
+### `POST /v1/jobs`
+```json
+{
+  "agent": "categorize-bank-lines",
+  "input": { "any": "JSON value" },
+  "resultSchema": { "type": "object", "properties": {}, "required": [] },
+  "idempotencyKey": "app-chosen-unique-string",
+  "instructions": "optional text added after the agent's own instructions",
+  "timeoutSeconds": 300,
+  "metadata": { "optional": "object, given back as it is" }
+}
+```
+- `agent`: an agent id in the runtime's config. The agent's config holds its instructions and its model. Required.
+- `input`: any JSON value. The model gets it as JSON. Required.
+- `resultSchema`: a JSON Schema (draft 2020-12). The result must match it. Required.
+- `idempotencyKey`: 1–200 characters, unique per pool. Required.
+- `instructions`, `timeoutSeconds` (default 300, maximum 900), `metadata`: optional.
+
+**Answers:**
+- `202 {"id": "<job id>", "state": "queued", "createdAt": "<ISO time>"}`: a new job.
+- `200`, with the same body as `GET /v1/jobs/:id`: a job with this key already exists, and the request is the same. It does not run again.
+- `409 {"error": {"code": "idempotency_conflict", ...}}`: the key exists with a different request.
+- `400` (bad request, or `resultSchema` is not a valid schema), `401` (no or bad credential), `404` (`unknown_agent`), `413` (`too_large`).
+
+### `GET /v1/jobs/:id?wait=30`
+`wait` is 0–30 seconds. With `wait`, the answer comes when the job ends or when `wait` ends, whichever is first.
+```json
+{
+  "id": "<job id>",
+  "agent": "categorize-bank-lines",
+  "state": "queued | running | succeeded | failed | cancelled",
+  "attempts": 1,
+  "createdAt": "<ISO time>", "startedAt": "<ISO time or null>", "endedAt": "<ISO time or null>",
+  "result": { "only when state is succeeded": "matches resultSchema" },
+  "error": { "code": "schema_mismatch | timeout | model_error | harness_error | worker_lost | cancelled", "message": "text for a person" },
+  "usage": { "inputTokens": 0, "outputTokens": 0, "cacheReadTokens": 0, "cacheWriteTokens": 0, "costUsd": 0 },
+  "traceId": "<run id; GET /v1/runs/:traceId gives the trace>",
+  "metadata": {}
+}
+```
+- `error` is present only when `state` is `failed` or `cancelled`.
+- `worker_lost`: the job's worker stopped 3 times (the lease expired 3 times).
+
+### `POST /v1/jobs/:id/cancel`
+Cancels a queued or running job. Answers the job, as `GET` does.
+
+### How a job runs
+- One harness run (Claude Code), with the agent's instructions, the request's `instructions`, the input and the schema. No tools, unless the agent's config allows them.
+- The worker checks the model's answer against `resultSchema`. An answer that is not JSON, or does not match, fails the job with `schema_mismatch`. It does not retry.
+
+### Limits
+| What | Limit |
+|---|---|
+| `input` | 256 KiB of JSON |
+| `resultSchema` | 32 KiB |
+| `instructions` | 16 KiB |
+| `result` | 256 KiB |
+| `timeoutSeconds` | 300 by default, 900 at most |
+| A job and its result are kept | 7 days |
