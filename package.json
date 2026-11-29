@@ -27,6 +27,8 @@
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
+    "@types/pg": "^8.23.1",
+    "drizzle-kit": "^0.31.11",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0",
     "vitest": "^2.1.0"
@@ -40,6 +42,9 @@
     "@temporalio/common": "^1.21.0",
     "@temporalio/worker": "^1.21.0",
     "@temporalio/workflow": "^1.21.0",
-    "ical.js": "^2.2.1"
+    "ajv": "^8.20.0",
+    "drizzle-orm": "^0.45.4",
+    "ical.js": "^2.2.1",
+    "pg": "^8.23.1"
   }
 }

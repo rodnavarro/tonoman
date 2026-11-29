@@ -1,0 +1,147 @@
+// The runtime database migrations. Each entry runs once, in order, inside one
+// transaction. `migrate()` takes an advisory lock, so two runtime-api instances
+// can start together. Add a new entry at the end; never edit an old one.
+import type { Pool } from "pg";
+
+export const MIGRATIONS: { id: string; sql: string }[] = [
+  {
+    id: "0001_init",
+    sql: `
+CREATE TABLE pool (
+  id text PRIMARY KEY,
+  name text NOT NULL,
+  slots_cap integer NOT NULL DEFAULT 4,
+  token_hash text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE worker (
+  id text PRIMARY KEY,
+  pool_id text NOT NULL REFERENCES pool(id),
+  version text,
+  slots integer NOT NULL DEFAULT 1,
+  last_seen_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE agent (
+  id text PRIMARY KEY,
+  pool_id text NOT NULL REFERENCES pool(id),
+  config jsonb NOT NULL DEFAULT '{}',
+  config_version integer NOT NULL DEFAULT 1
+);
+CREATE TABLE conversation (
+  id text PRIMARY KEY,
+  agent_id text NOT NULL,
+  pool_id text NOT NULL,
+  channel text,
+  ready_at timestamptz,
+  lease_owner text,
+  lease_until timestamptz,
+  open_turn_id text
+);
+CREATE TABLE message (
+  id text PRIMARY KEY,
+  conversation_id text NOT NULL,
+  user_id text,
+  text text NOT NULL DEFAULT '',
+  media jsonb,
+  from_system boolean NOT NULL DEFAULT false,
+  received_at timestamptz NOT NULL DEFAULT now(),
+  turn_id text
+);
+CREATE TABLE turn (
+  id text PRIMARY KEY,
+  conversation_id text NOT NULL,
+  pool_id text NOT NULL,
+  user_id text,
+  state text NOT NULL DEFAULT 'queued',
+  attempts integer NOT NULL DEFAULT 0,
+  session_key text,
+  partial text,
+  error text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  started_at timestamptz,
+  ended_at timestamptz,
+  worker_id text
+);
+CREATE TABLE work (
+  id text PRIMARY KEY,
+  kind text NOT NULL,
+  pool_id text NOT NULL,
+  ref_id text,
+  state text NOT NULL DEFAULT 'queued',
+  lease_owner text,
+  lease_until timestamptz,
+  attempts integer NOT NULL DEFAULT 0,
+  cancel_requested boolean NOT NULL DEFAULT false,
+  payload jsonb NOT NULL DEFAULT '{}',
+  result jsonb,
+  usage jsonb,
+  error text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  ended_at timestamptz
+);
+CREATE INDEX work_claim_idx ON work (pool_id, state, lease_until);
+CREATE TABLE run_event (
+  id bigserial PRIMARY KEY,
+  work_id text NOT NULL,
+  seq integer NOT NULL,
+  at timestamptz NOT NULL DEFAULT now(),
+  kind text NOT NULL,
+  body jsonb NOT NULL DEFAULT '{}',
+  UNIQUE (work_id, seq)
+);
+CREATE TABLE schedule (
+  id text PRIMARY KEY,
+  agent_id text NOT NULL,
+  pool_id text NOT NULL,
+  skill text NOT NULL,
+  cron text NOT NULL,
+  tz text NOT NULL DEFAULT 'UTC',
+  next_run_at timestamptz,
+  last_work_id text,
+  enabled boolean NOT NULL DEFAULT true
+);
+CREATE TABLE skill_run (
+  id text PRIMARY KEY,
+  schedule_id text,
+  agent_id text NOT NULL,
+  skill text NOT NULL,
+  state text NOT NULL DEFAULT 'queued',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  ended_at timestamptz
+);
+CREATE TABLE sealed_credential (
+  pool_id text NOT NULL,
+  name text NOT NULL,
+  sealed bytea NOT NULL,
+  PRIMARY KEY (pool_id, name)
+);`,
+  },
+];
+
+/** Runs the migrations that have not run yet. Safe to call from several processes. */
+export async function migrate(pool: Pool): Promise<string[]> {
+  const c = await pool.connect();
+  const ran: string[] = [];
+  try {
+    await c.query("SELECT pg_advisory_lock(7236001)");
+    await c.query("CREATE TABLE IF NOT EXISTS schema_migration (id text PRIMARY KEY, at timestamptz NOT NULL DEFAULT now())");
+    const done = new Set((await c.query("SELECT id FROM schema_migration")).rows.map((r) => r.id as string));
+    for (const m of MIGRATIONS) {
+      if (done.has(m.id)) continue;
+      await c.query("BEGIN");
+      try {
+        await c.query(m.sql);
+        await c.query("INSERT INTO schema_migration (id) VALUES ($1)", [m.id]);
+        await c.query("COMMIT");
+      } catch (e) {
+        await c.query("ROLLBACK");
+        throw e;
+      }
+      ran.push(m.id);
+    }
+  } finally {
+    await c.query("SELECT pg_advisory_unlock(7236001)").catch(() => {});
+    c.release();
+  }
+  return ran;
+}

@@ -120,7 +120,7 @@ const RESOURCES: Record<string, Resource> = {
 };
 
 export type Resolved =
-  | { kind: "up" | "worker" | "down" | "auth" | "version" | "help" | "logs" | "runtime" | "sync" }
+  | { kind: "up" | "worker" | "api" | "down" | "auth" | "version" | "help" | "logs" | "runtime" | "sync" }
   | { kind: "get" | "create" | "delete" | "set" | "open" | "close"; resource: Resource }
   | { kind: "backend"; agent: string; mode?: string }
   | { kind: "learn"; args: string[] }
@@ -148,6 +148,9 @@ export function resolveCommand(argv: string[]): Resolved {
       // `tonoman worker` â€” same connectors and harness as `up`, with Temporal between the message
       // and the turn, so a turn survives a restart and can be interrupted rather than raced.
       return { kind: "worker" };
+    case "api":
+      // `tonoman api` — runtime v2's HTTP server (docs/v2/contract.md). It owns the runtime database.
+      return { kind: "api" };
     case "down":
       return { kind: "down" };
     case "auth":
@@ -1003,6 +1006,9 @@ async function main(): Promise<void> {
     case "worker":
       echoEnv(env);
       await runWorker(cfgPath, env);
+      return;
+    case "api":
+      await (await import("./v2/api/main")).runApi();
       return;
     case "down":
       echoEnv(env);

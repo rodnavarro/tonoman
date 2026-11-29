@@ -1,0 +1,125 @@
+// The work queue: plain SQL functions over a `pg` pool. A worker claims one work item
+// at a time with FOR UPDATE SKIP LOCKED. A lease says who owns the item and until when.
+import { randomUUID } from "node:crypto";
+import type { Pool } from "pg";
+
+export const LEASE_SECONDS = 30;
+export const MAX_ATTEMPTS = 3;
+
+export type WorkState = "queued" | "running" | "done" | "cancelled" | "failed";
+
+export interface WorkRow {
+  id: string;
+  kind: string;
+  poolId: string;
+  refId: string | null;
+  state: WorkState;
+  attempts: number;
+  payload: unknown;
+  result: unknown;
+  usage: unknown;
+  error: string | null;
+  leaseOwner: string | null;
+  cancelRequested: boolean;
+  createdAt: Date;
+  endedAt: Date | null;
+}
+
+export interface Claimed {
+  id: string;
+  kind: string;
+  attempt: number;
+  leaseUntil: Date;
+  payload: unknown;
+  refId: string | null;
+}
+
+/** Adds a work item to the queue and returns its id. */
+export async function enqueueWork(db: Pool, w: { kind: string; poolId: string; payload: unknown; refId?: string; id?: string }): Promise<string> {
+  const id = w.id ?? randomUUID();
+  await db.query("INSERT INTO work (id, kind, pool_id, ref_id, payload) VALUES ($1, $2, $3, $4, $5)", [id, w.kind, w.poolId, w.refId ?? null, JSON.stringify(w.payload ?? {})]);
+  return id;
+}
+
+/** Ends the items whose lease ran out for the last time. Returns how many it ended. */
+export async function failExhausted(db: Pool, poolId?: string): Promise<number> {
+  const r = await db.query(
+    `UPDATE work SET state = 'failed', error = 'worker_lost', ended_at = now(), lease_owner = NULL
+     WHERE state = 'running' AND lease_until < now() AND attempts >= $1 AND ($2::text IS NULL OR pool_id = $2)`,
+    [MAX_ATTEMPTS, poolId ?? null],
+  );
+  return r.rowCount ?? 0;
+}
+
+/**
+ * Claims the oldest work item of the pool that is queued, or running with a lease that
+ * ran out. One statement, so two workers never get the same item.
+ */
+export async function claimWork(db: Pool, o: { poolId: string; workerId: string; kinds?: string[] }): Promise<Claimed | null> {
+  await failExhausted(db, o.poolId);
+  const r = await db.query(
+    `UPDATE work SET state = 'running', lease_owner = $2, lease_until = now() + make_interval(secs => $3), attempts = attempts + 1
+     WHERE id = (
+       SELECT id FROM work
+       WHERE pool_id = $1 AND attempts < $4 AND cancel_requested = false
+         AND ($5::text[] IS NULL OR kind = ANY($5))
+         AND (state = 'queued' OR (state = 'running' AND lease_until < now()))
+       ORDER BY created_at, id
+       FOR UPDATE SKIP LOCKED LIMIT 1)
+     RETURNING id, kind, attempts, lease_until, payload, ref_id`,
+    [o.poolId, o.workerId, LEASE_SECONDS, MAX_ATTEMPTS, o.kinds ?? null],
+  );
+  const row = r.rows[0];
+  if (!row) return null;
+  return { id: row.id, kind: row.kind, attempt: row.attempts, leaseUntil: row.lease_until, payload: row.payload, refId: row.ref_id };
+}
+
+/** Extends the lease of the owner. Returns null when the worker no longer owns the item. */
+export async function heartbeatWork(db: Pool, id: string, workerId: string): Promise<{ cancel: boolean } | null> {
+  const r = await db.query(
+    `UPDATE work SET lease_until = now() + make_interval(secs => $3)
+     WHERE id = $1 AND lease_owner = $2 AND state = 'running' AND lease_until >= now()
+     RETURNING cancel_requested`,
+    [id, workerId, LEASE_SECONDS],
+  );
+  const row = r.rows[0];
+  return row ? { cancel: row.cancel_requested } : null;
+}
+
+/** Stores the end state of an item. Only the owner can do it. Returns false for anyone else. */
+export async function finishWork(
+  db: Pool,
+  id: string,
+  workerId: string,
+  r: { state: "done" | "cancelled" | "failed"; result?: unknown; usage?: unknown; error?: string },
+): Promise<boolean> {
+  const q = await db.query(
+    `UPDATE work SET state = $3, result = $4, usage = $5, error = $6, ended_at = now(), lease_owner = NULL
+     WHERE id = $1 AND lease_owner = $2 AND state = 'running'`,
+    [id, workerId, r.state, r.result === undefined ? null : JSON.stringify(r.result), r.usage === undefined ? null : JSON.stringify(r.usage), r.error ?? null],
+  );
+  return (q.rowCount ?? 0) > 0;
+}
+
+/** Cancels an item. A queued item ends at once. A running item learns it on its next heartbeat. */
+export async function cancelWork(db: Pool, id: string): Promise<void> {
+  await db.query(
+    `UPDATE work SET
+       cancel_requested = true,
+       state = CASE WHEN state = 'queued' THEN 'cancelled' ELSE state END,
+       ended_at = CASE WHEN state = 'queued' THEN now() ELSE ended_at END
+     WHERE id = $1 AND state IN ('queued', 'running')`,
+    [id],
+  );
+}
+
+export async function getWork(db: Pool, id: string): Promise<WorkRow | null> {
+  const r = await db.query("SELECT * FROM work WHERE id = $1", [id]);
+  const x = r.rows[0];
+  if (!x) return null;
+  return {
+    id: x.id, kind: x.kind, poolId: x.pool_id, refId: x.ref_id, state: x.state, attempts: x.attempts, payload: x.payload,
+    result: x.result, usage: x.usage, error: x.error, leaseOwner: x.lease_owner, cancelRequested: x.cancel_requested,
+    createdAt: x.created_at, endedAt: x.ended_at,
+  };
+}
