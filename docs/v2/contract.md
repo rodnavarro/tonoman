@@ -67,6 +67,8 @@ All ids are text (UUID or the channel's own key). All times are `timestamptz`.
 - `schedule (id, agent_id, pool_id, skill, cron, tz, next_run_at, last_work_id, enabled)`
 - `skill_run (id, schedule_id null, agent_id, skill, state, created_at, ended_at)`
 - `sealed_credential (pool_id, name, sealed bytea)`
+- `cloud_cursor (pool_id, name, value)`: where the push to Cloud stopped (`events`: the last `run_event` id scanned; `runs`: the last run time sent).
+- `agent` also has `source` (`file` or `cloud`: where it came from) and `enabled` (false when the Cloud roster no longer names a `cloud` agent).
 
 ## Queue rules (lane A; each rule has a test on a real Postgres)
 - **Enqueue a message:** one transaction, serialized per conversation. It upserts `conversation`, inserts `message`, sets `ready_at = least(now() + 1.5 s, first_unread_at + 8 s)`, and makes sure the conversation has one queued `turn` work item (`ref_id` = the conversation id; at most one queued per conversation).
@@ -117,6 +119,27 @@ Auth: the pool's Cloud credential (see Credentials). All calls go out from runti
 | `POST /v1/runtime/runs` | run summaries: agent, conversation, user, state, times, tokens, cost. No message text. |
 | `PUT /v1/pool/heartbeat` | the existing heartbeat, with `{version, workers, queued, running, freeSlots}` |
 | `POST /v1/runtime/traces/:requestId` | the answer to a trace request (below) |
+
+**Bodies and answers** (built in `src/v2/cloud/` here and `tonomancloud-api/src/runtime/link.ts` in Cloud):
+- `sync` answers `{version, roster, items}`. `roster` is `{agents: [...]}`, the same JSON Cloud serves a v1 worker at `/v1/system/roster`, one entry per agent with `guid`. It is `null` when `since` equals `version`. runtime-api stores each entry unchanged in `agent.config`. An item is `{id, kind, agentId, payload, createdAt}` with `kind` one of `chat | teams | skill_run | trace_request`. The item `id` is the message id (chat, teams) or the work id (skill_run), so an item sent twice is stored once.
+- `ack` takes `{items: [id]}` and answers `{acked: n}`. runtime-api acknowledges only the items it stored.
+- `events` takes `{agent, item, events: [{seq, kind, body}]}`. `seq` makes a retry safe.
+- `runs` takes `{runs: [{key, agent, conversation?, user?, kind, state, startedAt?, finishedAt?, tokensIn?, tokensOut?, costUsd?}]}`. `key` is the work id. Cloud updates a run by `key`. There is no message text.
+- `PUT /v1/pool/heartbeat` takes `{version, workers, queued, running, freeSlots}`.
+- A pool names an agent that is not its own: Cloud answers `404`.
+- Enrolment: a pool config entry may name `cloudEnrolEnv`, the variable that holds the one-time token from the Hub. At start, runtime-api exchanges it at `POST /v1/pool/enrol` and seals the credential in `sealed_credential` (name `cloud`) with `TONOMAN_SEAL_KEY` (64 hex characters). `TONOMAN_CLOUD_URL` turns the link on.
+
+**Schedules (read only).** The Hub shows the runtime schedules. The source of a schedule is the agent's skills in Cloud; runtime-api fills its `schedule` table from the roster. Like a trace, the Hub asks: Cloud queues an item `schedules_request` `{requestId}` and runtime-api answers with `POST /v1/runtime/traces/:requestId` and `{schedules: [{id, agent, skill, cron, tz, nextRunAt, lastRunAt, lastState, enabled}]}`. Cloud keeps no copy.
+
+**One cloud-api process (until #380).** The waiting `sync` polls, the pending trace and schedule requests, and the Hub's SSE listeners live in the memory of one cloud-api process. With two or more replicas, a reply that reaches another replica never reaches an open stream, and a wake-up on another replica reaches a waiting poll only at its 5 s recheck. #380 solves this with Postgres LISTEN/NOTIFY. Until then, run one cloud-api replica.
+
+**What a runtime keeps at home, and what it sends.**
+- `events` carries only the answer of a Hub chat: events of kind `reply` and `error`, of a conversation whose channel is `hub`. The prompt, the tool calls and their output stay in the runtime and are asked for through a trace request. Events of a Slack or Teams turn, a job or a skill run are not sent. A run summary (`runs`) is sent for every run.
+- One refusal does not stop the link. A call that Cloud answers with `404` (for example an agent that is not that pool's in Cloud) is skipped and the cursor moves past it. Any other failure keeps the cursor before the failed group and is tried again at the next round. The heartbeat has its own timer, every 30 s, and does not depend on a round succeeding.
+- The roster is the truth for agents that came from Cloud (`agent.source = 'cloud'`). An agent that is no longer in the roster is disabled (`enabled = false`, and the roster version goes up): it is not in the worker roster and takes no job. An agent that came from the standalone file (`source = 'file'`) is never changed or disabled by Cloud, and the file never changes an agent that came from Cloud. When an agent moves between two pools of one runtime, the pool that names it takes it, in either order.
+- A `skill_run` item from Cloud, `{id, kind: "skill_run", agentId, payload}`, becomes a `skill_run` work item whose payload is `{body: "run-skill", input: {...payload, agent: agentId}, agentId}`. The item id is the work id.
+- A `teams` item carries the raw Bot Framework activity in `payload.activity`, after Cloud has checked the JWT. An item this runtime cannot store is not acknowledged and not dropped; the loop waits 5 s after a round that left such an item.
+- `TONOMAN_SEAL_KEY` is needed whenever a pool holds a sealed Cloud credential. With `TONOMAN_CLOUD_URL` set, a sealed `cloud` credential and no key (or a wrong key), runtime-api fails at start. Exchanging an enrolment token without the key fails and is logged; runtime-api starts without the link for that pool.
 
 **Traces stay in the runtime database.** To show one, the Hub asks Cloud. Cloud puts a trace request in the queue that `sync` answers, and the waiting long-poll returns at once. runtime-api answers with `POST /v1/runtime/traces/:requestId`. Cloud keeps no copy.
 

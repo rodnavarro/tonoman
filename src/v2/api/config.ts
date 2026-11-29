@@ -10,6 +10,8 @@ export interface PoolConfig {
   slots?: number;
   appTokenEnv?: string;
   workerTokenEnv?: string;
+  /** The variable that holds the one-time token from the Hub's enrol command. Used once, when the pool has no Cloud credential. */
+  cloudEnrolEnv?: string;
 }
 export interface AgentConfig {
   id: string;
@@ -62,9 +64,10 @@ export async function applyConfig(db: Pool, cfg: RuntimeConfig, env: NodeJS.Proc
   for (const a of cfg.agents) {
     const config = { instructions: a.instructions ?? "", model: a.model ?? defaultModel ?? null, tools: a.tools === true, ...(a.config ? { config: a.config } : {}) };
     await db.query(
-      `INSERT INTO agent (id, pool_id, config, config_version) VALUES ($1, $2, $3, 1)
+      `INSERT INTO agent (id, pool_id, config, config_version, source) VALUES ($1, $2, $3, 1, 'file')
        ON CONFLICT (id) DO UPDATE SET pool_id = excluded.pool_id, config = excluded.config,
-         config_version = CASE WHEN agent.config = excluded.config AND agent.pool_id = excluded.pool_id THEN agent.config_version ELSE agent.config_version + 1 END`,
+         config_version = CASE WHEN agent.config = excluded.config AND agent.pool_id = excluded.pool_id THEN agent.config_version ELSE agent.config_version + 1 END
+         WHERE agent.source = 'file'`,
       [a.id, a.pool, JSON.stringify(config)],
     );
   }
