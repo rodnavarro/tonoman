@@ -54,7 +54,7 @@ describe("inbound receiver under an advisory lock", () => {
     expect(b.running()).toBe(0);
     a.push(env("hello"));
     await until(async () => (await count()) === 1);
-    expect((await t.pool.query("SELECT agent_id, channel FROM conversation WHERE id='C1'")).rows[0]).toEqual({ agent_id: "bot", channel: "slack" });
+    expect((await t.pool.query("SELECT agent_id, channel FROM conversation WHERE id='bot:C1'")).rows[0]).toEqual({ agent_id: "bot", channel: "slack" });
     await ra.stop(); await rb.stop();
   });
 

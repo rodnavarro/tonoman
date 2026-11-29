@@ -16,6 +16,8 @@ import { ToolTracker, traced } from "./trace";
 import { admit } from "../../worker/admit";
 import { scheduleSpecs, scheduleRows, factsFor } from "../../worker/schedulespec";
 import { dropWatch } from "../../worker/skills/drop-watch";
+import { queueConversation } from "../channels/keys";
+import { makeItemScope } from "./itemscope";
 import { HubConnector } from "../channels/hub";
 import type { ApiClient } from "./client";
 import type { TurnRuntime } from "./turns";
@@ -88,7 +90,7 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       store,
       // A Skill's steer for a person is a message in the queue.
       ask: (agent, conversation, user, text, drewOn) =>
-        client.sendMessage({ agent, conversation, channel: wired.get(agent)?.cfg.channel ?? "slack", user, text, fromSystem: true, drewOn }),
+        client.sendMessage({ agent, conversation: queueConversation(wired.get(agent)?.cfg.channel ?? "slack", agent, conversation), channel: wired.get(agent)?.cfg.channel ?? "slack", user, text, fromSystem: true, drewOn }),
       // A Skill run started from a turn (a `!skill` command) is a work item. v1 tells "already started" by this error class.
       startSkill: async (workflowId, run) => {
         try {
@@ -144,7 +146,7 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
   };
 
   /** The runtime of the current roster. It is built again when the roster version changes. */
-  const current = async (): Promise<Built> => {
+  const refresh = async (): Promise<Built> => {
     if (built) {
       const r = await client.roster(built.version).catch(() => null); // 304 or a failure: keep what we have
       if (!r) return built;
@@ -155,8 +157,11 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     built = next;
     return built;
   };
+  // Inside a work item, `current` is the runtime the item took when it started (itemscope.ts).
+  const { current, scope } = makeItemScope(refresh);
 
   return {
+    scope,
     async adopt(agent: string, conversation: string, channelRef: unknown) {
       (await current()).wired.get(agent)?.conn.adopt?.(conversation, channelRef);
     },

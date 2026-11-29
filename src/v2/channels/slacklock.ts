@@ -5,6 +5,7 @@
 import { Client, type Pool } from "pg";
 import type { Connector, Envelope } from "../../core/contracts";
 import { enqueueMessage } from "../queue/conversation";
+import { queueConversation } from "./keys";
 
 export interface InboundOptions {
   poolId: string;
@@ -54,7 +55,8 @@ export function startInboundReceiver(db: Pool, o: InboundOptions): InboundReceiv
       holding = true;
       log(`channels: holding ${o.lockKey}`);
       for await (const env of o.connector.receive(attempt.signal)) {
-        await enqueue(env);
+        // One message the queue refuses must not end the receiver: the socket would reconnect and the message be lost.
+        await enqueue(env).catch((e) => log(`channels: ${o.lockKey}: ${env.conversation} not queued: ${(e as Error).message}`));
         if (attempt.signal.aborted) break;
       }
     } catch (e) {
@@ -69,7 +71,7 @@ export function startInboundReceiver(db: Pool, o: InboundOptions): InboundReceiv
 
   async function enqueue(env: Envelope): Promise<void> {
     await enqueueMessage(db, {
-      conversationId: env.conversation,
+      conversationId: queueConversation(env.channel, o.agentId, env.conversation),
       agentId: o.agentId,
       poolId: o.poolId,
       channel: env.channel,
