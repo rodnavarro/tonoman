@@ -12,12 +12,14 @@ import { checkJobResult } from "./jobresult";
 import { EventRecorder, toRunUsage } from "./events";
 import { alivePath, touchAlive } from "./alive";
 import { runTurnItem, type TurnRuntime } from "./turns";
+import { runSkillItem, type SkillRuntime } from "./skills";
 
 const VERSION = "0.1.0-dev";
 
 /** The handler of a worker: it picks the code that runs each kind of work item. */
-export function makeHandler(deps: JobDeps, turns?: TurnRuntime): Handler {
+export function makeHandler(deps: JobDeps, turns?: TurnRuntime & SkillRuntime): Handler {
   return async (item: WorkItem, ctx): Promise<WorkResult> => {
+    if (item.kind === "skill_run" && turns) return runSkillItem(turns, item, ctx);
     if ((item.kind === "turn" || item.kind === "notice") && turns) {
       try {
         return await runTurnItem(turns, item, ctx);
@@ -65,13 +67,14 @@ export async function runWorkerV2(env: NodeJS.ProcessEnv = process.env): Promise
   process.stdout.write(`worker: ${slots} slots, inference ${inference}, api ${apiUrl}\n`);
   const client = new ApiClient(apiUrl, token);
   // The turn runtime is made at the first turn, so a worker that only runs jobs never loads the v1 turn code.
-  let made: Promise<TurnRuntime> | undefined;
-  const lazy = (): Promise<TurnRuntime> => (made ??= import("./runtime").then((m) => m.createTurnRuntime(client, ac.signal, (l) => process.stderr.write(`worker: ${l}
-`))));
-  const turns: TurnRuntime = {
+  let made: Promise<TurnRuntime & SkillRuntime> | undefined;
+  const lazy = (): Promise<TurnRuntime & SkillRuntime> => (made ??= import("./runtime").then((m) => m.createTurnRuntime(client, ac.signal, (l) => process.stderr.write(`worker: ${l}\n`))));
+  const turns: TurnRuntime & SkillRuntime = {
     admit: async (a, e) => (await lazy()).admit(a, e),
     runTurn: async (i, k) => (await lazy()).runTurn(i, k),
     postNotice: async (i) => (await lazy()).postNotice(i),
+    skillActs: async () => (await lazy()).skillActs(),
+    startSkillRun: (w, r) => client.startSkillRun(w, r),
   };
   await runWorkerLoop(
     {
