@@ -10,6 +10,7 @@ import { dropAwsCredentials, type Inference } from "./harnessenv";
 import { HarnessFailure, runHarnessJob, type JobDeps, type JobPayload } from "./job";
 import { checkJobResult } from "./jobresult";
 import { EventRecorder, toRunUsage } from "./events";
+import { alivePath, touchAlive } from "./alive";
 import { runTurnItem, type TurnRuntime } from "./turns";
 
 const VERSION = "0.1.0-dev";
@@ -79,6 +80,8 @@ export async function runWorkerV2(env: NodeJS.ProcessEnv = process.env): Promise
       version: VERSION,
       handler: makeHandler({ inference, apiUrl, turnUserUid }, turns),
       log: (l) => process.stderr.write(`worker: ${l}\n`),
+      // The chart probes this file (`tonoman worker --v2 --alive <seconds>`).
+      onAlive: () => void touchAlive(alivePath(env)),
     },
     ac.signal,
   );

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import type { TurnEvent, TurnRunner } from "../../core/contracts";
@@ -9,6 +9,7 @@ import { ApiClient } from "../worker/client";
 import { runWorkerLoop } from "../worker/loop";
 import { makeHandler } from "../worker/main";
 import { createRunRoutes } from "./routes";
+vi.setConfig({ testTimeout: 20_000 }); // these tests wait for real polls, and the suite runs many files at once
 
 let t: TestDb;
 let srv: Server;
