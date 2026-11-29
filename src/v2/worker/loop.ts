@@ -65,7 +65,7 @@ async function runItem(o: LoopOptions, item: WorkItem, stop: AbortSignal, log: (
   stop.addEventListener("abort", abort, { once: true });
   let lost = false;
 
-  const beat = setInterval(() => {
+  const sendHeartbeat = () => {
     o.client.heartbeat(item.id).then(
       (r) => {
         o.onAlive?.();
@@ -76,7 +76,12 @@ async function runItem(o: LoopOptions, item: WorkItem, stop: AbortSignal, log: (
         else log(`heartbeat of ${item.id} failed: ${(e as Error).message}`);
       },
     );
-  }, o.heartbeatMs ?? 1000);
+  };
+  // The first heartbeat goes out NOW, before the handler does anything. A new claim holds the item for a short time
+  // only (CLAIM_LEASE_SECONDS), and this confirms it and makes it the full lease. A slow first setup (a turn builds its
+  // agents from the roster) is then covered from the first moment, and does not depend on the timer of the next second.
+  sendHeartbeat();
+  const beat = setInterval(sendHeartbeat, o.heartbeatMs ?? 1000);
 
   let result: WorkResult;
   try {

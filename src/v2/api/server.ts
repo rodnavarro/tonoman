@@ -46,6 +46,8 @@ export interface ApiOptions {
   gateway?: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<boolean>;
   /** Signs the gateway token that a claimed work item carries. Without it, no token is added. */
   gatewaySecret?: string;
+  /** How long a new claim holds an item before the first heartbeat (default `CLAIM_LEASE_SECONDS`). For tests. */
+  claimLeaseSeconds?: number;
 }
 
 const MAX_BODY = 2 * 1024 * 1024;
@@ -109,7 +111,7 @@ export function createApi(opts: ApiOptions): http.Server {
       res.on("close", () => ac.abort());
       for (;;) {
         await db.query("UPDATE worker SET last_seen_at = now() WHERE id = $1", [workerId]);
-        const w = await claimNext(db, { poolId, workerId });
+        const w = await claimNext(db, { poolId, workerId, claimLeaseSeconds: opts.claimLeaseSeconds });
         if (w && (ac.signal.aborted || res.destroyed || res.socket?.destroyed)) {
           // The worker went away while we claimed. Nobody will run this item, so give it back.
           await releaseWork(db, w.id, workerId);
