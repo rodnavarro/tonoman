@@ -102,6 +102,30 @@ describe("runtime-api restarts while the worker runs", () => {
     await done;
   });
 
+  it("a poll that works resets the wait: after fail, fail, ok, fail, the next try comes after 1 s, not 4 s", async () => {
+    const { s, client } = fake();
+    s.down = false;
+    const script = ["fail", "fail", "ok", "fail"]; // after these, polls work and wait 1 s
+    const at: number[] = [];
+    const t0 = Date.now();
+    (client as unknown as { poll: () => Promise<null> }).poll = async () => {
+      at.push(Date.now() - t0);
+      const step = script.shift() ?? "ok";
+      if (step === "fail") throw new Error("fetch failed");
+      await new Promise((r) => setTimeout(r, 1000)); // an empty long poll takes time
+      return null;
+    };
+    const ac = new AbortController();
+    const done = runWorkerLoop({ client, slots: 1, version: "t", pollWaitSeconds: 1, handler: async () => ({ state: "done" }), log: () => {} }, ac.signal);
+    await vi.advanceTimersByTimeAsync(30_000);
+    ac.abort();
+    await vi.advanceTimersByTimeAsync(2000);
+    await done;
+    // tries: #1 fails (wait 1 s), #2 fails (wait 2 s), #3 works, #4 fails (wait 1 s again), #5 is the next try
+    expect(at.length).toBeGreaterThanOrEqual(5);
+    expect(at[4]! - at[3]!).toBe(1000); // a counter that was never reset would wait 4 s here
+  });
+
   it("a heartbeat that fails does not stop the worker or the handler", async () => {
     const { s, client } = fake();
     s.down = false;
