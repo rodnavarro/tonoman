@@ -151,6 +151,15 @@ CREATE INDEX message_unread_idx ON message (conversation_id) WHERE turn_id IS NU
     id: "0005_message_drew_on",
     sql: `ALTER TABLE message ADD COLUMN drew_on jsonb;`,
   },
+  {
+    id: "0006_skill_runs",
+    sql: `
+-- What a schedule's tick runs: the body (skills-tick, agenda-tick, drops-poll, plaud-poll) is \`skill\`; this is its input.
+ALTER TABLE schedule ADD COLUMN input jsonb;
+-- A run of a Skill has a workflow id. One run per id while it is queued or running.
+CREATE UNIQUE INDEX work_one_open_skill_run ON work ((payload->>'workflowId'))
+  WHERE kind = 'skill_run' AND state IN ('queued','running') AND payload->>'workflowId' IS NOT NULL;`,
+  },
 ];
 
 /** Runs the migrations that have not run yet. Safe to call from several processes. */
