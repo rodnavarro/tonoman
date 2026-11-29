@@ -218,7 +218,7 @@ A runtime that is not enrolled in Cloud reads its pools and agents from one JSON
 | `TONOMAN_API_URL` | runtime-api, for example `http://tonoman-runtime-api:8080` |
 | `TONOMAN_WORKER_TOKEN` | the pool's worker token |
 | `TONOMAN_WORKER_SLOTS` | work items at once; default 2 |
-| `TONOMAN_INFERENCE` | `bedrock` or `anthropic`: how the harness reaches the gateway |
+| `TONOMAN_INFERENCE` | `bedrock` or `anthropic`: the harness reaches the model through the gateway. `subscription`: the harness uses the Claude login in its home, as v1 does (`D-LOGIN-IN-CHANNEL`), and the gateway is not used. |
 | `TONOMAN_TURN_USERS` | optional (v1 meaning). Empty = the harness runs as the worker's own user. |
 
 **What the worker gives the harness.** The work item carries a gateway token (`issueToken` in `src/v2/gateway/gateway.ts`), made by runtime-api at claim time. The harness environment is allowlisted, and gets:
