@@ -105,7 +105,7 @@ Auth: `Authorization: Bearer <worker token>`. After `hello`, a worker sends `x-w
 | `POST /v1/work/:id/heartbeat` | `{note?}` → `{cancel: boolean}` |
 | `POST /v1/work/:id/events` | `[{seq, kind, body}]` → `{cancel: boolean}`. `seq` makes a retry safe. |
 | `POST /v1/work/:id/result` | `{state: done|cancelled|failed, partial?, error?, usage?}` |
-| `GET /v1/roster?since=<version>` | the pool's agents and config; `304` when not changed |
+| `GET /v1/roster?since=<version>` | the pool's agents and config; `304` when not changed |
 | `POST /v1/messages` | `{agent, conversation, channel, user?, text, media?, fromSystem?, drewOn?}` → `202 {kind: "message", messageId, steered}`, or `{kind: "command", command, cancelledRunning}` for `/stop` and `/new`. The inbound route of the queue: it calls `enqueueMessage` for an agent of the worker's pool. The worker uses it for a Skill's steer (`ask`). Channels inside runtime-api call `enqueueMessage` directly. `404 unknown_agent` |
 
 ## Hop 2: runtime-api → Cloud (lane C)
@@ -127,6 +127,8 @@ Auth: the pool's Cloud credential (see Credentials). All calls go out from runti
 - `PUT /v1/pool/heartbeat` takes `{version, workers, queued, running, freeSlots}`.
 - A pool names an agent that is not its own: Cloud answers `404`.
 - Enrolment: a pool config entry may name `cloudEnrolEnv`, the variable that holds the one-time token from the Hub. At start, runtime-api exchanges it at `POST /v1/pool/enrol` and seals the credential in `sealed_credential` (name `cloud`) with `TONOMAN_SEAL_KEY` (64 hex characters). `TONOMAN_CLOUD_URL` turns the link on.
+
+**Schedules (read only).** The Hub shows the runtime schedules. The source of a schedule is the agent's skills in Cloud; runtime-api fills its `schedule` table from the roster. Like a trace, the Hub asks: Cloud queues an item `schedules_request` `{requestId}` and runtime-api answers with `POST /v1/runtime/traces/:requestId` and `{schedules: [{id, agent, skill, cron, tz, nextRunAt, lastRunAt, lastState, enabled}]}`. Cloud keeps no copy.
 
 **Traces stay in the runtime database.** To show one, the Hub asks Cloud. Cloud puts a trace request in the queue that `sync` answers, and the waiting long-poll returns at once. runtime-api answers with `POST /v1/runtime/traces/:requestId`. Cloud keeps no copy.
 
