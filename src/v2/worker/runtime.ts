@@ -14,6 +14,7 @@ import type { TurnUsage } from "../../core/contracts";
 import { EventRecorder } from "./events";
 import { ToolTracker, traced } from "./trace";
 import { admit } from "../../worker/admit";
+import { queueConversation } from "../channels/keys";
 import { makeItemScope } from "./itemscope";
 import { HubConnector } from "../channels/hub";
 import type { ApiClient } from "./client";
@@ -73,7 +74,7 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       store,
       // A Skill's steer for a person is a message in the queue.
       ask: (agent, conversation, user, text, drewOn) =>
-        client.sendMessage({ agent, conversation, channel: wired.get(agent)?.cfg.channel ?? "slack", user, text, fromSystem: true, drewOn }),
+        client.sendMessage({ agent, conversation: queueConversation(wired.get(agent)?.cfg.channel ?? "slack", agent, conversation), channel: wired.get(agent)?.cfg.channel ?? "slack", user, text, fromSystem: true, drewOn }),
       // A Skill run started from a turn (a `!skill` command) is a work item. v1 tells "already started" by this error class.
       startSkill: async (workflowId, run) => {
         try {

@@ -210,6 +210,21 @@ describe("a turn on the worker", () => {
     await stop();
   });
 
+  it("a Slack conversation key loses the agent's prefix before the gates, the turn and the notice see it", async () => {
+    const seen: string[] = [];
+    const { rt } = runtime({
+      admit: async (_a, env) => (seen.push(`admit ${env.conversation}`), { admitted: true }),
+      runTurn: async (input) => { seen.push(`turn ${input.conversation}`); throw new Error("boom"); },
+      postNotice: async (n) => void seen.push(`notice ${n.conversation}`),
+    });
+    const stop = startWorker(rt);
+    await send({ conversation: "bot:T1:C9" });
+    await ready();
+    await until(async () => seen.length === 3);
+    expect(seen).toEqual(["admit T1:C9", "turn T1:C9", "notice T1:C9"]);
+    await stop();
+  });
+
   it("a notice item posts the restart note to the channel", async () => {
     const { rt, calls } = runtime();
     const stop = startWorker(rt);

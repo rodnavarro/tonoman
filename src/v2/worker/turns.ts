@@ -9,6 +9,7 @@ import { runInTurn, type TurnContext } from "../../worker/turncontext";
 import type { Admission } from "../../worker/admit";
 import type { NoticeInput, TurnInput } from "../../worker/activities";
 import type { WorkItem, WorkResult } from "./client";
+import { channelConversation } from "../channels/keys";
 import { EventRecorder, toRunUsage } from "./events";
 import type { HandlerContext } from "./loop";
 
@@ -72,6 +73,7 @@ export async function runTurnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerC
 async function runItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext): Promise<WorkResult> {
   if (item.kind === "notice") {
     const n = item.payload as NoticePayload;
+    n.conversation = channelConversation(n.channel, n.agent, n.conversation); // the key the channel knows
     // The Hub connector posts to the work item, so a notice runs in a context that names it.
     const rec = new EventRecorder(ctx.postEvents, 500);
     try {
@@ -94,6 +96,7 @@ async function runItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext): Pr
 
 async function turnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext, rec: EventRecorder): Promise<WorkResult> {
   const p = item.payload as TurnPayload;
+  p.conversation = channelConversation(p.channel, p.agent, p.conversation); // the key the channel knows (keys.ts)
   const env: Envelope = { channel: p.channel, conversation: p.conversation, user: p.user ?? "", text: p.text, mediaPaths: p.mediaPaths ?? [] };
   const timeout = AbortSignal.timeout(TURN_TIMEOUT_MS);
   const signal = AbortSignal.any([ctx.signal, timeout]);
