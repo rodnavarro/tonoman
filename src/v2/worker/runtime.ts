@@ -9,6 +9,10 @@ import type { Envelope } from "../../core/contracts";
 import * as tokenstore from "../../worker/tokenstore";
 import { buildTurnDeps, wire } from "../../worker/worker";
 import { makeActivities, type TurnInput } from "../../worker/activities";
+import { lineTap } from "../../harness/claudecode";
+import type { TurnUsage } from "../../core/contracts";
+import { EventRecorder } from "./events";
+import { ToolTracker, traced } from "./trace";
 import { admit } from "../../worker/admit";
 import type { ApiClient } from "./client";
 import type { TurnRuntime } from "./turns";
@@ -41,6 +45,8 @@ interface Built {
 export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, log: (s: string) => void = () => {}): Promise<TurnRuntime> {
   /** What the queue says about the session of the turn that is running. */
   const sessions = new AsyncLocalStorage<{ key: string; resume: boolean }>();
+  /** The trace of the turn that is running. */
+  const traces = new AsyncLocalStorage<{ rec: EventRecorder; tools: ToolTracker; state: { usage?: TurnUsage } }>();
   let built: Built | undefined;
   let building: Promise<Built> | undefined;
 
@@ -74,8 +80,19 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       const base = s.key.replace(/~\d+$/, "");
       return key.startsWith(base) ? s.key + key.slice(base.length) : key;
     };
+    // Every harness run of a turn goes through here, so its events are recorded.
+    const agent = (name: string) => {
+      const a = b.deps.agent(name);
+      if (!a) return a;
+      return { ...a, run: (...args: Parameters<typeof a.run>) => {
+        const t = traces.getStore();
+        const run = a.run(...args);
+        return t ? traced(run, t.rec, t.tools, t.state, args[0].prompt, args[0].model) : run;
+      } };
+    };
     const deps = {
       ...b.deps,
+      agent,
       claimSession: async (_agent: string, key: string) => ({ id: sessionIdOf(queueKey(key)), isNew: !(sessions.getStore()?.resume ?? false) }),
       // The repair after a resume that found no session: a new one, which the next turn will not find
       // by its key. It is rare, and costs one more repair.
@@ -104,7 +121,17 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     },
     async runTurn(input: TurnInput, session) {
       const b = await current();
-      return sessions.run(session, () => b.activities.runTurn(input));
+      const rec = new EventRecorder(session.post, 500, log);
+      const tools = new ToolTracker(rec);
+      const state: { usage?: TurnUsage } = {};
+      try {
+        await sessions.run({ key: session.key, resume: session.resume }, () =>
+          traces.run({ rec, tools, state }, () => lineTap.run((l) => tools.feed(l), () => b.activities.runTurn(input))),
+        );
+      } finally {
+        await rec.close(); // a trace that does not arrive never fails the turn
+      }
+      return { usage: state.usage };
     },
     async postNotice(input) {
       return (await current()).activities.postNotice(input);

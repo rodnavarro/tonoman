@@ -9,7 +9,7 @@ import { runWorkerLoop, type Handler } from "./loop";
 import { dropAwsCredentials, type Inference } from "./harnessenv";
 import { HarnessFailure, runHarnessJob, type JobDeps, type JobPayload } from "./job";
 import { checkJobResult } from "./jobresult";
-import { EventRecorder } from "./events";
+import { EventRecorder, toRunUsage } from "./events";
 import { runTurnItem, type TurnRuntime } from "./turns";
 
 const VERSION = "0.1.0-dev";
@@ -30,7 +30,7 @@ export function makeHandler(deps: JobDeps, turns?: TurnRuntime): Handler {
     try {
       const payload = item.payload as JobPayload & { resultSchema?: object };
       const out = await runHarnessJob(deps, item.id, payload, ctx.signal, rec);
-      const usage = out.usage && { inputTokens: out.usage.inputTokens, outputTokens: out.usage.outputTokens, cacheReadTokens: out.usage.cacheReadTokens, cacheWriteTokens: out.usage.cacheWriteTokens, costUsd: out.usage.costUsd ?? 0 };
+      const usage = out.usage && toRunUsage(out.usage);
       // A job whose answer does not match its schema fails. It does not run again.
       const checked = checkJobResult(out.text, payload.resultSchema ?? {});
       if (!checked.ok) return { state: "failed", error: `schema_mismatch: ${checked.message}`, usage };
