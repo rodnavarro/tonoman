@@ -63,4 +63,18 @@ describe("startSlackInbound", () => {
     await until(() => inbound.running().length === 0);
     await inbound.stop();
   });
+
+  it("an agent the roster disabled has no socket, and its lock is free again", async () => {
+    await addAgent("bot", { channel: "slack", slack: { app_token: "xapp-1", bot_token: "xoxb-1" } });
+    const make = (a: Parameters<NonNullable<Parameters<typeof startSlackInbound>[1]["makeConnector"]>>[0]) =>
+      new SlackConnector({ appToken: a.appToken, botToken: a.botToken, fetchImpl, socketImpl: FakeSocket as unknown as typeof WebSocket });
+    const inbound = startSlackInbound(t.pool, { env: {}, scanMs: 50, retryMs: 50, makeConnector: make });
+    await until(() => inbound.running().includes("bot"));
+    const held = () => t.pool.query("SELECT count(*)::int n FROM pg_locks WHERE locktype = 'advisory' AND granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())").then((r) => r.rows[0].n as number);
+    await until(async () => (await held()) === 1);
+    await t.pool.query("UPDATE agent SET enabled = false WHERE id = 'bot'");
+    await until(() => inbound.running().length === 0);
+    await until(async () => (await held()) === 0);
+    await inbound.stop();
+  });
 });

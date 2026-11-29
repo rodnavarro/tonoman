@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { makeTestDb, type TestDb } from "../db/testdb";
 import { migrate } from "../db/migrations";
-import { enqueueWork, claimWork, releaseWork, heartbeatWork, finishWork, cancelWork, getWork, MAX_ATTEMPTS } from "./work";
+import { enqueueWork, claimWork, releaseWork, CLAIM_LEASE_SECONDS, heartbeatWork, finishWork, cancelWork, getWork, MAX_ATTEMPTS } from "./work";
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 }); // these tests share one Postgres with the other test files and wait for real polls, so a busy machine needs room
 
 let t: TestDb;
@@ -35,7 +35,9 @@ describe("claim", () => {
     const w = got.find(Boolean)!;
     expect(w.attempt).toBe(1);
     expect(w.payload).toEqual({ n: 1 });
-    expect(w.leaseUntil.getTime()).toBeGreaterThan(Date.now() + 25_000);
+    // A new claim holds the item for the short claim lease. The first heartbeat makes it the full lease (claim.test.ts).
+    expect(w.leaseUntil.getTime()).toBeGreaterThan(Date.now() + (CLAIM_LEASE_SECONDS - 2) * 1000);
+    expect(w.leaseUntil.getTime()).toBeLessThanOrEqual(Date.now() + (CLAIM_LEASE_SECONDS + 1) * 1000);
   });
 
   it("takes work of its own pool only", async () => {

@@ -171,6 +171,14 @@ CREATE TABLE cloud_cursor (
   PRIMARY KEY (pool_id, name)
 );`,
   },
+  {
+    id: "0009_agent_source",
+    sql: `
+-- Where an agent came from: 'file' (the standalone config file) or 'cloud' (the roster that sync pulls). The roster
+-- disables only 'cloud' agents that it no longer names. A disabled agent takes no job and is not in the worker roster.
+ALTER TABLE agent ADD COLUMN source text NOT NULL DEFAULT 'file';
+ALTER TABLE agent ADD COLUMN enabled boolean NOT NULL DEFAULT true;`,
+  },
 ];
 
 /** Runs the migrations that have not run yet. Safe to call from several processes. */

@@ -58,7 +58,7 @@ export function startSlackInbound(db: Pool, o: SlackInboundOptions): SlackInboun
   let stopped = false;
 
   const scan = async (): Promise<void> => {
-    const rows = (await db.query("SELECT id, pool_id, config FROM agent")).rows as Row[];
+    const rows = (await db.query("SELECT id, pool_id, config FROM agent WHERE enabled")).rows as Row[];
     const want = new Map(slackAgentsOf(rows, o.env).map((a) => [a.id, a]));
     for (const [id, cur] of receivers) {
       const a = want.get(id);
