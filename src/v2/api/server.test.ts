@@ -101,7 +101,7 @@ describe("api", () => {
     const r = await fetch(base + "/v1/roster", { headers: H });
     const body = await r.json();
     expect(body.version).toBe(3);
-    expect(body.agents).toEqual([{ id: "a1", config: { x: 1 } }]);
+    expect(body.agents).toEqual([{ id: "a1", source: "file", config: { x: 1 } }]); // the shape of the row depends on its source (see roster.test.ts)
     expect((await fetch(base + "/v1/roster?since=3", { headers: H })).status).toBe(304);
   });
 

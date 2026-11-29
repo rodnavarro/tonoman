@@ -111,7 +111,7 @@ Auth: `Authorization: Bearer <worker token>`. After `hello`, a worker sends `x-w
 | `POST /v1/work/:id/heartbeat` | `{note?}` → `{cancel: boolean}` |
 | `POST /v1/work/:id/events` | `[{seq, kind, body}]` → `{cancel: boolean}`. `seq` makes a retry safe. |
 | `POST /v1/work/:id/result` | `{state: done|cancelled|failed, partial?, error?, usage?}` |
-| `GET /v1/roster?since=<version>` | the pool's agents and config; `304` when not changed |
+| `GET /v1/roster?since=<version>` | `{version, agents: [{id, source, config}]}`: the pool's enabled agents; `304` when not changed. `source` is `"file"` or `"cloud"`, and it decides the shape of `config` (see "The roster has two shapes of row") |
 | `POST /v1/messages` | `{agent, conversation, channel, user?, text, media?, fromSystem?, drewOn?}` → `202 {kind: "message", messageId, steered}`, or `{kind: "command", command, cancelledRunning}` for `/stop` and `/new`. The inbound route of the queue: it calls `enqueueMessage` for an agent of the worker's pool. The worker uses it for a Skill's steer (`ask`). Channels inside runtime-api call `enqueueMessage` directly. `404 unknown_agent`. `409 conversation_id_taken` when the conversation key belongs to another pool: a key is the channel's own id, so only the pool that made the conversation may add to it, change it or `/stop` it, and for any other pool nothing is written |
 | `PUT /v1/schedules/:agent` | `{group: "skills" \| "drops", rows: [{id, skill, cron, tz?, enabled?, input}]}` → `200 {rows}`. Sets the agent's rows of that group and removes its other rows of that group, all or nothing (a row that did not change keeps its next run). The pool comes from the token and the agent from the path. `404 unknown_agent`, `400` for a bad cron, a row outside the group, or a bad body, `409 schedule_id_taken` when a row id already belongs to another pool or another agent (nothing of the call is kept; the id format is not what protects it, the update is guarded by the owner) |
 
@@ -213,6 +213,20 @@ Cancels a queued or running job. Answers the job, as `GET` does.
 | `result` | 256 KiB |
 | `timeoutSeconds` | 300 by default, 900 at most |
 | A job and its result are kept | 7 days |
+
+## The roster has two shapes of row
+A row of the `agent` table, and so of `GET /v1/roster`, is `{id, source, config}`. The worker reads `config` by `source` (`configFromRoster`, `src/v2/worker/runtime.ts`). This is the one place that says what each shape is.
+
+| | `source = "file"` (the standalone config file) | `source = "cloud"` (the roster that the Cloud link pulls) |
+|---|---|---|
+| `id` | the agent's name (`agents[].id` of the file) | the agent's guid |
+| `config` | `{instructions, model, tools, config?}` | the entry that Cloud's roster serves, as it is (`guid`, `name`, `tenant`, `channel`, `inferenceMode`, `authState`, `principals`, `skills`, `credentials`, ...) |
+| the AgentConfig the worker uses | `config.config`, with `name` = the id. Without `config.config` the agent is job-only | `agentConfigFromRegistry(config, ...)` (`src/core/controlplane.ts`), with `name` = the guid |
+| what takes jobs | `instructions`, `model`, `tools` | the same keys, when Cloud has them |
+
+- **One mapper.** The v1 worker turns a Cloud entry into its AgentConfig with `agentConfigFromRegistry`. The v2 worker calls the same function. The names differ (the Cloud entry has `inferenceMode`; the AgentConfig has `inference_mode`), and nothing else maps them.
+- **What the v2 worker adds for a Cloud entry:** the identity text is written to a file (`$TONOMAN_IDENTITY_DIR`, else `$TONOMAN_STATE_ROOT/identity`, else `~/.tonoman/identity`), because the harness takes a file. The channel tokens are NOT read from `botTokenRef` and `appTokenRef` yet: `wire` takes `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN` from the environment. A Cloud entry whose channel is not `slack` or `teams` is left out, as v1 leaves it out.
+- A row with no `source` (an older runtime-api) is read as `"file"`.
 
 ## Configuration of a standalone runtime
 A runtime that is not enrolled in Cloud reads its pools and agents from one JSON file. An enrolled runtime gets the same data from `sync` instead.
