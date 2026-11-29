@@ -1,0 +1,80 @@
+// Runs `skill_run` work items: the same Skill bodies v1 runs as Temporal workflows (`skillbody.ts`),
+// here as plain functions over a plain environment.
+//   - A schedule's tick makes an item whose `body` is `skills-tick`, `agenda-tick`, `drops-poll` or
+//     `plaud-poll`, with the schedule's `input`.
+//   - A body that starts the run of one item (`env.startRun`) makes a new item, `run-skill`, through
+//     runtime-api. A run whose workflow id is still queued or running is "already started", as in v1.
+import { runSkillBody, plaudPollBody, dropsPollBody, skillsTickBody, agendaTickBody, type SkillEnv } from "../../worker/skillbody";
+import { AlreadyStarted, type WorkItem, type WorkResult } from "./client";
+import type { HandlerContext } from "./loop";
+
+/** A failure that is not tried again: the v2 form of Temporal's `ApplicationFailure.nonRetryable`. */
+export class SkillFailure extends Error {
+  constructor(message: string, readonly type: string) {
+    super(message);
+    this.name = type;
+  }
+}
+
+/** PURE: a Temporal-style duration ("30 seconds", "5 minutes", or a number of ms) in ms. */
+export function parseDuration(d: string | number): number {
+  if (typeof d === "number") return d;
+  const m = /^\s*(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hours?)\s*$/i.exec(d);
+  if (!m) throw new Error(`unknown duration "${d}"`);
+  const n = Number(m[1]);
+  const u = m[2].toLowerCase();
+  if (u.startsWith("ms") || u.startsWith("milli")) return n;
+  if (u.startsWith("h")) return n * 3_600_000;
+  if (u.startsWith("m")) return n * 60_000;
+  return n * 1000;
+}
+
+/** What the worker's runtime gives a Skill body. */
+export interface SkillRuntime {
+  /** The activities the bodies call (the same ones v1 calls through Temporal). */
+  skillActs(): Promise<SkillEnv["act"]>;
+  /** Starts a run as its own item. Throws `AlreadyStarted` when that run is still open. */
+  startSkillRun(workflowId: string, run: Record<string, unknown>): Promise<void>;
+}
+
+export function makeSkillEnv(rt: SkillRuntime, act: SkillEnv["act"], signal: AbortSignal, startedAt = Date.now()): SkillEnv {
+  return {
+    act,
+    sleep: (d) =>
+      new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, parseDuration(d as string | number));
+        signal.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
+      }),
+    patched: () => true, // v2 has no history that began before a change
+    startedAt: () => startedAt,
+    startRun: (workflowId, input) => rt.startSkillRun(workflowId, input as unknown as Record<string, unknown>),
+    isAlreadyStarted: (e) => e instanceof AlreadyStarted,
+    nonRetryable: (message, type) => new SkillFailure(message, type),
+    isFailure: (e) => e instanceof SkillFailure,
+  };
+}
+
+const BODIES = {
+  "run-skill": runSkillBody,
+  "plaud-poll": plaudPollBody,
+  "drops-poll": dropsPollBody,
+  "skills-tick": skillsTickBody,
+  "agenda-tick": agendaTickBody,
+} as const;
+
+export async function runSkillItem(rt: SkillRuntime, item: WorkItem, ctx: HandlerContext): Promise<WorkResult> {
+  const p = item.payload as { body?: keyof typeof BODIES; input?: Record<string, unknown> };
+  const body = p.body && BODIES[p.body];
+  if (!body) return { state: "failed", error: `harness_error: no Skill body "${String(p.body)}"` };
+  try {
+    const env = makeSkillEnv(rt, await rt.skillActs(), ctx.signal);
+    // The bodies take their own input types. The schedule or the starter made the input.
+    await (body as (e: SkillEnv, i: never) => Promise<void>)(env, (p.input ?? {}) as never);
+    return ctx.signal.aborted ? { state: "cancelled" } : { state: "done" };
+  } catch (e) {
+    // v1 records the failure on the Skill's own run record and rethrows (Temporal owns the retry). The
+    // item ends `failed`; the poll that made it starts the next one.
+    if (ctx.signal.aborted) return { state: "cancelled" };
+    return { state: "failed", error: `harness_error: ${(e as Error).message.slice(0, 500)}` };
+  }
+}

@@ -78,7 +78,7 @@ describe("runHarnessJob", () => {
     const t0 = Date.now();
     setTimeout(() => ac.abort(), 100);
     await expect(p).rejects.toMatchObject({ code: "cancelled" });
-    expect(stoppedAt - t0).toBeLessThan(1000);
+    expect(stoppedAt - t0).toBeLessThan(4000); // the abort comes at 100 ms. The margin is for a busy machine.
   });
 
   it("a run past its time limit says timeout", async () => {

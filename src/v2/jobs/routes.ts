@@ -3,7 +3,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import Ajv2020 from "ajv/dist/2020";
 import type { Pool } from "pg";
-import type { Route, Reply } from "../api/server";
+import { parseWait, type Route, type Reply } from "../api/server";
 import { cancelWork } from "../queue/work";
 
 const LIMITS = { input: 256 * 1024, resultSchema: 32 * 1024, instructions: 16 * 1024 };
@@ -116,7 +116,8 @@ export function createJobRoutes(db: Pool): Route {
       return { status: 200, body: jobView((await load(db, ctx.poolId, id))!) };
     }
     if (req.method === "GET" && !cancel) {
-      const wait = Math.min(30, Math.max(0, Number(ctx.url.searchParams.get("wait")) || 0));
+      const wait = parseWait(ctx.url);
+      if (wait === null) return err(400, "bad_request", "wait must be a whole number of seconds from 0 to 30");
       const end = Date.now() + wait * 1000;
       let gone = false;
       res.on("close", () => (gone = true));

@@ -152,7 +152,16 @@ CREATE INDEX message_unread_idx ON message (conversation_id) WHERE turn_id IS NU
     sql: `ALTER TABLE message ADD COLUMN drew_on jsonb;`,
   },
   {
-    id: "0006_cloud_link",
+    id: "0006_skill_runs",
+    sql: `
+-- What a schedule's tick runs: the body (skills-tick, agenda-tick, drops-poll, plaud-poll) is \`skill\`; this is its input.
+ALTER TABLE schedule ADD COLUMN input jsonb;
+-- A run of a Skill has a workflow id. One run per id while it is queued or running.
+CREATE UNIQUE INDEX work_one_open_skill_run ON work ((payload->>'workflowId'))
+  WHERE kind = 'skill_run' AND state IN ('queued','running') AND payload->>'workflowId' IS NOT NULL;`,
+  },
+  {
+    id: "0007_cloud_link",
     sql: `
 -- Where the push to Cloud stopped, per pool (docs/v2/contract.md, "Hop 2"): the last run_event id and the last run time sent.
 CREATE TABLE cloud_cursor (

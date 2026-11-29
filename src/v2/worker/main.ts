@@ -9,14 +9,17 @@ import { runWorkerLoop, type Handler } from "./loop";
 import { dropAwsCredentials, type Inference } from "./harnessenv";
 import { HarnessFailure, runHarnessJob, type JobDeps, type JobPayload } from "./job";
 import { checkJobResult } from "./jobresult";
-import { EventRecorder } from "./events";
+import { EventRecorder, toRunUsage } from "./events";
+import { alivePath, touchAlive } from "./alive";
 import { runTurnItem, type TurnRuntime } from "./turns";
+import { runSkillItem, type SkillRuntime } from "./skills";
 
 const VERSION = "0.1.0-dev";
 
 /** The handler of a worker: it picks the code that runs each kind of work item. */
-export function makeHandler(deps: JobDeps, turns?: TurnRuntime): Handler {
+export function makeHandler(deps: JobDeps, turns?: TurnRuntime & SkillRuntime): Handler {
   return async (item: WorkItem, ctx): Promise<WorkResult> => {
+    if (item.kind === "skill_run" && turns) return runSkillItem(turns, item, ctx);
     if ((item.kind === "turn" || item.kind === "notice") && turns) {
       try {
         return await runTurnItem(turns, item, ctx);
@@ -30,7 +33,7 @@ export function makeHandler(deps: JobDeps, turns?: TurnRuntime): Handler {
     try {
       const payload = item.payload as JobPayload & { resultSchema?: object };
       const out = await runHarnessJob(deps, item.id, payload, ctx.signal, rec);
-      const usage = out.usage && { inputTokens: out.usage.inputTokens, outputTokens: out.usage.outputTokens, cacheReadTokens: out.usage.cacheReadTokens, cacheWriteTokens: out.usage.cacheWriteTokens, costUsd: out.usage.costUsd ?? 0 };
+      const usage = out.usage && toRunUsage(out.usage);
       // A job whose answer does not match its schema fails. It does not run again.
       const checked = checkJobResult(out.text, payload.resultSchema ?? {});
       if (!checked.ok) return { state: "failed", error: `schema_mismatch: ${checked.message}`, usage };
@@ -64,13 +67,14 @@ export async function runWorkerV2(env: NodeJS.ProcessEnv = process.env): Promise
   process.stdout.write(`worker: ${slots} slots, inference ${inference}, api ${apiUrl}\n`);
   const client = new ApiClient(apiUrl, token);
   // The turn runtime is made at the first turn, so a worker that only runs jobs never loads the v1 turn code.
-  let made: Promise<TurnRuntime> | undefined;
-  const lazy = (): Promise<TurnRuntime> => (made ??= import("./runtime").then((m) => m.createTurnRuntime(client, ac.signal, (l) => process.stderr.write(`worker: ${l}
-`))));
-  const turns: TurnRuntime = {
+  let made: Promise<TurnRuntime & SkillRuntime> | undefined;
+  const lazy = (): Promise<TurnRuntime & SkillRuntime> => (made ??= import("./runtime").then((m) => m.createTurnRuntime(client, ac.signal, (l) => process.stderr.write(`worker: ${l}\n`))));
+  const turns: TurnRuntime & SkillRuntime = {
     admit: async (a, e) => (await lazy()).admit(a, e),
     runTurn: async (i, k) => (await lazy()).runTurn(i, k),
     postNotice: async (i) => (await lazy()).postNotice(i),
+    skillActs: async () => (await lazy()).skillActs(),
+    startSkillRun: (w, r) => client.startSkillRun(w, r),
   };
   await runWorkerLoop(
     {
@@ -79,6 +83,8 @@ export async function runWorkerV2(env: NodeJS.ProcessEnv = process.env): Promise
       version: VERSION,
       handler: makeHandler({ inference, apiUrl, turnUserUid }, turns),
       log: (l) => process.stderr.write(`worker: ${l}\n`),
+      // The chart probes this file (`tonoman worker --v2 --alive <seconds>`).
+      onAlive: () => void touchAlive(alivePath(env)),
     },
     ac.signal,
   );

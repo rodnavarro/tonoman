@@ -20,6 +20,13 @@ export class LeaseLost extends Error {
   }
 }
 
+/** A run with this workflow id is already queued or running. */
+export class AlreadyStarted extends Error {
+  constructor() {
+    super("already started");
+  }
+}
+
 export class ApiClient {
   workerId: string | null = null;
   constructor(private readonly base: string, private readonly token: string) {}
@@ -71,6 +78,13 @@ export class ApiClient {
   /** Puts a message in the queue (the worker's own `ask`: a Skill's steer for a person). */
   async sendMessage(m: { agent: string; conversation: string; channel: string; user?: string; text: string; fromSystem?: boolean; drewOn?: string[] }): Promise<void> {
     await this.call("POST", "/v1/messages", m);
+  }
+
+  /** Starts a run of a Skill as its own work item. Throws `AlreadyStarted` when that run is still open. */
+  async startSkillRun(workflowId: string, run: Record<string, unknown>): Promise<void> {
+    const r = await fetch(this.base.replace(/\/+$/, "") + "/v1/skill-runs", { method: "POST", headers: this.headers(), body: JSON.stringify({ workflowId, run }) });
+    if (r.status === 409) throw new AlreadyStarted();
+    if (!r.ok) throw new Error(`runtime-api POST /v1/skill-runs: ${r.status} ${await r.text().catch(() => "")}`);
   }
 
   async result(id: string, r: WorkResult): Promise<void> {
