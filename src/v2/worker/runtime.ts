@@ -14,6 +14,7 @@ import type { TurnUsage } from "../../core/contracts";
 import { EventRecorder } from "./events";
 import { ToolTracker, traced } from "./trace";
 import { admit } from "../../worker/admit";
+import { makeItemScope } from "./itemscope";
 import { HubConnector } from "../channels/hub";
 import type { ApiClient } from "./client";
 import type { TurnRuntime } from "./turns";
@@ -117,7 +118,7 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
   };
 
   /** The runtime of the current roster. It is built again when the roster version changes. */
-  const current = async (): Promise<Built> => {
+  const refresh = async (): Promise<Built> => {
     if (built) {
       const r = await client.roster(built.version).catch(() => null); // 304 or a failure: keep what we have
       if (!r) return built;
@@ -126,8 +127,11 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     built = await building;
     return built;
   };
+  // Inside a work item, `current` is the runtime the item took when it started (itemscope.ts).
+  const { current, scope } = makeItemScope(refresh);
 
   return {
+    scope,
     async adopt(agent: string, conversation: string, channelRef: unknown) {
       (await current()).wired.get(agent)?.conn.adopt?.(conversation, channelRef);
     },

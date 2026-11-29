@@ -190,6 +190,26 @@ describe("a turn on the worker", () => {
     await stop();
   });
 
+  it("the adopt, the gates, the turn and the notice of one item all run inside one scope of the runtime", async () => {
+    let open = 0, scopes = 0;
+    const inside: boolean[] = [];
+    const { rt } = runtime({
+      scope: async (fn) => { scopes++; open++; try { return await fn(); } finally { open--; } },
+      adopt: async () => void inside.push(open > 0),
+      admit: async () => (inside.push(open > 0), { admitted: true }),
+      runTurn: async () => { inside.push(open > 0); throw new Error("boom"); },
+      postNotice: async () => void inside.push(open > 0),
+    });
+    const stop = startWorker(rt);
+    await send({ text: "hi" });
+    await t.pool.query("UPDATE conversation SET channel_ref = '{\"a\":1}'");
+    await ready();
+    await until(async () => inside.length === 4);
+    expect(inside).toEqual([true, true, true, true]);
+    expect(scopes).toBe(1);
+    await stop();
+  });
+
   it("a notice item posts the restart note to the channel", async () => {
     const { rt, calls } = runtime();
     const stop = startWorker(rt);
