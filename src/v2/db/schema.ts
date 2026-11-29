@@ -5,7 +5,7 @@ import { pgTable, text, integer, boolean, timestamp, jsonb, bigserial, customTyp
 const bytea = customType<{ data: Buffer }>({ dataType: () => "bytea" });
 const ts = (n: string) => timestamp(n, { withTimezone: true });
 
-export const pool = pgTable("pool", { id: text("id").primaryKey(), name: text("name").notNull(), slotsCap: integer("slots_cap").notNull(), tokenHash: text("token_hash"), createdAt: ts("created_at").notNull() });
+export const pool = pgTable("pool", { id: text("id").primaryKey(), name: text("name").notNull(), slotsCap: integer("slots_cap").notNull(), tokenHash: text("token_hash"), appTokenHash: text("app_token_hash"), createdAt: ts("created_at").notNull() });
 export const worker = pgTable("worker", { id: text("id").primaryKey(), poolId: text("pool_id").notNull(), version: text("version"), slots: integer("slots").notNull(), lastSeenAt: ts("last_seen_at").notNull() });
 export const agent = pgTable("agent", { id: text("id").primaryKey(), poolId: text("pool_id").notNull(), config: jsonb("config").notNull(), configVersion: integer("config_version").notNull() });
 export const conversation = pgTable("conversation", { id: text("id").primaryKey(), agentId: text("agent_id").notNull(), poolId: text("pool_id").notNull(), channel: text("channel"), readyAt: ts("ready_at"), leaseOwner: text("lease_owner"), leaseUntil: ts("lease_until"), openTurnId: text("open_turn_id") });

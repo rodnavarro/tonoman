@@ -116,6 +116,10 @@ CREATE TABLE sealed_credential (
   PRIMARY KEY (pool_id, name)
 );`,
   },
+  {
+    id: "0002_pool_app_token",
+    sql: `ALTER TABLE pool ADD COLUMN app_token_hash text;`,
+  },
 ];
 
 /** Runs the migrations that have not run yet. Safe to call from several processes. */

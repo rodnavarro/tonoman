@@ -1,0 +1,83 @@
+// The pull loop of runtime-worker. It says hello, then runs `slots` pollers. Each poller
+// long-polls for one work item, runs the handler, sends a heartbeat each second while the handler
+// runs, and posts the result. A cancel or a lost lease aborts the handler's signal.
+import { ApiClient, LeaseLost, type WorkItem, type WorkResult } from "./client";
+
+export interface HandlerContext {
+  /** Aborts when the item is cancelled, the lease is lost or the worker stops. */
+  signal: AbortSignal;
+}
+export type Handler = (item: WorkItem, ctx: HandlerContext) => Promise<WorkResult>;
+
+export interface LoopOptions {
+  client: ApiClient;
+  slots: number;
+  version: string;
+  handler: Handler;
+  /** Seconds of one long-poll. Default 30. */
+  pollWaitSeconds?: number;
+  /** Milliseconds between heartbeats. Default 1000. */
+  heartbeatMs?: number;
+  log?: (line: string) => void;
+}
+
+const sleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((r) => {
+    const t = setTimeout(r, ms);
+    signal.addEventListener("abort", () => { clearTimeout(t); r(); }, { once: true });
+  });
+
+/** Runs until `stop` aborts. A running item is aborted and gets no result: its lease runs out and another worker takes it. */
+export async function runWorkerLoop(o: LoopOptions, stop: AbortSignal): Promise<void> {
+  const log = o.log ?? (() => {});
+  await o.client.hello(o.version, o.slots);
+  const poller = async (n: number): Promise<void> => {
+    while (!stop.aborted) {
+      let item: WorkItem | null;
+      try {
+        item = await o.client.poll(o.pollWaitSeconds ?? 30, stop);
+      } catch (e) {
+        log(`poll ${n} failed: ${(e as Error).message}`);
+        await sleep(2000, stop);
+        continue;
+      }
+      if (!item) continue;
+      await runItem(o, item, stop, log);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, o.slots) }, (_, i) => poller(i)));
+}
+
+async function runItem(o: LoopOptions, item: WorkItem, stop: AbortSignal, log: (s: string) => void): Promise<void> {
+  const ac = new AbortController();
+  const abort = () => ac.abort();
+  stop.addEventListener("abort", abort, { once: true });
+  let lost = false;
+
+  const beat = setInterval(() => {
+    o.client.heartbeat(item.id).then(
+      (r) => { if (r.cancel) abort(); },
+      (e) => {
+        if (e instanceof LeaseLost) { lost = true; abort(); }
+        else log(`heartbeat of ${item.id} failed: ${(e as Error).message}`);
+      },
+    );
+  }, o.heartbeatMs ?? 1000);
+
+  let result: WorkResult;
+  try {
+    result = await o.handler(item, { signal: ac.signal });
+  } catch (e) {
+    result = ac.signal.aborted ? { state: "cancelled" } : { state: "failed", error: (e as Error).message };
+  } finally {
+    clearInterval(beat);
+    stop.removeEventListener("abort", abort);
+  }
+  // The worker is stopping, or it lost the item: say nothing. Another worker runs it again.
+  if (lost || stop.aborted) return;
+  try {
+    await o.client.result(item.id, result);
+  } catch (e) {
+    if (!(e instanceof LeaseLost)) log(`result of ${item.id} failed: ${(e as Error).message}`);
+  }
+}

@@ -4,6 +4,7 @@ import type { Server } from "node:http";
 import { makeTestDb, type TestDb } from "../db/testdb";
 import { enqueueWork } from "../queue/work";
 import { createApi, hashToken } from "./server";
+import { verifyToken } from "../gateway/gateway";
 
 let t: TestDb;
 let srv: Server;
@@ -100,5 +101,18 @@ describe("api", () => {
     expect(body.version).toBe(3);
     expect(body.agents).toEqual([{ id: "a1", config: { x: 1 } }]);
     expect((await fetch(base + "/v1/roster?since=3", { headers: H })).status).toBe(304);
+  });
+
+  it("puts a gateway token in the payload of a claimed item when it has a secret", async () => {
+    const srv2 = createApi({ db: t.pool, gatewaySecret: "s3" });
+    await new Promise<void>((r) => srv2.listen(0, "127.0.0.1", r));
+    const b2 = `http://127.0.0.1:${(srv2.address() as AddressInfo).port}`;
+    const { workerId } = await (await fetch(b2 + "/v1/workers/hello", { method: "POST", headers: H, body: "{}" })).json();
+    const id = await enqueueWork(t.pool, { kind: "job", poolId: "p1", payload: { a: 1 } });
+    const w = await (await fetch(b2 + "/v1/work?wait=0", { headers: { ...H, "x-worker-id": workerId } })).json();
+    expect(w.payload).toMatchObject({ a: 1 });
+    expect(verifyToken("s3", w.payload.gatewayToken)).toBe(id);
+    srv2.closeAllConnections();
+    srv2.close();
   });
 });

@@ -4,6 +4,7 @@
 import * as http from "node:http";
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
+import { issueToken } from "../gateway/gateway";
 import { claimWork, heartbeatWork, finishWork, getWork } from "../queue/work";
 
 export const hashToken = (t: string): string => createHash("sha256").update(t).digest("hex");
@@ -20,12 +21,16 @@ export interface Reply {
   body?: unknown;
 }
 /** A route handler. Return null for "not mine" so the next one can try. */
-export type Route = (req: http.IncomingMessage, ctx: Ctx) => Promise<Reply | null>;
+export type Route = (req: http.IncomingMessage, ctx: Ctx, res: http.ServerResponse) => Promise<Reply | null>;
 
 export interface ApiOptions {
   db: Pool;
   /** Routes of other lanes (jobs, runs). They run after the hop 1 routes, with the worker token's pool. */
   extraRoutes?: Route[];
+  /** The inference gateway handler (src/v2/gateway). It answers /v1/llm/* with its own token check. */
+  gateway?: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<boolean>;
+  /** Signs the gateway token that a claimed work item carries. Without it, no token is added. */
+  gatewaySecret?: string;
 }
 
 const MAX_BODY = 2 * 1024 * 1024;
@@ -64,7 +69,7 @@ export function createApi(opts: ApiOptions): http.Server {
     return r.rows[0]?.id ?? null;
   }
 
-  const hop1: Route = async (req, ctx) => {
+  const hop1: Route = async (req, ctx, res) => {
     const { url, poolId, workerId, body } = ctx;
     const p = url.pathname;
     const method = req.method;
@@ -82,11 +87,15 @@ export function createApi(opts: ApiOptions): http.Server {
       const wait = Math.min(30, Math.max(0, Number(url.searchParams.get("wait")) || 0));
       const end = Date.now() + wait * 1000;
       const ac = new AbortController();
-      req.on("close", () => ac.abort());
+      // The response closes when the client goes away. (The request closes as soon as its body is read.)
+      res.on("close", () => ac.abort());
       for (;;) {
         await db.query("UPDATE worker SET last_seen_at = now() WHERE id = $1", [workerId]);
         const w = await claimWork(db, { poolId, workerId });
-        if (w) return json(200, { id: w.id, kind: w.kind, attempt: w.attempt, lease_until: w.leaseUntil, payload: w.payload });
+        if (w) {
+          const payload = opts.gatewaySecret ? { ...(w.payload as object), gatewayToken: issueToken(opts.gatewaySecret, w.id) } : w.payload;
+          return json(200, { id: w.id, kind: w.kind, attempt: w.attempt, lease_until: w.leaseUntil, payload });
+        }
         if (ac.signal.aborted || Date.now() >= end) return json(204);
         await sleep(Math.min(250, end - Date.now()), ac.signal);
       }
@@ -140,13 +149,14 @@ export function createApi(opts: ApiOptions): http.Server {
         await db.query("SELECT 1");
         return send(json(200, { ok: true }));
       }
+      if (opts.gateway && url.pathname.startsWith("/v1/llm/") && (await opts.gateway(req, res))) return;
       const poolId = await poolOfToken(req);
       if (!poolId) return send(err(401, "unauthorized", "send a valid bearer token"));
       const body = req.method === "POST" || req.method === "PUT" ? await readBody(req) : undefined;
       const wid = req.headers["x-worker-id"];
       const ctx: Ctx = { db, poolId, workerId: typeof wid === "string" ? wid : null, url, body };
       for (const r of routes) {
-        const out = await r(req, ctx);
+        const out = await r(req, ctx, res);
         if (out) return send(out);
       }
       send(err(404, "not_found", "no such route"));

@@ -1,0 +1,68 @@
+// The configuration file of a standalone runtime (docs/v2/contract.md, "Configuration of a standalone
+// runtime"). A token is never in the file: the file names the environment variable that holds it.
+// runtime-api stores the sha256 of each token on the pool.
+import { promises as fs } from "node:fs";
+import type { Pool } from "pg";
+import { hashToken } from "./server";
+
+export interface PoolConfig {
+  name: string;
+  slots?: number;
+  appTokenEnv?: string;
+  workerTokenEnv?: string;
+}
+export interface AgentConfig {
+  id: string;
+  pool: string;
+  instructions: string;
+  model?: string;
+  tools?: boolean;
+}
+export interface RuntimeConfig {
+  pools: PoolConfig[];
+  agents: AgentConfig[];
+}
+
+/** Reads and checks the file. Throws a message a person can act on. */
+export async function readConfig(file: string): Promise<RuntimeConfig> {
+  const raw = JSON.parse(await fs.readFile(file, "utf8")) as Partial<RuntimeConfig>;
+  const pools = raw.pools ?? [];
+  const agents = raw.agents ?? [];
+  const names = new Set<string>();
+  for (const p of pools) {
+    if (!p.name) throw new Error("config: a pool has no name");
+    if (names.has(p.name)) throw new Error(`config: the pool "${p.name}" is listed twice`);
+    names.add(p.name);
+  }
+  for (const a of agents) {
+    if (!a.id || typeof a.instructions !== "string") throw new Error(`config: agent "${a.id ?? "?"}" needs an id and instructions`);
+    if (!names.has(a.pool)) throw new Error(`config: agent "${a.id}" names the pool "${a.pool}", which is not listed`);
+  }
+  return { pools, agents };
+}
+
+/** Creates or updates the pools and the agents. `env` holds the tokens the file names. */
+export async function applyConfig(db: Pool, cfg: RuntimeConfig, env: NodeJS.ProcessEnv, defaultModel?: string): Promise<void> {
+  const hashOf = (name?: string, what = "token"): string | null => {
+    if (!name) return null;
+    const v = env[name];
+    if (!v) throw new Error(`config: the ${what} variable ${name} is not set`);
+    return hashToken(v);
+  };
+  for (const p of cfg.pools) {
+    await db.query(
+      `INSERT INTO pool (id, name, slots_cap, token_hash, app_token_hash) VALUES ($1, $1, $2, $3, $4)
+       ON CONFLICT (id) DO UPDATE SET slots_cap = excluded.slots_cap, token_hash = excluded.token_hash, app_token_hash = excluded.app_token_hash`,
+      [p.name, p.slots ?? 4, hashOf(p.workerTokenEnv, "worker token"), hashOf(p.appTokenEnv, "app token")],
+    );
+  }
+  for (const a of cfg.agents) {
+    const config = { instructions: a.instructions, model: a.model ?? defaultModel ?? null, tools: a.tools === true };
+    await db.query(
+      `INSERT INTO agent (id, pool_id, config, config_version) VALUES ($1, $2, $3, 1)
+       ON CONFLICT (id) DO UPDATE SET pool_id = excluded.pool_id, config = excluded.config,
+         config_version = CASE WHEN agent.config = excluded.config AND agent.pool_id = excluded.pool_id THEN agent.config_version ELSE agent.config_version + 1 END`,
+      [a.id, a.pool, JSON.stringify(config)],
+    );
+  }
+}
