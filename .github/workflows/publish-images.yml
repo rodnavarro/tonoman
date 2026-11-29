@@ -79,24 +79,22 @@ jobs:
 
       # The same file production is built from, with the same context (the repo root). The version
       # baked into the image is the tag, so `tonoman --version` on a laptop says what was installed.
-      - name: Build
+      # One image for amd64 and arm64 (Graviton and Apple silicon nodes run it as they are).
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build and push (amd64 and arm64)
         run: |
           set -euo pipefail
-          docker build -f build/gateway/Containerfile \
+          tags=(-t "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}")
+          if [ "${{ steps.meta.outputs.latest }}" = "1" ]; then tags+=(-t "${{ steps.meta.outputs.image }}:latest"); fi
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            -f build/gateway/Containerfile \
             --build-arg "TONOMAN_VERSION=${{ steps.meta.outputs.tag }}" \
             --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
             --label "org.opencontainers.image.version=${{ steps.meta.outputs.tag }}" \
-            -t "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}" .
-
-      - name: Push
-        run: |
-          set -euo pipefail
-          docker push "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}"
-          if [ "${{ steps.meta.outputs.latest }}" = "1" ]; then
-            docker tag "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}" "${{ steps.meta.outputs.image }}:latest"
-            docker push "${{ steps.meta.outputs.image }}:latest"
-          fi
+            "${tags[@]}" .
 
       - name: Summary
         run: |

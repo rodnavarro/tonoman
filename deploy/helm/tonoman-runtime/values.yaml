@@ -1,0 +1,98 @@
+# The Tonoman runtime v2, alone: runtime-api and runtime-worker. The interfaces are in
+# docs/v2/contract.md. Nothing here names a customer: an install sets its own values.
+
+image:
+  repository: ghcr.io/rodnavarro/tonoman
+  tag: ""            # required: a published tag, for example pr-30 or v2.0.0
+  digest: ""         # optional: sha256:... pins the exact image; the tag is then only a label
+  pullPolicy: IfNotPresent
+
+# The runtime database. Give an existing Secret with a DATABASE_URL key, or turn on
+# externalSecrets.database below to make that Secret from a secret store.
+database:
+  existingSecret: ""          # required unless externalSecrets.database.enabled
+  key: DATABASE_URL
+
+# Pools and agents of a standalone runtime (contract: "Configuration of a standalone runtime").
+pools:
+  - name: default
+    slots: 2
+    # The Secret that holds the credential an app sends to /v1/jobs (key: appTokenKey).
+    appTokenSecret: ""        # required unless externalSecrets.poolToken.enabled
+    appTokenKey: TONOMAN_POOL_TOKEN
+agents: []
+#  - id: example-agent
+#    pool: default
+#    instructions: |
+#      What the agent does.
+#    model: ""                # empty = inference.defaultModel
+#    tools: false
+
+inference:
+  # bedrock: the gateway signs with the runtime-api pod's identity (EKS Pod Identity or IRSA).
+  # anthropic: the gateway adds an API key from anthropic.apiKeySecret.
+  mode: bedrock
+  defaultModel: ""            # required, for example a us.* Claude Haiku inference profile id
+  bedrock:
+    region: ""                # required in bedrock mode
+    allowModels: []           # empty = any model
+  anthropic:
+    apiKeySecret: ""
+    apiKeyKey: ANTHROPIC_API_KEY
+
+api:
+  replicas: 1
+  port: 8080
+  serviceAccount:
+    create: true
+    name: tonoman-runtime-api # the account a pod identity is bound to
+    annotations: {}
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { memory: 512Mi }
+
+worker:
+  replicas: 1
+  slots: 2
+  # Optional v1 turn users (setpriv). Empty = the harness runs as the worker's own user, which
+  # is enough for jobs with no tools. Turn users need the worker to run as root.
+  turnUsers: ""
+  resources:
+    requests: { cpu: 250m, memory: 1Gi }
+    limits: { memory: 2Gi }
+  # The harness homes (sessions). One worker: an emptyDir is enough. More workers that must
+  # resume each other's turns: an existing ReadWriteMany claim.
+  homes:
+    existingClaim: ""
+
+# The runtime's own secrets: the gateway secret (TONOMAN_GATEWAY_SECRET) and one worker token per
+# pool (TONOMAN_POOL_<POOL>_WORKER_TOKEN, the pool name in capitals, "-" as "_").
+# - existingSecret: a Secret with those keys.
+# - externalSecrets.internal: make it from a secret store.
+# - neither: `helm install` generates them once and keeps them (lookup). Do NOT use this under
+#   Argo CD: it renders without a cluster, so the values would change on every sync.
+internal:
+  existingSecret: ""
+
+# Optional: make the Secrets from an External Secrets Operator store.
+externalSecrets:
+  apiVersion: external-secrets.io/v1   # external-secrets.io/v1beta1 for an operator older than 0.16
+  storeRef:
+    kind: ClusterSecretStore
+    name: ""
+  refreshInterval: 1h
+  database:
+    enabled: false
+    # A store entry with the keys host, port, dbname, username and password.
+    remoteKey: ""
+    sslmode: require
+  internal:
+    enabled: false
+    # Where each key listed under "internal" above comes from. One Secret, keys from any entries:
+    # - { secretKey: TONOMAN_GATEWAY_SECRET, remoteKey: <entry>, remoteProperty: <key in it> }
+    data: []
+  poolToken:
+    enabled: false
+    # A store entry with the pool's app token under remoteProperty.
+    remoteKey: ""
+    remoteProperty: TONOMAN_POOL_TOKEN
