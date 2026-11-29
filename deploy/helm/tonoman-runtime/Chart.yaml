@@ -1,0 +1,6 @@
+apiVersion: v2
+name: tonoman-runtime
+description: The Tonoman runtime alone (runtime-api and runtime-worker), for a cluster with its own database. No UI; Tonoman Cloud is the UI.
+type: application
+version: 0.1.0
+appVersion: "v2-dev"
