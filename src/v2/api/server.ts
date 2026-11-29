@@ -5,7 +5,7 @@ import * as http from "node:http";
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { issueToken } from "../gateway/gateway";
-import { claimNext, endTurn, enqueueMessage } from "../queue/conversation";
+import { claimNext, endTurn, enqueueMessage, ConversationIdTaken } from "../queue/conversation";
 import { startSkillRun } from "../queue/skillruns";
 import { replaceSchedules, ScheduleIdTaken } from "../queue/schedules";
 import { endSkillRun } from "../queue/schedules";
@@ -161,11 +161,16 @@ export function createApi(opts: ApiOptions): http.Server {
       if (!agent || !conversation || !channel || typeof b.text !== "string") return err(400, "bad_request", "agent, conversation, channel and text are required");
       if (!(await db.query("SELECT 1 FROM agent WHERE id = $1 AND pool_id = $2", [agent, poolId])).rowCount) return err(404, "unknown_agent", `no agent "${agent}" in this pool`);
       const list = (v: unknown): string[] | undefined => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : undefined);
-      const r = await enqueueMessage(db, {
-        conversationId: conversation, agentId: agent, poolId, channel, userId: str("user"), text: b.text,
-        media: list(b.media), fromSystem: b.fromSystem === true, drewOn: list(b.drewOn),
-      });
-      return json(202, r);
+      try {
+        const r = await enqueueMessage(db, {
+          conversationId: conversation, agentId: agent, poolId, channel, userId: str("user"), text: b.text,
+          media: list(b.media), fromSystem: b.fromSystem === true, drewOn: list(b.drewOn),
+        });
+        return json(202, r);
+      } catch (e) {
+        if (e instanceof ConversationIdTaken) return err(409, "conversation_id_taken", e.message);
+        throw e;
+      }
     }
 
     if (method === "POST" && p === "/v1/skill-runs") {
@@ -199,7 +204,7 @@ export function createApi(opts: ApiOptions): http.Server {
       const version = await rosterVersion(db, poolId);
       const since = url.searchParams.get("since");
       if (since !== null && Number(since) === version) return json(304);
-      return json(200, { version, agents: r.rows.map((x) => ({ id: x.id, config: x.config })) });
+      return json(200, { version, agents: r.rows.map((x) => ({ id: x.id, source: x.source, config: x.config })) });
     }
     return null;
   };

@@ -185,6 +185,15 @@ ALTER TABLE agent ADD COLUMN enabled boolean NOT NULL DEFAULT true;`,
 -- How to address a reply on the channel (for Teams, the conversation reference of the inbound activity).
 ALTER TABLE conversation ADD COLUMN channel_ref jsonb;`,
   },
+  {
+    id: "0011_skill_run_index_per_pool",
+    sql: `
+-- A workflow id is chosen by the caller, so it is only unique inside its pool. Another pool must not be able to
+-- block a run by choosing the same id.
+DROP INDEX work_one_open_skill_run;
+CREATE UNIQUE INDEX work_one_open_skill_run ON work (pool_id, (payload->>'workflowId'))
+  WHERE kind = 'skill_run' AND state IN ('queued','running') AND payload->>'workflowId' IS NOT NULL;`,
+  },
 ];
 
 /** Runs the migrations that have not run yet. Safe to call from several processes. */

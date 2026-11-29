@@ -123,6 +123,7 @@ export type Resolved =
   | { kind: "up" | "worker" | "workerv2" | "api" | "down" | "auth" | "version" | "help" | "logs" | "runtime" | "sync" }
   | { kind: "get" | "create" | "delete" | "set" | "open" | "close"; resource: Resource }
   | { kind: "backend"; agent: string; mode?: string }
+  | { kind: "skills-register" }
   | { kind: "learn"; args: string[] }
   | { kind: "usage"; exitCode: number; error?: string };
 
@@ -160,6 +161,10 @@ export function resolveCommand(argv: string[]): Resolved {
       return { kind: "logs" };
     case "runtime":
       return { kind: "runtime" };
+    case "skills":
+      // `tonoman skills register`: the platform reports the built-in Skills to the Cloud catalogue, once, with the
+      // system token. A runtime on a pool credential does not (docs/v2/contract.md).
+      return argv[1] === "register" ? { kind: "skills-register" } : { kind: "usage", exitCode: 2, error: "usage: tonoman skills register" };
     case "learn":
       // `tonoman learn` — persist a learning to the right git (learn-durable). Flags parsed by the handler.
       return { kind: "learn", args: argv.slice(1) };
@@ -1043,6 +1048,14 @@ async function main(): Promise<void> {
       echoEnv(env);
       await runRuntime(rest.slice(1));
       return;
+    case "skills-register": {
+      const { registerBuiltinSkills } = await import("./worker/worker");
+      const r = await registerBuiltinSkills();
+      process.stdout.write(`skills: registered ${r.registered}, failed ${r.failed}${r.skipped ? " (skipped: a pool credential, or no TONOMANCLOUD_API_URL)" : ""}
+`);
+      // A failure is loud: a deploy or a stack boot step must see it. A skip is not a failure of this command.
+      process.exit(r.failed > 0 ? 1 : 0);
+    }
     case "learn":
       // In-process, agent-side (learn-durable Model B): a JSON receipt on stdout, no env echo (keeps
       // stdout parseable for the calling agent). Errors surface as a JSON {ok:false} + exit 1 below.
