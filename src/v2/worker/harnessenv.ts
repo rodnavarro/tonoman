@@ -2,23 +2,26 @@
 // The harness reaches the model only through runtime-api's gateway, with the work item's gateway
 // token. It never gets an AWS credential, a database URL or a pool token.
 
-export type Inference = "bedrock" | "anthropic";
+/** `subscription`: the harness uses the Claude login in its own home, as v1 does. The gateway is not used. */
+export type Inference = "bedrock" | "anthropic" | "subscription";
 
 export interface HarnessEnvInput {
   inference: Inference;
   /** runtime-api, for example `http://tonoman-runtime-api:8080` */
   apiUrl: string;
-  gatewayToken: string;
+  gatewayToken?: string;
   model?: string;
+  /** `subscription` only: the long-lived login token, when the worker has one. */
+  oauthToken?: string;
 }
 
 /** PURE: the settings the harness is given on top of the worker's allowlisted environment. */
 export function harnessEnvFor(i: HarnessEnvInput): Record<string, string> {
   const api = i.apiUrl.replace(/\/+$/, "");
-  const common: Record<string, string> = {
-    ANTHROPIC_CUSTOM_HEADERS: `x-tonoman-gateway-token: ${i.gatewayToken}`,
-    ...(i.model ? { ANTHROPIC_MODEL: i.model } : {}),
-  };
+  const model: Record<string, string> = i.model ? { ANTHROPIC_MODEL: i.model } : {};
+  if (i.inference === "subscription") return { ...model, ...(i.oauthToken ? { CLAUDE_CODE_OAUTH_TOKEN: i.oauthToken } : {}) };
+  if (!i.gatewayToken) throw new Error("a gateway token is needed");
+  const common: Record<string, string> = { ANTHROPIC_CUSTOM_HEADERS: `x-tonoman-gateway-token: ${i.gatewayToken}`, ...model };
   if (i.inference === "bedrock") {
     return {
       ...common,

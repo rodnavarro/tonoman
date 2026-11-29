@@ -5,7 +5,7 @@ import * as http from "node:http";
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { issueToken } from "../gateway/gateway";
-import { claimWork, heartbeatWork, finishWork, getWork } from "../queue/work";
+import { claimWork, releaseWork, heartbeatWork, finishWork, getWork } from "../queue/work";
 
 export const hashToken = (t: string): string => createHash("sha256").update(t).digest("hex");
 
@@ -92,6 +92,11 @@ export function createApi(opts: ApiOptions): http.Server {
       for (;;) {
         await db.query("UPDATE worker SET last_seen_at = now() WHERE id = $1", [workerId]);
         const w = await claimWork(db, { poolId, workerId });
+        if (w && ac.signal.aborted) {
+          // The worker went away while we claimed. Nobody will run this item, so give it back.
+          await releaseWork(db, w.id, workerId);
+          return json(204);
+        }
         if (w) {
           const payload = opts.gatewaySecret ? { ...(w.payload as object), gatewayToken: issueToken(opts.gatewaySecret, w.id) } : w.payload;
           return json(200, { id: w.id, kind: w.kind, attempt: w.attempt, lease_until: w.leaseUntil, payload });

@@ -220,6 +220,7 @@ A runtime that is not enrolled in Cloud reads its pools and agents from one JSON
 | `TONOMAN_WORKER_SLOTS` | work items at once; default 2 |
 | `TONOMAN_INFERENCE` | `bedrock` or `anthropic`: the harness reaches the model through the gateway. `subscription`: the harness uses the Claude login in its home, as v1 does (`D-LOGIN-IN-CHANNEL`), and the gateway is not used. |
 | `TONOMAN_TURN_USERS` | optional (v1 meaning). Empty = the harness runs as the worker's own user. |
+| `TONOMAN_JOB_UID` | the Linux user number a job's harness runs as, when `TONOMAN_TURN_USERS=on`; default `20000` |
 
 **What the worker gives the harness.** The work item carries a gateway token (`issueToken` in `src/v2/gateway/gateway.ts`), made by runtime-api at claim time. The harness environment is allowlisted, and gets:
 - Bedrock: `CLAUDE_CODE_USE_BEDROCK=1`, `CLAUDE_CODE_SKIP_BEDROCK_AUTH=1`, `ANTHROPIC_BEDROCK_BASE_URL=$TONOMAN_API_URL/v1/llm/bedrock`, `AWS_REGION` (any value; the gateway signs for its own region), `ANTHROPIC_MODEL`, `ANTHROPIC_CUSTOM_HEADERS="x-tonoman-gateway-token: <token>"`.
@@ -227,3 +228,5 @@ A runtime that is not enrolled in Cloud reads its pools and agents from one JSON
 - Never an AWS credential, a database URL or a pool token.
 
 Checked with Claude Code 2.1.332: in Bedrock mode it sends `ANTHROPIC_CUSTOM_HEADERS` and `POST <base>/model/<model id, not encoded>/invoke-with-response-stream`. It also sends `GET <base>/inference-profiles` without the header; the gateway answers it `401`, and Claude Code goes on.
+
+**Subscription mode.** With `TONOMAN_INFERENCE=subscription` the harness gets the model name and, when the worker has one, `CLAUDE_CODE_OAUTH_TOKEN`. It gets nothing else. Its login folder is `$CLAUDE_CONFIG_DIR`, or `$HOME/.claude`, so a worker that is not root can write it.

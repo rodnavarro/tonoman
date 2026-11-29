@@ -32,6 +32,11 @@ describe("harness env", () => {
     expect(e).toMatchObject({ ANTHROPIC_BASE_URL: "http://api:8080/v1/llm/anthropic", ANTHROPIC_API_KEY: "unused" });
     expect(e.CLAUDE_CODE_USE_BEDROCK).toBeUndefined();
   });
+  it("gives a subscription harness nothing but the model", () => {
+    expect(harnessEnvFor({ inference: "subscription", apiUrl: "http://api:8080", gatewayToken: "x", model: "m" })).toEqual({ ANTHROPIC_MODEL: "m" });
+    expect(harnessEnvFor({ inference: "subscription", apiUrl: "http://api:8080" })).toEqual({});
+    expect(harnessEnvFor({ inference: "subscription", apiUrl: "http://api:8080", oauthToken: "t" })).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "t" });
+  });
   it("removes AWS credentials from an environment", () => {
     const env: NodeJS.ProcessEnv = { AWS_ACCESS_KEY_ID: "a", AWS_SECRET_ACCESS_KEY: "b", AWS_SESSION_TOKEN: "c", AWS_REGION: "us-east-1", PATH: "/bin" };
     expect(dropAwsCredentials(env).sort()).toEqual(["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"]);

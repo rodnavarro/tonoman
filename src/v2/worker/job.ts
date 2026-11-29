@@ -38,8 +38,18 @@ export interface JobDeps {
   makeRunner?: (harnessEnv: Record<string, string>) => TurnRunner;
 }
 
+/** Where the Claude login is, for `subscription`: under the worker's HOME, so a non-root worker can write it. */
+const loginHome = (): string => process.env.CLAUDE_CONFIG_DIR || path.join(process.env.HOME || os.homedir(), ".claude");
+
 const defaultRunner = (inference: Inference) => (harnessEnv: Record<string, string>): TurnRunner =>
-  new Runner({ local: true, backend: inference === "bedrock" ? "bedrock" : "subscription", harnessEnv, closedShell: true, maxTurns: 1 });
+  new Runner({
+    local: true,
+    backend: inference === "bedrock" ? "bedrock" : "subscription",
+    harnessEnv,
+    closedShell: true,
+    maxTurns: 1,
+    ...(inference === "subscription" ? { configHome: loginHome() } : {}),
+  });
 
 /** Makes the job's own folder. As the turn user when there is one, so the worker (root) never writes in the user's home. */
 async function workspace(id: string, user?: TurnUser): Promise<{ dir: string; remove(): Promise<void> }> {
@@ -53,8 +63,8 @@ async function workspace(id: string, user?: TurnUser): Promise<{ dir: string; re
 }
 
 export async function runHarnessJob(deps: JobDeps, id: string, p: JobPayload, signal: AbortSignal): Promise<HarnessOutput> {
-  if (!p.gatewayToken) throw new HarnessFailure("harness_error", "the work item has no gateway token");
-  const env = harnessEnvFor({ inference: deps.inference, apiUrl: deps.apiUrl, gatewayToken: p.gatewayToken, model: p.model });
+  if (deps.inference !== "subscription" && !p.gatewayToken) throw new HarnessFailure("harness_error", "the work item has no gateway token");
+  const env = harnessEnvFor({ inference: deps.inference, apiUrl: deps.apiUrl, gatewayToken: p.gatewayToken, model: p.model, oauthToken: process.env.CLAUDE_CODE_OAUTH_TOKEN });
   const runner = (deps.makeRunner ?? defaultRunner(deps.inference))(env);
   const user = deps.turnUserUid !== undefined ? await asUser(deps.turnUserUid) : undefined;
   const ws = await workspace(id, user);
