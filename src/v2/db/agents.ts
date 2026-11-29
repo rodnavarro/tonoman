@@ -16,6 +16,15 @@ export async function agentConfigForJobs(db: Pool, poolId: string, agentId: stri
   return (await db.query("SELECT config FROM agent WHERE id = $1 AND pool_id = $2 AND enabled", [agentId, poolId])).rows[0]?.config;
 }
 
+/**
+ * Is this agent of the pool, and enabled? A disabled agent (Cloud no longer names it, or an operator turned it off) is not
+ * served: nothing new starts on its name (a message, a Skill run, schedule rows, a job). Work that is already running for it can
+ * still report and be cancelled, so the work-item routes do not ask.
+ */
+export async function agentIsServed(db: Pool, poolId: string, agentId: string): Promise<boolean> {
+  return (await db.query("SELECT 1 FROM agent WHERE id = $1 AND pool_id = $2 AND enabled", [agentId, poolId])).rowCount! > 0;
+}
+
 export async function agentTakesJobs(db: Pool, poolId: string, agentId: string): Promise<boolean> {
   return (await agentConfigForJobs(db, poolId, agentId)) !== undefined;
 }
