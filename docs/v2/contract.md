@@ -113,6 +113,7 @@ Auth: `Authorization: Bearer <worker token>`. After `hello`, a worker sends `x-w
 | `POST /v1/work/:id/result` | `{state: done|cancelled|failed, partial?, error?, usage?}` |
 | `GET /v1/roster?since=<version>` | the pool's agents and config; `304` when not changed |
 | `POST /v1/messages` | `{agent, conversation, channel, user?, text, media?, fromSystem?, drewOn?}` → `202 {kind: "message", messageId, steered}`, or `{kind: "command", command, cancelledRunning}` for `/stop` and `/new`. The inbound route of the queue: it calls `enqueueMessage` for an agent of the worker's pool. The worker uses it for a Skill's steer (`ask`). Channels inside runtime-api call `enqueueMessage` directly. `404 unknown_agent` |
+| `PUT /v1/schedules/:agent` | `{group: "skills" \| "drops", rows: [{id, skill, cron, tz?, enabled?, input}]}` → `200 {rows}`. Sets the agent's rows of that group and removes its other rows of that group, all or nothing (a row that did not change keeps its next run). The pool comes from the token and the agent from the path. `404 unknown_agent`, `400` for a bad cron, a row outside the group, or a bad body, `409 schedule_id_taken` when a row id already belongs to another pool or another agent (nothing of the call is kept; the id format is not what protects it, the update is guarded by the owner) |
 
 ## Hop 2: runtime-api → Cloud (lane C)
 Auth: the pool's Cloud credential (see Credentials). All calls go out from runtime-api.
@@ -251,7 +252,7 @@ A runtime that is not enrolled in Cloud reads its pools and agents from one JSON
 |---|---|
 | `TONOMAN_API_URL` | runtime-api, for example `http://tonoman-runtime-api:8080` |
 | `TONOMAN_WORKER_TOKEN` | the pool's worker token |
-| `TONOMAN_WORKER_SLOTS` | work items at once; default 2 |
+| `TONOMAN_WORKER_SLOTS` | work items at once; default 2. **Do not set more than 2** until a lapsed claim no longer counts as an attempt: a lapsed claim counts, and 3 of them fail the item (see "A claim is confirmed by a heartbeat") |
 | `TONOMAN_INFERENCE` | `bedrock` or `anthropic`: the harness reaches the model through the gateway. `subscription`: the harness uses the Claude login in its home, as v1 does (`D-LOGIN-IN-CHANNEL`), and the gateway is not used. |
 | `TONOMAN_TURN_USERS` | optional (v1 meaning). Empty = the harness runs as the worker's own user. |
 | `TONOMAN_JOB_UID` | the Linux user number a job's harness runs as, when `TONOMAN_TURN_USERS=on`; default `20000` |
@@ -287,7 +288,7 @@ A run is one work item. Its trace is the `run_event` rows that the worker posted
 - A `turn` item: the worker reads the roster (`GET /v1/roster`, again when its version changes), builds the agents with `wire()` and the turn deps with `buildTurnDeps()` (`src/worker/worker.ts`; v1 calls the same function), then: `admit()` (a message it stops ends the item `done` with no turn), then `runTurn` inside `runInTurn`, then `POST /v1/work/:id/result`. A cancel (from a heartbeat) aborts the turn code. A turn that throws tells the channel (as v1's workflow does) and ends `failed`. A turn runs at most 20 minutes.
 - Sessions: the queue owns them. The turn code asks for a session by its v1 key. The worker answers from the payload: the id comes from `sessionKey` (a hash of it, in the shape of a UUID), and `isNew` is `!resume`.
 - A `notice` item: the worker posts `RESTART_NOTE` (`src/turnfailure.ts`) to the conversation through the agent's connector, and ends the item `done`.
-- Not yet: filling the `schedule` table from the roster.
+- The `schedule` table is filled by the worker (see "Schedules of the Skills").
 
 **Events of a turn.** A turn posts the same kinds as a job, through the same recorder: `prompt` (the whole prompt the harness got), `text`, `tool`, `usage`, `done`, `error`. For Claude Code, a `tool` event has `{tool, input, output, isError, inputCut, outputCut}`: one event for each call, made when the tool answers (a call that never answers is recorded at the end, with `output: null`). Input and output are cut at 8,000 characters. For another harness, a `tool` event has `{tool, input: <preview>, output: null}`. A turn shows in `GET /v1/runs` with `kind: "turn"` and the agent from its payload. Its `usage` is the usage of the turn.
 
@@ -300,6 +301,16 @@ The bodies of v1's Skill workflows are plain functions in `src/worker/skillbody.
 - A `skill_run` work item has `payload: {body, input, ...}`. `body` is `skills-tick`, `agenda-tick`, `drops-poll`, `plaud-poll` (from a schedule: its `skill` column, with its `input` column, default `{agent}`) or `run-skill` (the run of one item). The worker runs that body on that input, and ends the item `done`, or `failed` with the error, or `cancelled`.
 - A body that starts the run of one item (v1: `startChild`) calls `POST /v1/skill-runs` `{workflowId, run}` (worker token). It makes a `run-skill` item and a `skill_run` record, answers `202 {started: true}`, and answers `409 already_started` while a run with the same `workflowId` is queued or running (a unique index). Once that run has ended, the same id may start again, and the Skill's own guard (`skillGate`) decides. `404 unknown_agent` for an agent that is not in the pool.
 - A Skill run started from a turn (`!skill`) uses the same route. The worker starts the capability plane (`startSkillPlane`, the function v1 uses) when it builds its runtime, so a Skill's CLI can run.
+
+## Schedules of the Skills
+- **One rule for v1 and v2.** `scheduleSpecs` (`src/worker/schedulespec.ts`) decides what an agent's Skills put on a schedule, from its grants, its timezone, its voice settings and the number of connected drop-watch logins. v1 builds its Temporal schedules from it (`skillsTemporalSchedule`, `dropsTemporalSchedule`). The v2 worker builds rows from it (`scheduleRows`).
+- **The worker fills the rows**, not runtime-api: the voice settings and the connected logins are the worker's own facts. After it builds its runtime, and each time a Skill changes what is scheduled (the same hooks v1 calls), it sends the rows of that agent to `PUT /v1/schedules/:agent`.
+- **Rows.** The agent's one clock is a row `skills:<guid>:every` on the recap interval, and a row `skills:<guid>:at:HH:MM` for each brief time, in the agent's timezone. Each runs `skills-tick`, which asks which copies are due. The drop watcher is one row `drops:<guid>` that runs `drops-poll` with `{agent, version, channel}`; when the Skill's schedule is switched off the row stays with `enabled: false`.
+- **A cron cannot do every interval.** An interval goes up to the next step that divides the hour (1, 2, 3, 4, 5, 6, 10, 12, 15, 20 or 30 minutes), then to whole hours that divide the day, and more than 12 hours is once a day. Never faster than a minute. v1's 60 s drop jitter is not kept (the schedule tick is 15 s).
+- **One tick of a kind at a time for an agent.** The tick skips a row while any `skill_run` item with the same body and agent is queued or running, from any row. The check holds an advisory lock per agent and body, so two runtime-api instances take turns. This replaces v1's schedule overlap SKIP across rows.
+- **A tick runs for the time it was scheduled.** The item has `scheduledAt` (the `next_run_at` the tick consumed), and the Skill body's `startedAt` is that time, so a brief claimed late by a busy worker still runs for its minute (v1: the workflow start time).
+- **Agents that left.** When the config file no longer lists an agent, its rows are deleted. The agent's rows of a group are replaced by each `PUT`.
+
 
 ## A claim is confirmed by a heartbeat
 A poll whose client is gone can still win a claim: its connection looks open to runtime-api until the close is noticed, and a write to a closed socket still succeeds. So a worker has to prove it got the item.

@@ -7,6 +7,7 @@ import type { Pool } from "pg";
 import { issueToken } from "../gateway/gateway";
 import { claimNext, endTurn, enqueueMessage } from "../queue/conversation";
 import { startSkillRun } from "../queue/skillruns";
+import { replaceSchedules, ScheduleIdTaken } from "../queue/schedules";
 import { endSkillRun } from "../queue/schedules";
 import { releaseWork, heartbeatWork, finishWork, getWork } from "../queue/work";
 import { rosterAgents, rosterVersion } from "../db/agents";
@@ -173,6 +174,24 @@ export function createApi(opts: ApiOptions): http.Server {
       if (!(await db.query("SELECT 1 FROM agent WHERE id = $1 AND pool_id = $2", [b.run.agent, poolId])).rowCount) return err(404, "unknown_agent", `no agent "${b.run.agent}" in this pool`);
       const started = await startSkillRun(db, { poolId, workflowId: b.workflowId, run: b.run as { agent: string; skill: string } });
       return started ? json(202, { started: true }) : err(409, "already_started", "a run with this id is already queued or running");
+    }
+
+    const sched = /^\/v1\/schedules\/([^/]+)$/.exec(p);
+    if (method === "PUT" && sched) {
+      const agent = decodeURIComponent(sched[1]);
+      const b = (body ?? {}) as { group?: unknown; rows?: unknown };
+      if ((b.group !== "skills" && b.group !== "drops") || !Array.isArray(b.rows)) return err(400, "bad_request", "group (skills or drops) and rows are required");
+      if (!(await db.query("SELECT 1 FROM agent WHERE id = $1 AND pool_id = $2", [agent, poolId])).rowCount) return err(404, "unknown_agent", `no agent "${agent}" in this pool`);
+      try {
+        // The pool comes from the token and the agent from the path, never from the body.
+        const rows = (b.rows as Record<string, unknown>[]).map((r) => ({ ...r, agentId: agent, poolId })) as Parameters<typeof replaceSchedules>[1]["rows"];
+        await replaceSchedules(db, { poolId, agentId: agent, group: b.group, rows });
+      } catch (e) {
+        // The id is another pool's or another agent's. Nothing was changed.
+        if (e instanceof ScheduleIdTaken) return err(409, "schedule_id_taken", e.message);
+        return err(400, "bad_request", (e as Error).message);
+      }
+      return json(200, { rows: b.rows.length });
     }
 
     if (method === "GET" && p === "/v1/roster") {

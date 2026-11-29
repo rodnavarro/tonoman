@@ -80,6 +80,11 @@ export class ApiClient {
     await this.call("POST", "/v1/messages", m);
   }
 
+  /** Sets the schedule rows of one agent's group (`skills` or `drops`), and removes its other rows of that group. */
+  async putSchedules(agent: string, group: "skills" | "drops", rows: Record<string, unknown>[]): Promise<void> {
+    await this.call("PUT", `/v1/schedules/${encodeURIComponent(agent)}`, { group, rows });
+  }
+
   /** Starts a run of a Skill as its own work item. Throws `AlreadyStarted` when that run is still open. */
   async startSkillRun(workflowId: string, run: Record<string, unknown>): Promise<void> {
     const r = await fetch(this.base.replace(/\/+$/, "") + "/v1/skill-runs", { method: "POST", headers: this.headers(), body: JSON.stringify({ workflowId, run }) });

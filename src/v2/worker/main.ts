@@ -11,6 +11,7 @@ import { HarnessFailure, runHarnessJob, type JobDeps, type JobPayload } from "./
 import { checkJobResult } from "./jobresult";
 import { EventRecorder, toRunUsage } from "./events";
 import { alivePath, touchAlive } from "./alive";
+import { startRosterRefresh, refreshIntervalMs } from "./refresh";
 import { runTurnItem, type TurnRuntime } from "./turns";
 import { runSkillItem, type SkillRuntime } from "./skills";
 
@@ -74,8 +75,13 @@ export async function runWorkerV2(env: NodeJS.ProcessEnv = process.env): Promise
     runTurn: async (i, k) => (await lazy()).runTurn(i, k),
     postNotice: async (i) => (await lazy()).postNotice(i),
     skillActs: async () => (await lazy()).skillActs(),
+    refresh: async () => (await lazy()).refresh?.(),
     startSkillRun: (w, r) => client.startSkillRun(w, r),
   };
+  // A worker whose agents only have scheduled Skills gets no message, so it looks at the roster itself.
+  const stopRefresh = startRosterRefresh({ client, runtime: lazy, intervalMs: refreshIntervalMs(env), log: (l) => process.stderr.write(`worker: ${l}
+`) });
+  ac.signal.addEventListener("abort", stopRefresh, { once: true });
   await runWorkerLoop(
     {
       client,

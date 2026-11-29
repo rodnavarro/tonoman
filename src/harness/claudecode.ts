@@ -26,6 +26,15 @@ import { commandFor, ownGroup, runBegan, stopAll } from "./launch";
  *  Set with `lineTap.run(fn, () => ...)`. It only observes. When it is not set, nothing happens. */
 export const lineTap = new AsyncLocalStorage<(line: string) => void>();
 
+/** Gives a line to the tap. A tap that throws must never break the read loop of a harness run, so its error stops here. */
+export function observeLine(tap: ((line: string) => void) | undefined, line: string): void {
+  try {
+    tap?.(line);
+  } catch {
+    /* the tap only observes */
+  }
+}
+
 /** The harness key used in agent config. */
 export const KIND = "claude-code";
 
@@ -462,7 +471,7 @@ export class Runner implements TurnRunner {
     try {
       const tap = lineTap.getStore();
       for await (const line of rl) {
-        tap?.(line);
+        observeLine(tap, line);
         if (trace !== "off") for (const t of decodeTrace(line, trace)) console.error(`gateway: [${label}] ${t}`);
         const ev = parseLine(line.trim());
         if (!ev) continue;

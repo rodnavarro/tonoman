@@ -63,11 +63,13 @@ const BODIES = {
 } as const;
 
 export async function runSkillItem(rt: SkillRuntime, item: WorkItem, ctx: HandlerContext): Promise<WorkResult> {
-  const p = item.payload as { body?: keyof typeof BODIES; input?: Record<string, unknown> };
+  const p = item.payload as { body?: keyof typeof BODIES; input?: Record<string, unknown>; scheduledAt?: string };
   const body = p.body && BODIES[p.body];
   if (!body) return { state: "failed", error: `harness_error: no Skill body "${String(p.body)}"` };
   try {
-    const env = makeSkillEnv(rt, await rt.skillActs(), ctx.signal);
+    // A tick runs for the time it was scheduled, not for the time a busy worker took it (v1: the workflow start).
+    const scheduled = p.scheduledAt ? Date.parse(p.scheduledAt) : NaN;
+    const env = makeSkillEnv(rt, await rt.skillActs(), ctx.signal, Number.isFinite(scheduled) ? scheduled : Date.now());
     // The bodies take their own input types. The schedule or the starter made the input.
     await (body as (e: SkillEnv, i: never) => Promise<void>)(env, (p.input ?? {}) as never);
     return ctx.signal.aborted ? { state: "cancelled" } : { state: "done" };

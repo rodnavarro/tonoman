@@ -14,6 +14,8 @@ import type { TurnUsage } from "../../core/contracts";
 import { EventRecorder } from "./events";
 import { ToolTracker, traced } from "./trace";
 import { admit } from "../../worker/admit";
+import { scheduleSpecs, scheduleRows, factsFor } from "../../worker/schedulespec";
+import { dropWatch } from "../../worker/skills/drop-watch";
 import { HubConnector } from "../channels/hub";
 import type { ApiClient } from "./client";
 import type { TurnRuntime } from "./turns";
@@ -44,6 +46,8 @@ interface Built {
   wired: ReturnType<typeof wire>;
   admitDeps: Awaited<ReturnType<typeof buildTurnDeps>>["admitDeps"];
   activities: ReturnType<typeof makeActivities>;
+  /** The capability plane of this build. It is closed when a newer build takes over. */
+  plane?: Awaited<ReturnType<typeof startSkillPlane>>;
 }
 
 export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, log: (s: string) => void = () => {}): Promise<TurnRuntime & SkillRuntime> {
@@ -64,6 +68,18 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     const wired = wire(cfg, only, { hub: () => hub });
     const store = tokenstore.chooseStore(process.env, (name) => wired.get(name)?.cfg.guid);
     tokenstore.useStore(store);
+    // The schedules a Skill needs are rows of the `schedule` table (the v2 home of v1's Temporal schedules). The
+    // plan is `scheduleSpecs`, the same function v1 builds its Temporal schedules from.
+    let ready: Awaited<ReturnType<typeof buildTurnDeps>> | undefined;
+    const fill = async (name: string, group: "skills" | "drops"): Promise<void> => {
+      if (!ready) return;
+      const a = wired.get(name);
+      const hasGrant = !!a?.cfg.skills?.some((t) => t.name === dropWatch.name);
+      const connected = group === "drops" && a && hasGrant ? (await ready.drops.users(name).catch(() => [])).length : 0;
+      const plan = scheduleSpecs(factsFor(name, a?.cfg, ready.voiceCreds.get(name), connected));
+      const rows = scheduleRows(plan, { agentId: name, poolId: "" })[group].map(({ agentId: _a, poolId: _p, ...row }) => row);
+      await client.putSchedules(name, group, rows);
+    };
     const b = await buildTurnDeps({
       cfg,
       signal,
@@ -82,7 +98,12 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
           throw e;
         }
       },
-      schedules: { ensureDrop: async () => {}, ensureVoice: async () => {}, ensureAgenda: async () => {}, pauseVoice: async () => {} },
+      schedules: {
+        ensureDrop: (name) => fill(name, "drops"),
+        ensureVoice: (name) => fill(name, "skills"),
+        ensureAgenda: (name) => fill(name, "skills"),
+        pauseVoice: (name) => fill(name, "skills"),
+      },
     });
     // The queue owns sessions. `key` is what the turn code asked for (v1's `<conversation>#<user>`,
     // plus `@codex`); the queue's key adds `~<n>` after a `/new`.
@@ -111,9 +132,15 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       resetSession: async (_agent: string, key: string) => ({ id: sessionIdOf(`${queueKey(key)}:${Date.now()}`), isNew: true }),
     };
     // The plane a Skill run spawns its CLI through, as v1 starts it.
-    await startSkillPlane(deps, signal);
+    const plane = await startSkillPlane(deps, signal);
+    // The rows of every agent, as v1 sets its Temporal schedules at start. A failure is said, and does not stop the worker.
+    ready = b;
+    for (const name of wired.keys()) {
+      await fill(name, "skills").catch((e) => log(`schedules of ${name} (skills): ${(e as Error).message}`));
+      await fill(name, "drops").catch((e) => log(`schedules of ${name} (drops): ${(e as Error).message}`));
+    }
     log(`roster ${roster.version}: ${wired.size} agent(s) can take turns`);
-    return { version: roster.version, wired, admitDeps: b.admitDeps, activities: makeActivities(deps as typeof b.deps) };
+    return { version: roster.version, wired, admitDeps: b.admitDeps, activities: makeActivities(deps as typeof b.deps), plane };
   };
 
   /** The runtime of the current roster. It is built again when the roster version changes. */
@@ -123,7 +150,9 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       if (!r) return built;
     }
     building ??= build().finally(() => (building = undefined));
-    built = await building;
+    const next = await building;
+    if (built && built !== next) void built.plane?.close().catch(() => {}); // the old build's plane. Its other timers keep running (a known limit).
+    built = next;
     return built;
   };
 
@@ -148,6 +177,10 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     },
     async postNotice(input) {
       return (await current()).activities.postNotice(input);
+    },
+    /** Builds the runtime when it has not been built, or when the roster changed. Fills the schedule rows. */
+    async refresh() {
+      await current();
     },
     async skillActs() {
       return (await current()).activities as unknown as Awaited<ReturnType<SkillRuntime["skillActs"]>>;
