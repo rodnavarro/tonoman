@@ -186,12 +186,10 @@ describe("the trace of a turn", () => {
     const usage = { inputTokens: 40, outputTokens: 9, cacheReadTokens: 3, cacheWriteTokens: 1, costUsd: 0.02 };
     const { rt } = runtime({
       runTurn: async (_input, session) => {
-        await session.post([
-          { seq: 1, kind: "prompt", body: { text: "the prompt", model: null } },
-          { seq: 2, kind: "tool", body: { tool: "Read", input: { file_path: "a" }, output: "contents", isError: false } },
-          { seq: 3, kind: "text", body: { text: "the answer" } },
-          { seq: 4, kind: "done", body: { text: "the answer" } },
-        ]);
+        session.rec.emit("prompt", { text: "the prompt", model: null });
+        session.rec.emit("tool", { tool: "Read", input: { file_path: "a" }, output: "contents", isError: false });
+        session.rec.emit("text", { text: "the answer" });
+        session.rec.emit("done", { text: "the answer" });
         return { usage };
       },
     });
@@ -208,6 +206,24 @@ describe("the trace of a turn", () => {
     expect(run.events.map((e: { kind: string }) => e.kind)).toEqual(["prompt", "tool", "text", "done"]);
     expect(run.events[1].body).toMatchObject({ tool: "Read", output: "contents" });
     expect((await (await fetch(base + "/v1/runs?agent=bot&kind=turn", { headers: app })).json()).runs).toHaveLength(1);
+  });
+
+  it("a channel's reply events and the trace's events share one seq, in order", async () => {
+    const { rt } = runtime({
+      runTurn: async (_input, session) => {
+        session.rec.emit("text", { text: "thinking" });
+        currentTurn().events!.emit("reply", { op: "send", id: "1", conversation: "C1", text: "hi" });
+        session.rec.emit("done", { text: "hi" });
+        currentTurn().events!.emit("reply", { op: "finalize", id: "1", conversation: "C1", text: "hi" });
+      },
+    });
+    const stop = startWorker(rt);
+    await send({ text: "question" });
+    await ready();
+    await until(async () => (await turnState())?.state === "done");
+    await stop();
+    const rows = (await t.pool.query("SELECT seq, kind FROM run_event ORDER BY seq")).rows;
+    expect(rows).toEqual([{ seq: 1, kind: "text" }, { seq: 2, kind: "reply" }, { seq: 3, kind: "done" }, { seq: 4, kind: "reply" }]);
   });
 });
 

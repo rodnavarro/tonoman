@@ -1,7 +1,7 @@
 // The trace of a run, as the worker sends it: neutral events (docs/v2/contract.md, `run_event`),
 // numbered from 1 so that a retried post changes nothing. Text deltas are joined, so the trace holds
 // a few text events, not one per token.
-export type EventKind = "text" | "tool" | "done" | "error" | "usage" | "prompt";
+export type EventKind = "text" | "tool" | "done" | "error" | "usage" | "prompt" | "reply";
 
 export interface PostedEvent {
   seq: number;

@@ -14,6 +14,7 @@ import type { TurnUsage } from "../../core/contracts";
 import { EventRecorder } from "./events";
 import { ToolTracker, traced } from "./trace";
 import { admit } from "../../worker/admit";
+import { HubConnector } from "../channels/hub";
 import type { ApiClient } from "./client";
 import type { TurnRuntime } from "./turns";
 import type { SkillRuntime } from "./skills";
@@ -58,7 +59,9 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     if (!roster) throw new Error("the roster did not answer");
     const cfg = configFromRoster(roster.agents);
     const only = new Set<string>();
-    const wired = wire(cfg, only);
+    // The Hub chat is a channel of the v2 runtime only. Its replies are events of the turn's recorder.
+    const hub = new HubConnector();
+    const wired = wire(cfg, only, { hub: () => hub });
     const store = tokenstore.chooseStore(process.env, (name) => wired.get(name)?.cfg.guid);
     tokenstore.useStore(store);
     const b = await buildTurnDeps({
@@ -132,16 +135,12 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     },
     async runTurn(input: TurnInput, session) {
       const b = await current();
-      const rec = new EventRecorder(session.post, 500, log);
+      const rec = session.rec;
       const tools = new ToolTracker(rec);
       const state: { usage?: TurnUsage } = {};
-      try {
-        await sessions.run({ key: session.key, resume: session.resume }, () =>
-          traces.run({ rec, tools, state }, () => lineTap.run((l) => tools.feed(l), () => b.activities.runTurn(input))),
-        );
-      } finally {
-        await rec.close(); // a trace that does not arrive never fails the turn
-      }
+      await sessions.run({ key: session.key, resume: session.resume }, () =>
+        traces.run({ rec, tools, state }, () => lineTap.run((l) => tools.feed(l), () => b.activities.runTurn(input))),
+      );
       return { usage: state.usage };
     },
     async postNotice(input) {

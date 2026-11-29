@@ -36,6 +36,8 @@ export interface TurnContext {
   heartbeat(note?: unknown): void;
   readonly cancellationSignal: AbortSignal;
   readonly cancelled: Promise<never>; // rejects when the signal aborts
+  readonly workId?: string; // the v2 work item of the turn. Only the v2 worker sets it.
+  readonly events?: { emit(kind: "reply", body: Record<string, unknown>): void }; // the work item's event recorder. Only the v2 worker sets it. The Hub connector emits its replies here.
 }
 export function currentTurn(): TurnContext; // AsyncLocalStorage; falls back to Temporal's Context in v1
 export function runInTurn<T>(ctx: TurnContext, fn: () => Promise<T>): Promise<T>;
@@ -52,6 +54,8 @@ Today `src/worker/worker.ts` runs these steps between a received message and `si
 - The worker posts a turn's reply to the channel itself, with the connector's send side, as v1 does (`conn.reply(...)`). This is safe: `SlackConnector` opens its socket only in `receive()`, and the worker never calls `receive()`.
 - runtime-api holds only the inbound side of a channel: the Slack socket, the Teams relay and the Hub messages.
 - The Hub is a connector like the others: `src/v2/channels/hub.ts`. Its `reply()` posts the turn's events to runtime-api (`POST /v1/work/:id/events`). runtime-api sends them to Cloud.
+- A Hub reply is an event of the turn: `kind: "reply"`, body `{op: "send"|"update"|"finalize", id, conversation, text}` (`id` counts the messages of the reply from 1). The Hub connector emits it into the turn's own recorder (`TurnContext.events`), so it shares one `seq` with the trace's events, and a retry stays safe. The worker makes one recorder for each work item, and runs the gates, the turn and the notices inside `runInTurn` with `workId` and `events` set.
+- Slack: `src/v2/channels/slacklock.ts`. A runtime-api instance takes a Postgres advisory lock (`hashtext(lockKey)`) on its own connection (not one of the pool's), and only the holder runs `receive()` and calls `enqueueMessage`. The others retry every 5 s and take over when the lock frees. The lock is per runtime database: it fences the replicas of one runtime, not two runtimes. An agent that the roster disabled has no receiver. The environment tokens `SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN` go to one Slack agent without tokens; with two such agents, neither starts.
 
 ## The runtime database (`tonoman_runtime`), owned by lane A
 All ids are text (UUID or the channel's own key). All times are `timestamptz`.
@@ -106,7 +110,7 @@ Auth: `Authorization: Bearer <worker token>`. After `hello`, a worker sends `x-w
 | `POST /v1/work/:id/heartbeat` | `{note?}` → `{cancel: boolean}` |
 | `POST /v1/work/:id/events` | `[{seq, kind, body}]` → `{cancel: boolean}`. `seq` makes a retry safe. |
 | `POST /v1/work/:id/result` | `{state: done|cancelled|failed, partial?, error?, usage?}` |
-| `GET /v1/roster?since=<version>` | the pool's agents and config; `304` when not changed |
+| `GET /v1/roster?since=<version>` | the pool's agents and config; `304` when not changed |
 | `POST /v1/messages` | `{agent, conversation, channel, user?, text, media?, fromSystem?, drewOn?}` → `202 {kind: "message", messageId, steered}`, or `{kind: "command", command, cancelledRunning}` for `/stop` and `/new`. The inbound route of the queue: it calls `enqueueMessage` for an agent of the worker's pool. The worker uses it for a Skill's steer (`ask`). Channels inside runtime-api call `enqueueMessage` directly. `404 unknown_agent` |
 
 ## Hop 2: runtime-api → Cloud (lane C)
