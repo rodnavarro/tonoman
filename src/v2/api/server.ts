@@ -1,0 +1,159 @@
+// runtime-api: the HTTP server of `tonoman api`. Node `http`, no framework.
+// This file has /healthz and the hop 1 routes (worker <-> runtime-api) of docs/v2/contract.md.
+// Other lanes add routes through `extraRoutes`.
+import * as http from "node:http";
+import { createHash, randomUUID } from "node:crypto";
+import type { Pool } from "pg";
+import { claimWork, heartbeatWork, finishWork, getWork } from "../queue/work";
+
+export const hashToken = (t: string): string => createHash("sha256").update(t).digest("hex");
+
+export interface Ctx {
+  db: Pool;
+  poolId: string; // the pool the bearer token names
+  workerId: string | null; // from the x-worker-id header
+  url: URL;
+  body: unknown;
+}
+export interface Reply {
+  status: number;
+  body?: unknown;
+}
+/** A route handler. Return null for "not mine" so the next one can try. */
+export type Route = (req: http.IncomingMessage, ctx: Ctx) => Promise<Reply | null>;
+
+export interface ApiOptions {
+  db: Pool;
+  /** Routes of other lanes (jobs, runs). They run after the hop 1 routes, with the worker token's pool. */
+  extraRoutes?: Route[];
+}
+
+const MAX_BODY = 2 * 1024 * 1024;
+const json = (status: number, body?: unknown): Reply => ({ status, body });
+const err = (status: number, code: string, message: string): Reply => json(status, { error: { code, message } });
+
+async function readBody(req: http.IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let n = 0;
+  for await (const c of req) {
+    n += (c as Buffer).length;
+    if (n > MAX_BODY) throw Object.assign(new Error("too large"), { status: 413 });
+    chunks.push(c as Buffer);
+  }
+  if (!n) return undefined;
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw Object.assign(new Error("bad json"), { status: 400 });
+  }
+}
+
+const sleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((r) => {
+    const t = setTimeout(r, ms);
+    signal.addEventListener("abort", () => { clearTimeout(t); r(); }, { once: true });
+  });
+
+export function createApi(opts: ApiOptions): http.Server {
+  const { db } = opts;
+
+  async function poolOfToken(req: http.IncomingMessage): Promise<string | null> {
+    const m = /^Bearer (.+)$/.exec(req.headers.authorization ?? "");
+    if (!m) return null;
+    const r = await db.query("SELECT id FROM pool WHERE token_hash = $1", [hashToken(m[1])]);
+    return r.rows[0]?.id ?? null;
+  }
+
+  const hop1: Route = async (req, ctx) => {
+    const { url, poolId, workerId, body } = ctx;
+    const p = url.pathname;
+    const method = req.method;
+
+    if (method === "POST" && p === "/v1/workers/hello") {
+      const b = (body ?? {}) as { version?: string; slots?: number };
+      const id = randomUUID();
+      await db.query("INSERT INTO worker (id, pool_id, version, slots) VALUES ($1,$2,$3,$4)", [id, poolId, b.version ?? null, Math.max(1, Number(b.slots) || 1)]);
+      const v = await db.query("SELECT coalesce(max(config_version), 0)::int AS v FROM agent WHERE pool_id = $1", [poolId]);
+      return json(200, { workerId: id, rosterVersion: v.rows[0].v });
+    }
+
+    if (method === "GET" && p === "/v1/work") {
+      if (!workerId) return err(400, "worker_id_required", "send the x-worker-id header from hello");
+      const wait = Math.min(30, Math.max(0, Number(url.searchParams.get("wait")) || 0));
+      const end = Date.now() + wait * 1000;
+      const ac = new AbortController();
+      req.on("close", () => ac.abort());
+      for (;;) {
+        await db.query("UPDATE worker SET last_seen_at = now() WHERE id = $1", [workerId]);
+        const w = await claimWork(db, { poolId, workerId });
+        if (w) return json(200, { id: w.id, kind: w.kind, attempt: w.attempt, lease_until: w.leaseUntil, payload: w.payload });
+        if (ac.signal.aborted || Date.now() >= end) return json(204);
+        await sleep(Math.min(250, end - Date.now()), ac.signal);
+      }
+    }
+
+    const m = /^\/v1\/work\/([^/]+)\/(heartbeat|events|result)$/.exec(p);
+    if (method === "POST" && m) {
+      if (!workerId) return err(400, "worker_id_required", "send the x-worker-id header from hello");
+      const [, id, what] = m;
+      const w = await getWork(db, id);
+      if (!w || w.poolId !== poolId) return err(404, "not_found", "no such work item");
+      if (what === "heartbeat") {
+        const r = await heartbeatWork(db, id, workerId);
+        return r ? json(200, r) : err(409, "lease_lost", "this worker no longer owns the item");
+      }
+      if (what === "events") {
+        const evs = Array.isArray(body) ? (body as { seq: number; kind: string; body?: unknown }[]) : null;
+        if (!evs) return err(400, "bad_request", "send an array of events");
+        for (const e of evs) {
+          await db.query("INSERT INTO run_event (work_id, seq, kind, body) VALUES ($1,$2,$3,$4) ON CONFLICT (work_id, seq) DO NOTHING", [id, e.seq, e.kind, JSON.stringify(e.body ?? {})]);
+        }
+        const r = await heartbeatWork(db, id, workerId);
+        return r ? json(200, r) : err(409, "lease_lost", "this worker no longer owns the item");
+      }
+      const b = (body ?? {}) as { state?: string; result?: unknown; error?: string; usage?: unknown };
+      if (b.state !== "done" && b.state !== "cancelled" && b.state !== "failed") return err(400, "bad_request", "state must be done, cancelled or failed");
+      const ok = await finishWork(db, id, workerId, { state: b.state, result: b.result, usage: b.usage, error: b.error });
+      return ok ? json(200, { ok: true }) : err(409, "lease_lost", "this worker no longer owns the item");
+    }
+
+    if (method === "GET" && p === "/v1/roster") {
+      const r = await db.query("SELECT id, config, config_version FROM agent WHERE pool_id = $1 ORDER BY id", [poolId]);
+      const version = r.rows.reduce((a, x) => Math.max(a, x.config_version), 0);
+      const since = url.searchParams.get("since");
+      if (since !== null && Number(since) === version) return json(304);
+      return json(200, { version, agents: r.rows.map((x) => ({ id: x.id, config: x.config })) });
+    }
+    return null;
+  };
+
+  const routes: Route[] = [hop1, ...(opts.extraRoutes ?? [])];
+
+  return http.createServer(async (req, res) => {
+    const send = (r: Reply) => {
+      if (r.body === undefined) { res.writeHead(r.status).end(); return; }
+      res.writeHead(r.status, { "content-type": "application/json" }).end(JSON.stringify(r.body));
+    };
+    try {
+      const url = new URL(req.url ?? "/", "http://x");
+      if (url.pathname === "/healthz") {
+        await db.query("SELECT 1");
+        return send(json(200, { ok: true }));
+      }
+      const poolId = await poolOfToken(req);
+      if (!poolId) return send(err(401, "unauthorized", "send a valid bearer token"));
+      const body = req.method === "POST" || req.method === "PUT" ? await readBody(req) : undefined;
+      const wid = req.headers["x-worker-id"];
+      const ctx: Ctx = { db, poolId, workerId: typeof wid === "string" ? wid : null, url, body };
+      for (const r of routes) {
+        const out = await r(req, ctx);
+        if (out) return send(out);
+      }
+      send(err(404, "not_found", "no such route"));
+    } catch (e) {
+      const status = (e as { status?: number }).status ?? 500;
+      if (status === 500) process.stderr.write(`api error: ${(e as Error).stack}\n`);
+      if (!res.headersSent) send(err(status, status === 500 ? "internal" : "bad_request", status === 500 ? "internal error" : (e as Error).message));
+    }
+  });
+}
