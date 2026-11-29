@@ -1,0 +1,117 @@
+# Runtime v2: the contract between its parts
+
+This file is the one source of truth for the interfaces of runtime v2. The why, the order and the additive rule are in the plan, `docs/runtime-v2-plan.md` in Tonoman Cloud. This file has only the interfaces. Each lane builds to it. To change an interface, change this file in the same PR.
+
+## Terms
+- **runtime-api:** the process `tonoman api`. It is the only process that opens the runtime database.
+- **runtime-worker:** the process `tonoman worker`. It pulls work from runtime-api over HTTP and runs a harness. It never opens a database and never listens on a port for work.
+- **Cloud:** Tonoman Cloud (`cloud-api` and the Hub). The runtime calls Cloud. Cloud never calls the runtime.
+- **Work item:** one unit that a worker claims: a turn, a skill run or a reload.
+- **Lease:** the time until which a worker owns a claimed work item. A heartbeat extends it.
+- **Pool:** a worker pool (Cloud `docs/definition/objects/worker-pool.md`). Each agent and each work item has one pool. A worker claims only its pool's work.
+
+## Entry points
+- v2 is added beside v1 (the plan says why). New code goes in `src/v2/`.
+- The v2 entry points are `tonoman api` and `tonoman worker --v2`. The flag goes away at the cutover.
+- Code that v1 and v2 share stays where it is. Make a seam in it (below); do not copy it.
+
+## Code layout (`rodnavarro/tonoman`)
+| Folder | Holds | Lane |
+|---|---|---|
+| `src/v2/db/` | Drizzle schema, migrations, the `pg` pool | A |
+| `src/v2/queue/` | enqueue, claim, lease, cancel, schedules (pure SQL functions over a `pg` client) | A |
+| `src/v2/api/` | the HTTP server of `tonoman api` (Node `http`, no framework) | A, then B and D add routes |
+| `src/v2/worker/` | the pull loop, slots, the turn context, the event poster | A |
+| `src/v2/channels/` | Slack under the advisory lock, the Hub connector, the Teams relay | B |
+| `src/v2/cloud/` | the pull link to Cloud (hop 2) | C |
+| `src/v2/gateway/` | the inference gateway | D |
+| `deploy/v2/` | the runtime Containerfile and the runtime-only Helm chart | D |
+
+The five-container compose is in Tonoman Cloud, because it holds Cloud's private services. This repository is public: no host names, client names or secrets in it.
+
+## Seam 1: the turn context (replaces `Context.current()` from Temporal)
+`src/worker/activities.ts` uses Temporal's `Context.current()` for three things only: `heartbeat(note)`, `cancellationSignal` and `cancelled`. Lane A adds `src/worker/turncontext.ts`:
+```ts
+export interface TurnContext {
+  heartbeat(note?: unknown): void;
+  readonly cancellationSignal: AbortSignal;
+  readonly cancelled: Promise<never>; // rejects when the signal aborts
+}
+export function currentTurn(): TurnContext; // AsyncLocalStorage; falls back to Temporal's Context in v1
+export function runInTurn<T>(ctx: TurnContext, fn: () => Promise<T>): Promise<T>;
+```
+`activities.ts` calls `currentTurn()` instead of `Context.current()`. v1 behaviour does not change. The v2 worker calls `makeActivities(deps).runTurn(input)` inside `runInTurn`. So the turn code (prompt, harness, brains, gates, channel posting) is reused as it is.
+
+## Seam 2: the gates before a turn
+Today `src/worker/worker.ts` runs these steps between a received message and `signalWithStart`, in this order: the access check (speaker gate), the policy check, a pasted login code, a `!command`, and the login gate (`per_user` credential files or `auth_state`).
+- runtime-api runs none of them. It does only what the queue needs: it stores the message, and it handles `/stop` and `/new` (cancel; `/new` also clears the session key).
+- Lane A moves the steps into one function, `admit(agent, envelope)` in `src/worker/admit.ts`. v1 calls it before `signalWithStart`. The v2 worker calls it when it claims a turn, before it runs the harness. A message that `admit` stops ends the work item as `done` with no turn.
+- So each gate stays in one place, and it runs where the credential files are (the worker's homes).
+
+## Seam 3: where replies go
+- The worker posts a turn's reply to the channel itself, with the connector's send side, as v1 does (`conn.reply(...)`). This is safe: `SlackConnector` opens its socket only in `receive()`, and the worker never calls `receive()`.
+- runtime-api holds only the inbound side of a channel: the Slack socket, the Teams relay and the Hub messages.
+- The Hub is a connector like the others: `src/v2/channels/hub.ts`. Its `reply()` posts the turn's events to runtime-api (`POST /v1/work/:id/events`). runtime-api sends them to Cloud.
+
+## The runtime database (`tonoman_runtime`), owned by lane A
+All ids are text (UUID or the channel's own key). All times are `timestamptz`.
+- `pool (id, name, slots_cap, created_at)`
+- `worker (id, pool_id, version, slots, last_seen_at)`
+- `agent (id, pool_id, config jsonb, config_version)`: the roster, as runtime-api last pulled it from Cloud.
+- `conversation (id, agent_id, pool_id, channel, ready_at, lease_owner, lease_until, open_turn_id)`: `id` is the v1 conversation key. One row per conversation. `lease_*` is set while a turn of it runs.
+- `message (id, conversation_id, user_id, text, media jsonb, from_system, received_at, turn_id null)`: `turn_id` is set when a turn takes the message.
+- `turn (id, conversation_id, pool_id, user_id, state, attempts, session_key, partial, error, created_at, started_at, ended_at, worker_id)`: `state` is `queued | running | done | cancelled | failed`.
+- `work (id, kind, pool_id, ref_id, state, lease_owner, lease_until, attempts, payload jsonb, created_at)`: `kind` is `turn | skill_run | reload`. The claim reads this table only.
+- `run_event (id bigserial, work_id, seq, at, kind, body jsonb)`: the trace. `kind` is `text | tool | done | error | usage | prompt`.
+- `schedule (id, agent_id, pool_id, skill, cron, tz, next_run_at, last_work_id, enabled)`
+- `skill_run (id, schedule_id null, agent_id, skill, state, created_at, ended_at)`
+- `sealed_credential (pool_id, name, sealed bytea)`
+
+## Queue rules (lane A; each rule has a test on a real Postgres)
+- **Enqueue a message:** insert `message`. Upsert `conversation`. Set `ready_at = least(now() + 1.5 s, first_unread_at + 8 s)`.
+- **Steer:** a new message from the **same** user while that user's turn runs marks the turn `cancelled`. A message from **another** user waits (v1: `steer-same-speaker`). `/stop` cancels. `/new` cancels and clears the session key.
+- **Claim:** one statement with `FOR UPDATE SKIP LOCKED`. It takes a `work` row of the worker's pool whose `lease_until` is null or past, and, for a turn, whose conversation has `ready_at <= now()` and no other running turn. It sets the lease to now + 30 s. It takes the untaken messages of **one user only**: the user whose message waits longest. Each person has their own session in a thread (v1 `sessionKeyOf(conversation, user)`), so two people's messages never merge.
+- **Heartbeat:** extends the lease by 30 s. The answer says `cancel: true` when the turn is cancelled. While a turn runs, the worker sends a heartbeat (or an event post) at least each 1 s, so a cancel reaches the harness within 1 s.
+- **Lease expired:** another worker can claim the work. `attempts + 1`. After 3 attempts the turn is `failed`, and the channel gets the v1 restart notice (`RESTART_NOTE`).
+- **Schedules:** each runtime-api instance runs a tick each 15 s. It claims due `schedule` rows with `SKIP LOCKED`, skips a row whose `last_work_id` is still open, inserts a `skill_run` work item and moves `next_run_at`.
+
+## Sessions and homes
+- A turn resumes with `--resume <session>`. The session files are in the turn user's home under `TONOMAN_HOMES_ROOT`.
+- **Decision:** the workers of one pool share one homes volume (a named volume in the compose, a `ReadWriteMany` volume in Helm). So a turn that moves to another worker finds its session.
+- The turn-user lock (`locked()` in `src/harness/turnusers.ts`, a kernel `flock`) is on the same volume, so it holds across workers on one host. For a pool on several hosts, the lock moves to runtime-api. That is later work, not v2.
+
+## The v1 workflows and their v2 home
+| v1 (Temporal) | v2 |
+|---|---|
+| `conversationWorkflow` | the queue: `message`, `conversation`, `turn`, work kind `turn` |
+| `tryTurnWorkflow` | work kind `turn` with `capture: true`. The events go to Cloud (`POST /v1/runtime/events`), and Cloud's `/try` waits for the `done` event, as it now waits for the worker. |
+| `runSkillWorkflow`, `runTalentWorkflow` | work kind `skill_run`. The worker runs the workflow's body as a plain function over the same activities. |
+| `skillsTickWorkflow`, `agendaTickWorkflow`, `dropsPollWorkflow`, `plaudPollWorkflow` | a `schedule` row each. Its tick makes a `skill_run` work item that runs the same body. |
+
+## Credentials
+- **Worker → runtime-api:** a worker token that runtime-api issues per pool (stored hashed on `pool`). The token names the pool. A worker never names its pool itself.
+- **runtime-api → Cloud:** runtime-api holds the Cloud pool credential of each pool it serves (from `/v1/pool/enrol`), sealed in `sealed_credential`. It runs one `sync` loop per pool. So a pool sees only its own agents in Cloud (`POOL-SEES-ONLY-ITS-OWN`), as today, and Cloud needs no new kind of credential.
+
+## Hop 1: worker ↔ runtime-api (lane A)
+Auth: `Authorization: Bearer <worker token>`.
+| Call | Body / answer |
+|---|---|
+| `POST /v1/workers/hello` | `{version, slots}` → `{workerId, roster version}` |
+| `GET /v1/work?wait=30` | long-poll. `204` when nothing comes. `200 {id, kind, attempt, lease_until, payload}`. For a turn, `payload` is v1's `TurnInput` plus `sessionKey` and `resume: boolean`. |
+| `POST /v1/work/:id/heartbeat` | `{note?}` → `{cancel: boolean}` |
+| `POST /v1/work/:id/events` | `[{seq, kind, body}]` → `{cancel: boolean}`. `seq` makes a retry safe. |
+| `POST /v1/work/:id/result` | `{state: done|cancelled|failed, partial?, error?, usage?}` |
+| `GET /v1/roster?since=<version>` | the pool's agents and config; `304` when not changed |
+
+## Hop 2: runtime-api → Cloud (lane C)
+Auth: the pool's Cloud credential (see Credentials). All calls go out from runtime-api.
+| Call | Purpose |
+|---|---|
+| `GET /v1/runtime/sync?since=<version>&wait=25` | long-poll. Answers the roster, the config, the change version, and the inbound items that Cloud queued (Hub chat messages, Teams activities, "run this skill now"). This replaces `wake`, `reload`, `brain-pushed`, `skill-run` and `try`. |
+| `POST /v1/runtime/ack` | `{items: [id]}`: the inbound items that runtime-api stored. Cloud deletes them. |
+| `POST /v1/runtime/events` | the turn events for the Hub chat, in order, per work item. Cloud fans them out to the Hub over SSE. |
+| `POST /v1/runtime/runs` | run summaries: agent, conversation, user, state, times, tokens, cost. No message text. |
+| `PUT /v1/pool/heartbeat` | the existing heartbeat, with `{version, workers, queued, running, freeSlots}` |
+| `POST /v1/runtime/traces/:requestId` | the answer to a trace request (below) |
+
+**Traces stay in the runtime database.** To show one, the Hub asks Cloud. Cloud puts a trace request in the queue that `sync` answers, and the waiting long-poll returns at once. runtime-api answers with `POST /v1/runtime/traces/:requestId`. Cloud keeps no copy.
