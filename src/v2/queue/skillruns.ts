@@ -20,7 +20,7 @@ export async function startSkillRun(db: Pool, s: SkillRunStart): Promise<boolean
     const runId = randomUUID();
     const ins = await c.query(
       `INSERT INTO work (id, kind, pool_id, ref_id, payload) VALUES ($1, 'skill_run', $2, $3, $4)
-       ON CONFLICT ((payload->>'workflowId')) WHERE kind = 'skill_run' AND state IN ('queued','running') AND payload->>'workflowId' IS NOT NULL DO NOTHING`,
+       ON CONFLICT (pool_id, (payload->>'workflowId')) WHERE kind = 'skill_run' AND state IN ('queued','running') AND payload->>'workflowId' IS NOT NULL DO NOTHING`,
       [randomUUID(), s.poolId, runId, JSON.stringify({ body: "run-skill", workflowId: s.workflowId, agent: s.run.agent, skill: s.run.skill, skillRun: runId, input: s.run })],
     );
     if (!ins.rowCount) {

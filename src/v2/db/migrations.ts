@@ -160,6 +160,15 @@ ALTER TABLE schedule ADD COLUMN input jsonb;
 CREATE UNIQUE INDEX work_one_open_skill_run ON work ((payload->>'workflowId'))
   WHERE kind = 'skill_run' AND state IN ('queued','running') AND payload->>'workflowId' IS NOT NULL;`,
   },
+  {
+    id: "0008_skill_run_index_per_pool",
+    sql: `
+-- A workflow id is chosen by the caller, so it is only unique inside its pool. Another pool must not be able to
+-- block a run by choosing the same id.
+DROP INDEX work_one_open_skill_run;
+CREATE UNIQUE INDEX work_one_open_skill_run ON work (pool_id, (payload->>'workflowId'))
+  WHERE kind = 'skill_run' AND state IN ('queued','running') AND payload->>'workflowId' IS NOT NULL;`,
+  },
 ];
 
 /** Runs the migrations that have not run yet. Safe to call from several processes. */
