@@ -150,7 +150,7 @@ export function resolveCommand(argv: string[]): Resolved {
       // `tonoman worker --v2` - runtime v2's worker: it pulls work from runtime-api (docs/v2/contract.md).
       return argv.includes("--v2") ? { kind: "workerv2" } : { kind: "worker" };
     case "api":
-      // `tonoman api` — runtime v2's HTTP server (docs/v2/contract.md). It owns the runtime database.
+      // `tonoman api` â€” runtime v2's HTTP server (docs/v2/contract.md). It owns the runtime database.
       return { kind: "api" };
     case "down":
       return { kind: "down" };

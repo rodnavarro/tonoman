@@ -143,6 +143,10 @@ export async function plaudPollBody(env: SkillEnv, input: PollInput): Promise<vo
     // dedup: a re-tick that lands while this recording is still being processed is rejected here
     // rather than starting a second run of the same meeting.
     try {
+      // A recording id is only unique within an account, so a per-member run keys its id on the
+      // member too — else two members' recordings sharing an id would dedup against each other.
+      // The shared account (no user) keeps the original shape, so an in-flight run across a deploy
+      // is still recognised.
       await env.startRun(`skill:${input.agent}${input.copy ? `~${input.copy}` : ""}${rec.user ? `:${rec.user}` : ""}:${key}`, {
             agent: input.agent,
             skill: plan.skill.name,
@@ -434,6 +438,7 @@ export async function skillsTickBody(env: SkillEnv, input: SkillsTickInput): Pro
   for (const copy of due.agendas) {
     const item = `agenda-${slot}`;
     try {
+      // The first copy keeps the id it always had, so a brief already started is recognised.
       await env.startRun(`skill:${input.agent}:${copy}:${slot}`, {
             agent: input.agent,
             skill: "agenda-brief",
