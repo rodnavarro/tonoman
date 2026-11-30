@@ -141,6 +141,9 @@ describe("a turn on the worker", () => {
     await until(async () => (await turnState())?.state === "failed");
     expect(calls.notices[0]).toMatchObject({ agent: "bot", conversation: "C1", channel: "slack" });
     expect(String(calls.notices[0].text)).toContain("model said no");
+    // The turn's own failure is an `error` event of the work item (the chat pushes it); it is not the error of one attempt.
+    const errors = (await t.pool.query("SELECT body FROM run_event WHERE kind = 'error'")).rows.map((r) => r.body);
+    expect(errors).toEqual([{ message: "model said no" }]);
     boom = new Error("Not logged in · Please run /login");
     await send({ text: "again" });
     await ready();

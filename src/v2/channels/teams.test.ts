@@ -67,6 +67,14 @@ describe("a Teams item in the queue", () => {
   });
 });
 
+describe("a Teams item for a disabled agent", () => {
+  it("is acked (true) and queues nothing: no conversation, message or turn", async () => {
+    await t.pool.query("UPDATE agent SET enabled = false WHERE id = 'nova'");
+    expect(await applyItem(t.pool, "p1", item(activity()), noTrace)).toBe(true);
+    for (const tb of ["conversation", "message", "work"]) expect((await t.pool.query(`SELECT 1 FROM ${tb}`)).rowCount).toBe(0);
+  });
+});
+
 describe("the worker replies on an adopted reference", () => {
   /** A fake Bot Framework: records each request, answers the token and the activities. */
   function fakeBot() {
