@@ -126,6 +126,8 @@ export interface TurnRequest {
   mcpConfigFile?: string;
   /** The servers of `mcpConfigFile` are this run's ONLY tools: it has no built-in tool at all (no shell, no file tool, no web). It is not lean: it may take several turns. */
   mcpOnly?: boolean;
+  /** With `mcpOnly`: the names of the servers in `mcpConfigFile`. Each must be reported by the harness, connected, with a tool; if not, the run stops before the model is asked. */
+  mcpServerNames?: string[];
   /** optional: the turn's own working folder — its cwd, holding its attachments and nothing else. */
   cwd?: string;
 }
