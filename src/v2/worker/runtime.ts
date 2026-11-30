@@ -21,6 +21,7 @@ import { admit } from "../../worker/admit";
 import { scheduleSpecs, scheduleRows, factsFor } from "../../worker/schedulespec";
 import { dropWatch } from "../../worker/skills/drop-watch";
 import { queueConversation } from "../channels/keys";
+import { resolveCloudTokens } from "./secrets";
 import { makeChannelScope } from "./channelview";
 import { makeItemScope } from "./itemscope";
 import { HubConnector } from "../channels/hub";
@@ -48,11 +49,11 @@ export interface RosterRow {
  * PURE (the identity file is given in): the roster rows that can take turns, as the Config `wire` takes. A row has one of two shapes,
  * by `source`:
  *  - "cloud": `config` IS the entry Cloud's roster serves. The v1 worker maps it with `agentConfigFromRegistry`, and so does this.
- *    The row id is the guid. The channel tokens are not read from their refs here: `wire` takes them from the environment.
+ *    The row id is the guid. The channel tokens come from the refs (`tokens`, read by secrets.ts); a row with no ref takes them from the environment in `wire`.
  *  - "file": the standalone file. `config.config` is the AgentConfig, and the row id is the agent's name. A file agent with no
  *    `config.config` is job-only and is left out.
  */
-export function configFromRoster(agents: RosterRow[], o: { identityFile?: (name: string, text: string) => string | undefined; log?: (s: string) => void } = {}): Config {
+export function configFromRoster(agents: RosterRow[], o: { identityFile?: (name: string, text: string) => string | undefined; log?: (s: string) => void; tokens?: Map<string, { bot: string; app: string }> } = {}): Config {
   const out: AgentConfig[] = [];
   for (const row of agents) {
     if ((row.source ?? "file") === "cloud") {
@@ -63,7 +64,15 @@ export function configFromRoster(agents: RosterRow[], o: { identityFile?: (name:
         continue;
       }
       const identityFile = entry.identity ? o.identityFile?.(agentLocalName(entry), entry.identity) : undefined;
-      out.push(agentConfigFromRegistry(entry, { botToken: "", appToken: entry.channel === "teams" ? (entry.externalAppId ?? "") : "", identityFile }));
+      // The tokens come from the refs, read by the worker (secrets.ts). A row with a ref whose file cannot be read is left out: it must not
+      // fall back to the token of the environment, which is another agent's. A row with no ref keeps the environment (`wire` reads it).
+      const t = o.tokens?.get(row.id);
+      const teams = entry.channel === "teams";
+      if (t && (!t.bot || (!teams && !t.app))) {
+        o.log?.(`roster: skipping ${entry.name ?? row.id} - the ${!t.bot ? "bot" : "app"} token ref cannot be read`);
+        continue;
+      }
+      out.push(agentConfigFromRegistry(entry, { botToken: t?.bot ?? "", appToken: teams ? (entry.externalAppId ?? "") : (t?.app ?? ""), identityFile }));
     } else if (row.config && typeof row.config.config === "object" && row.config.config) {
       out.push({ ...(row.config.config as object), name: row.id } as AgentConfig);
     }
@@ -109,7 +118,8 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     const roster = await client.roster();
     if (!roster) throw new Error("the roster did not answer");
     const identityDir = process.env.TONOMAN_IDENTITY_DIR ?? path.join(process.env.TONOMAN_STATE_ROOT ?? path.join(os.homedir(), ".tonoman"), "identity");
-    const cfg = configFromRoster(roster.agents, { identityFile: writeIdentityFile(identityDir, log), log });
+    const tokens = await resolveCloudTokens(roster.agents, { log });
+    const cfg = configFromRoster(roster.agents, { identityFile: writeIdentityFile(identityDir, log), log, tokens });
     const only = new Set<string>();
     // The Hub chat is a channel of the v2 runtime only. Its replies are events of the turn's recorder.
     const hub = new HubConnector();

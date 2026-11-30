@@ -20,6 +20,9 @@
 // worker resolves a Skill's provider keys and a second brain's push token, and the control plane
 // resolves each agent's Slack tokens while building the roster. One rule, read the same way twice.
 
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+
 /** PURE: which scheme a credential ref names, and what is left after it. */
 export function parseRef(ref: string | null | undefined): { kind: "registry" | "mount"; ref: string } | undefined {
   const t = (ref ?? "").trim();
@@ -45,6 +48,8 @@ export function parseMountRef(ref: string): { secret: string; key: string } | un
   const secret = ref.slice(0, i);
   const key = ref.slice(i + 1);
   if (!/^[A-Za-z0-9._-]+$/.test(secret) || !/^[A-Za-z0-9._-]+$/.test(key)) return undefined;
+  // "." and ".." pass the character test above, and `..` as the secret reads a file of the directory ABOVE the mount.
+  if (secret === "." || secret === ".." || key === "." || key === "..") return undefined;
   return { secret, key };
 }
 
@@ -52,4 +57,17 @@ export function parseMountRef(ref: string): { secret: string; key: string } | un
  *  drift into asking two different routes for the same thing. */
 export function registrySecretPath(guid: string, ref: string): string {
   return `/v1/system/agents/${guid}/secrets/${encodeURIComponent(ref)}`;
+}
+
+/** The value of a mounted ref (`<secret>:<key>`), read from `<dir>/<secret>/<key>` with the final newline trimmed.
+ *  "" when the ref is not a valid mounted ref (anything that could climb out of the mount) or the file cannot be read.
+ *  One reader for v1's control plane, v1's worker and the v2 worker. */
+export async function readMountedSecret(ref: string, dir: string): Promise<string> {
+  const m = parseMountRef(ref);
+  if (!m) return "";
+  try {
+    return (await readFile(join(dir, m.secret, m.key), "utf8")).trim();
+  } catch {
+    return "";
+  }
 }
