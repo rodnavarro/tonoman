@@ -86,7 +86,7 @@ export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void
     stopLink = await startCloudLink(db, { sealKey: env.TONOMAN_SEAL_KEY, version, log }, (cred) => new CloudClient(cloudUrl, cred));
   }
   // The Slack sockets. Under an advisory lock, one instance reads each agent's socket.
-  const slack = startSlackInbound(db, { env, log: (l) => process.stderr.write(`${l}
+  const slack = startSlackInbound(db, { env, refs: registryRefs, log: (l) => process.stderr.write(`${l}
 `) });
   await new Promise<void>((r) => srv.listen(port, "0.0.0.0", r));
   process.stdout.write(`runtime-api listening on ${port}\n`);
