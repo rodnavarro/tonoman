@@ -331,6 +331,10 @@ The bodies of v1's Skill workflows are plain functions in `src/worker/skillbody.
 - **Agents that left.** When the config file no longer lists an agent, its rows are deleted. The agent's rows of a group are replaced by each `PUT`.
 
 
+## The worker waits for runtime-api
+
+runtime-api may not listen when a worker starts (a fresh database takes about 7 s to migrate), or it may restart while the worker runs. The worker never exits for this. It tries `hello` again after 1 s, then 2 s, 4 s, up to 15 s between tries, and logs `waiting for runtime-api (<error>)` at most once each 30 s. A failed poll waits the same way and then says `hello` again, because a new runtime-api may not know the worker. A failed heartbeat or roster look is logged and does not stop the worker or its item.
+
 ## A claim is confirmed by a heartbeat
 A poll whose client is gone can still win a claim: its connection looks open to runtime-api until the close is noticed, and a write to a closed socket still succeeds. So a worker has to prove it got the item.
 - A **new claim** holds the item for `CLAIM_LEASE_SECONDS` (10 s). The **first heartbeat** (or events post) extends it to the full lease (`LEASE_SECONDS`, 30 s). A worker sends its first heartbeat **at once** when it takes an item, before the handler does anything (a slow first setup, such as a turn that builds its agents from the roster, is then covered from the first moment), and then each second.
