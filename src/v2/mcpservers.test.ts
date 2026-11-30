@@ -62,6 +62,10 @@ describe("TONOMAN_JOB_MCP_ALLOWED_HOSTS: the operator widens http for exact host
     expect(validateMcpServers(http("crm-svc"), { allowedHttpHosts: ["crm-svc"] }).ok).toBe(true);
     expect(validateMcpServers(http("other-svc"), { allowedHttpHosts: ["crm-svc"] }).ok).toBe(false);
     expect(validateMcpServers(http("crm-svc.evil.example"), { allowedHttpHosts: ["crm-svc"] }).ok).toBe(false); // exact, never a suffix or a prefix
+    // A listed name is matched whole: not as the end, the start or a part of another name.
+    for (const host of ["evil.crm-svc", "xcrm-svc", "crm-svc-x", "crm-svc.evil.example", "my-crm-svc-1", "crm", "svc"]) {
+      expect(validateMcpServers(http(host), { allowedHttpHosts: ["crm-svc"] }).ok, host).toBe(false);
+    }
     expect(validateMcpServers(http("CRM-SVC."), { allowedHttpHosts: ["crm-svc"] }).ok).toBe(true); // case and a dot at the end do not matter
   });
   it("only widens http: https is as before, and a metadata or link-local host is refused even when it is listed", () => {
