@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { lazyTurnRuntime } from "./lazyruntime";
+import { createTurnRuntime } from "./runtime";
 import type { TurnRuntime } from "./turns";
 import type { SkillRuntime } from "./skills";
 
@@ -27,8 +30,14 @@ describe("the lazy turn runtime", () => {
     expect(calls).toEqual(["scope hub", "adopt bot C1", "admit bot", "runTurn", "postNotice", "skillActs", "refresh"]);
   });
 
-  it("has every key of the real runtime that the worker uses (a new method must be forwarded)", () => {
-    const keys = Object.keys(lazyTurnRuntime(async () => ({}) as never, async () => {})).sort();
-    expect(keys).toEqual(["admit", "adopt", "postNotice", "refresh", "runTurn", "scope", "skillActs", "startSkillRun"]);
+  it("has the same keys as the real runtime (a method added there must be forwarded here)", async () => {
+    const real = await createTurnRuntime({} as never, new AbortController().signal);
+    const lazy = lazyTurnRuntime(async () => real, async () => {});
+    expect(Object.keys(lazy).sort()).toEqual(Object.keys(real).sort());
+  });
+
+  it("is what main.ts gives the handler as `turns`", () => {
+    const main = readFileSync(join(__dirname, "main.ts"), "utf8");
+    expect(main).toMatch(/const turns = lazyTurnRuntime\(lazy,/);
   });
 });
