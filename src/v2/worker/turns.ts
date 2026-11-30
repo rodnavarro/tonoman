@@ -154,6 +154,8 @@ async function turnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext, re
     // Never die silently: a turn that failed still owes the person an explanation (as v1's workflow does).
     const why = failureReason(e);
     const authFailure = isNotLoggedInError(why);
+    // The turn failed for good: this is the error the chat shows (the error of one attempt, which the turn code repaired, is not sent).
+    rec.emit("error", { message: why.slice(0, 500) });
     await runInTurn(turnCtx, () =>
       rt.postNotice({
         agent: p.agent,

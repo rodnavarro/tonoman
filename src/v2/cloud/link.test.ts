@@ -194,6 +194,22 @@ const turnWork = async (id: string, conv: string, channel: string, agent: string
 };
 const ev = (work: string, seq: number, kind: string, body: object = {}) => t.pool.query("INSERT INTO run_event (work_id, seq, kind, body) VALUES ($1,$2,$3,$4)", [work, seq, kind, JSON.stringify(body)]);
 
+describe("a retried attempt does not reach the chat", () => {
+  it("does not send the error of one attempt, and sends the error of the turn", async () => {
+    await turnWork(ID(50), "hub:nova:bob", "hub", "nova");
+    await ev(ID(50), 1, "prompt", { text: "p" });
+    await ev(ID(50), 2, "error", { message: "claude turn failed (error_during_execution)", attempt: true });
+    await ev(ID(50), 3, "reply", { op: "send", id: "r", text: "2 plus 2 is 4." });
+    const calls: any[][] = [];
+    await pushEvents(t.pool, "p1", { events: async (a, i, e, c) => void calls.push([a, i, e, c]) });
+    expect(calls[0]![2].map((e: any) => e.kind)).toEqual(["reply"]);
+    await ev(ID(50), 4, "error", { message: "the turn failed" });
+    const later: any[][] = [];
+    await pushEvents(t.pool, "p1", { events: async (a, i, e, c) => void later.push([a, i, e, c]) });
+    expect(later[0]![2].map((e: any) => e.kind)).toEqual(["error"]);
+  });
+});
+
 describe("TRACES-STAY-HOME: what is pushed to Cloud", () => {
   it("sends only the reply and error events of Hub chat: a Slack turn, a job and a skill run send nothing", async () => {
     await turnWork(ID(40), "hub:nova:ann", "hub", "nova");
