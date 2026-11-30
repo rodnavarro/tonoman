@@ -4,6 +4,8 @@
 import type { Pool } from "pg";
 import { enqueueMessage } from "../queue/conversation";
 import { teamsInbound } from "../channels/teams";
+import { startSkillRun } from "../queue/skillruns";
+import { skillRunStart } from "../../worker/skillstart";
 import type { CloudClient, SyncAnswer } from "./client";
 import { CloudError, enrol } from "./client";
 import { seal, unseal } from "./seal";
@@ -69,10 +71,14 @@ export async function applyItem(db: Pool, poolId: string, item: Item, answerTrac
     return true;
   }
   if (item.kind === "skill_run" && item.agentId) {
-    // Lane A's shape (the worker's `run-skill` body): the agent goes in the input, with what Cloud sent. The item id is the work id.
-    await db.query("INSERT INTO work (id, kind, pool_id, payload) VALUES ($1, 'skill_run', $2, $3) ON CONFLICT (id) DO NOTHING", [
-      item.id, poolId, JSON.stringify({ body: "run-skill", input: { ...p, agent: item.agentId }, agentId: item.agentId }),
-    ]);
+    // Run it now, from the Hub: the run `!skill` or a poll would start for this item, by the same workflow id, so they dedupe.
+    const start = skillRunStart({
+      agent: item.agentId, skill: String(p.skill ?? ""), instance: typeof p.instance === "string" ? p.instance : undefined, item: String(p.item ?? ""),
+      user: typeof p.user === "string" && p.user ? p.user : undefined, force: p.force === true, trigger: "hub", requestedBy: typeof p.requestedBy === "string" ? p.requestedBy : undefined,
+    });
+    // A Skill this runtime does not have cannot run. The item is acknowledged: asking again would not change that.
+    if (start) await startSkillRun(db, { poolId, workflowId: start.workflowId, run: start.run });
+    else console.error(`cloud link: no Skill "${String(p.skill)}" to run for agent ${item.agentId}`);
     return true;
   }
   if (item.kind === "trace_request") {
