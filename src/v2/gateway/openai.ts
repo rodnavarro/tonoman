@@ -12,7 +12,7 @@ import * as http from "node:http";
 import * as https from "node:https";
 import * as net from "node:net";
 import * as tls from "node:tls";
-import { Transform } from "node:stream";
+import { Transform, type TransformCallback } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 export const OPENAI_PREFIX = "/v1/llm/openai";
@@ -179,6 +179,49 @@ function keyForms(key: string): string[] {
 }
 const scrubText = (text: string, forms: string[]): string => forms.reduce((t, f) => t.split(f).join("[removed]"), text);
 
+/** A JSON answer with the key taken out of every string, after the escapes are read (`\u0075p-...` is the key too). Text that does not parse is scrubbed as text. */
+function scrubJson(raw: string, forms: string[]): string {
+  const walk = (v: unknown): unknown => {
+    if (typeof v === "string") return scrubText(v, forms);
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [scrubText(k, forms), walk(x)]));
+    return v;
+  };
+  try {
+    return scrubText(JSON.stringify(walk(JSON.parse(raw))), forms);
+  } catch {
+    return scrubText(raw, forms);
+  }
+}
+
+/**
+ * A stream that takes the key out of what passes (an answer that is not JSON, or a stream of events). A key can be cut between two chunks, so the end of
+ * what was seen is kept back until the next chunk (or the end) shows whether it goes on as the key: only the longest end that is the start of a form of the
+ * key, so ordinary text is not delayed. Bytes are kept whole by reading them as latin1 (the key is ASCII). Nothing else is changed.
+ */
+function scrubStream(forms: string[]): Transform {
+  const keep = Math.max(...forms.map((f) => f.length)) - 1;
+  const heldLength = (t: string): number => {
+    for (let n = Math.min(keep, t.length); n > 0; n--) {
+      const end = t.slice(t.length - n);
+      if (forms.some((f) => f.startsWith(end))) return n;
+    }
+    return 0;
+  };
+  let held = "";
+  return new Transform({
+    transform(chunk: Buffer, _enc: BufferEncoding, cb: TransformCallback) {
+      const text = scrubText(held + chunk.toString("latin1"), forms);
+      const n = heldLength(text);
+      held = text.slice(text.length - n);
+      cb(null, Buffer.from(text.slice(0, text.length - n), "latin1"));
+    },
+    flush(cb: TransformCallback) {
+      cb(null, Buffer.from(scrubText(held, forms), "latin1"));
+    },
+  });
+}
+
 function answer(res: ServerResponse, status: number, code: string, message: string): void {
   if (res.headersSent) return void res.destroy();
   res.writeHead(status, { "content-type": "application/json" });
@@ -320,6 +363,11 @@ export async function handleOpenAi(req: IncomingMessage, res: ServerResponse, o:
     }
     const status = ur.statusCode ?? 502;
     const isJsonAnswer = /^application\/json/i.test(String(ur.headers["content-type"] ?? ""));
+    // An upstream that refuses a credential may print the credential it got. A refusal, and any failure that is not JSON, gets a fixed text.
+    const fixed = (code: string, message: string) => {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { code, message } }));
+    };
     if (isJsonAnswer || status >= 400) {
       const body = await readAll(ur, isJsonAnswer ? MAX_JSON_ANSWER : MAX_ERROR_BODY);
       if (!body) return finish(502), answer(res, 502, "answer_too_large", "The upstream answer is too large.");
@@ -333,19 +381,18 @@ export async function handleOpenAi(req: IncomingMessage, res: ServerResponse, o:
         }
       }
       finish(status);
-      // An upstream that refuses a credential may print the credential it got. The caller gets a fixed text, not the upstream's.
-      if (status === 401 || status === 403) {
-        res.writeHead(status, { "content-type": "application/json" });
-        return void res.end(JSON.stringify({ error: { code: "upstream_rejected", message: "The upstream refused the credential of the gateway." } }));
-      }
+      if (status === 401 || status === 403) return void fixed("upstream_rejected", "The upstream refused the credential of the gateway.");
+      if (!isJsonAnswer) return void fixed("upstream_error", `The upstream answered with the status ${status}.`);
       res.writeHead(status, out);
-      return void res.end(forms.length ? scrubText(body.toString("utf8"), forms) : body);
+      return void res.end(forms.length ? scrubJson(body.toString("utf8"), forms) : body);
     }
     res.writeHead(status, out);
     ur.on("data", (c: Buffer) => (rec.bytesOut += c.length));
     ur.on("error", () => res.destroy());
     ur.on("end", () => finish(status));
-    ur.pipe(res);
+    // What is not JSON (text, a stream of events) passes through a scrub that holds back a few characters, so a key cut between two chunks is found.
+    if (forms.length) ur.pipe(scrubStream(forms)).pipe(res);
+    else ur.pipe(res);
   });
 
   if (json) return void upReq.end(json);
