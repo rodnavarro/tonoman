@@ -28,8 +28,10 @@ const SECRET_SHAPES = [
   /xox[abpr]-[A-Za-z0-9-]{8,}/,
   /xapp-[A-Za-z0-9-]{8,}/,
   /sk-ant-[A-Za-z0-9_-]{8,}/,
-  // "Bearer" and a run of 20 or more token characters, digit or not. Prose has a hyphen or a space inside such a run
-  // ("Bearer credentials-token-format"), so a run that continues into a hyphen is not taken.
+  // A bearer token is refused by either rule. (1) A run of 16 or more token characters, hyphen included, with a digit in
+  // it: a base64url token has hyphens. (2) A run of 20 or more characters with no hyphen after it, digit or not: prose
+  // has hyphens ("Bearer credentials-token-format"), and a random token of 20 characters or more often has no digit.
+  /\bBearer\s+(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{16,}/i,
   /\bBearer\s+[A-Za-z0-9._~+/=]{20,}(?![A-Za-z0-9._~+/=-])/i,
   /\btpc_[A-Za-z0-9]{16,}/,
   /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/,
