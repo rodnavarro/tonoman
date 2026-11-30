@@ -27,9 +27,31 @@ function isMetadataHost(host: string): boolean {
   return false;
 }
 
+/** The operator's list for `TONOMAN_JOB_MCP_ALLOWED_HOSTS` (runtime-api's env only): exact host names, lower case, no dot at the end. It only widens `http`. */
+export interface McpRules {
+  allowedHttpHosts?: readonly string[];
+}
+
+const SETTING = "TONOMAN_JOB_MCP_ALLOWED_HOSTS";
+const PLAIN_HOST = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
+
+/** Reads the setting at start. A bad value throws, and the message names the setting (never a job's data). Empty or unset: no host. */
+export function parseAllowedHosts(v: string | undefined): string[] {
+  if (v === undefined || v.trim() === "") return [];
+  const out: string[] = [];
+  for (const raw of v.split(",")) {
+    const h = raw.trim().toLowerCase().replace(/\.+$/, "");
+    if (!h || h.length > 253 || !PLAIN_HOST.test(h)) throw new Error(`${SETTING}: "${raw.trim().slice(0, 60)}" is not a plain host name (a comma list of exact names: no wildcard, scheme, port, path or brackets)`);
+    if (isMetadataHost(h)) throw new Error(`${SETTING}: "${h}" is a cloud metadata address, which is never allowed`);
+    if (!out.includes(h)) out.push(h);
+  }
+  return out;
+}
+
 export type McpCheck = { ok: true; servers: McpHttpServer[] } | { ok: false; error: string };
 
-export function validateMcpServers(v: unknown): McpCheck {
+export function validateMcpServers(v: unknown, rules: McpRules = {}): McpCheck {
+  const allowed = new Set(rules.allowedHttpHosts ?? []);
   if (!Array.isArray(v)) return { ok: false, error: "mcpServers must be a list" };
   if (v.length < 1 || v.length > MAX_MCP_SERVERS) return { ok: false, error: `mcpServers must have 1 to ${MAX_MCP_SERVERS} servers` };
   const names = new Set<string>();
@@ -52,7 +74,7 @@ export function validateMcpServers(v: unknown): McpCheck {
     // A name with a dot at its end is the same name (`metadata.google.internal.`).
     const host = u.hostname.replace(/\.+$/, "");
     if (u.username || u.password) return { ok: false, error: `${at} (${s.name}): url must not hold a user name or a password; use headers` };
-    if (u.protocol !== "https:" && !(u.protocol === "http:" && LOCAL_HTTP.has(host))) return { ok: false, error: `${at} (${s.name}): url must be https (http only for localhost or host.containers.internal)` };
+    if (u.protocol !== "https:" && !(u.protocol === "http:" && (LOCAL_HTTP.has(host) || allowed.has(host)))) return { ok: false, error: `${at} (${s.name}): url must be https (http only for localhost, host.containers.internal or a host the operator allowed)` };
     if (isMetadataHost(host)) return { ok: false, error: `${at} (${s.name}): url points at a cloud metadata address, which is refused` };
     const headers: Record<string, string> = {};
     if (s.headers !== undefined) {
