@@ -38,7 +38,9 @@ const git = (cwd: string, args: string[]): Promise<void> =>
 
 /** A path from Cloud's list is written into a folder, so it is checked: inside the folder, no `.git`, no odd part. */
 export function safeVaultPath(p: string): boolean {
-  if (!p || p.startsWith("/") || p.includes("\\") || p.includes("\0")) return false;
+  // No drive or stream (`C:`, `a:b`), no backslash, no control character, no more than 512 characters.
+  // eslint-disable-next-line no-control-regex
+  if (!p || p.length > 512 || p.startsWith("/") || p.includes("\\") || p.includes(":") || /[\u0000-\u001f\u007f]/.test(p)) return false;
   return !p.split("/").some((x) => x === "" || x === "." || x === ".." || x.toLowerCase() === ".git");
 }
 
@@ -89,8 +91,16 @@ export function createApiVaultStore(o: ApiVaultStoreOptions) {
         const r = await call("GET", `${vaultPath(b.id)}/files/${file.path.split("/").map(encodeURIComponent).join("/")}`);
         if (r.status !== 200 || typeof r.json?.base64 !== "string") throw new Error(`a file of the vault could not be read (${r.status})`);
         const dest = path.join(dir, ...file.path.split("/"));
-        await fs.mkdir(path.dirname(dest), { recursive: true });
-        await fs.writeFile(dest, Buffer.from(r.json.base64, "base64"));
+        // Whatever the list says, a file is written inside the folder.
+        const rel = path.relative(dir, dest);
+        if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error("a path of the vault is outside its folder");
+        try {
+          await fs.mkdir(path.dirname(dest), { recursive: true });
+          await fs.writeFile(dest, Buffer.from(r.json.base64, "base64"), { flag: "wx" });
+        } catch {
+          // A file and a folder with one name, or a name twice. The system's own message holds a path of this machine: it is not passed on.
+          throw new Error("the vault has a file and a folder of the same name, or a name twice");
+        }
       }
       known.set(b.id, mine);
       await git(dir, ["init", "-q"]);

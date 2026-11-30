@@ -145,7 +145,7 @@ export async function sweepJobDirs(root: string = os.tmpdir(), olderThanMs: numb
   for (const name of await fs.readdir(root).catch(() => [] as string[])) {
     if (!name.startsWith("tonoman-job-") && !name.startsWith(VAULT_TMP_PREFIX)) continue;
     const dir = path.join(root, name);
-    const st = await fs.stat(dir).catch(() => null);
+    const st = await fs.lstat(dir).catch(() => null); // a link is not a folder of ours: not followed, not removed
     if (st && st.isDirectory() && Date.now() - st.mtimeMs > olderThanMs) {
       await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
       n++;

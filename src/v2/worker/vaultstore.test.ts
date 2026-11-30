@@ -100,6 +100,35 @@ describe("the checkout", () => {
     void s;
     expect(await leftovers()).toEqual([]);
   });
+  it("a hostile list: no path of it is asked for or written, nothing lands outside the temporary folder, and the good files are still read", async () => {
+    const hostile = ["../evil1.md", "/tmp/evil2.md", "C:/evil3.md", "C:\\evil4.md", "//host/share/evil5.md", ".git/hooks/evil6", "a/.GIT/evil7", "a/b:evil8.md", "a/ctrl\u0001evil9.md", "..\\evil10.md"];
+    for (const h of hostile) files[h] = { text: "pwned", revision: "rx" };
+    await store().withCheckout(brain, async (dir) => {
+      expect((await fs.readdir(dir)).sort()).toEqual([".git", ".tonoman", "index.md", "notes"]);
+      expect(await fs.readFile(path.join(dir, "notes/a.md"), "utf8")).toBe("# A\n");
+    });
+    expect(seen.filter((s) => /evil/.test(decodeURIComponent(s.url))).length).toBe(0);
+    for (const where of [tmp, path.dirname(tmp), path.join(tmp, "..", "..")]) expect((await fs.readdir(where).catch(() => [] as string[])).filter((x) => /evil/.test(x))).toEqual([]);
+  });
+  it("a file and a folder of the same name in the list fail the checkout in plain words, with no path in the message, and the folder is deleted", async () => {
+    files["notes"] = { text: "i am a file", revision: "rf" }; // and notes/a.md is under it
+    const e = await store().withCheckout(brain, async () => 1).catch((x) => x as Error);
+    expect(e).toBeInstanceOf(Error);
+    expect(String(e.message)).toMatch(/same name/);
+    expect(String(e.message)).not.toContain(tmp);
+    expect(await leftovers()).toEqual([]);
+  });
+  it("a name twice in the list fails the checkout (the first file is not overwritten by the second)", async () => {
+    const f = (async (url: string, init?: RequestInit) => {
+      const r = await fetch(url, init);
+      if (!String(url).endsWith("/files")) return r;
+      const j = (await r.json()) as { files: unknown[] };
+      return new Response(JSON.stringify({ files: [...j.files, j.files[0]] }), { status: 200 });
+    }) as typeof fetch;
+    const e = await createApiVaultStore({ apiUrl: api, token: TOKEN, tmpRoot: tmp, fetchFn: f }).withCheckout(brain, async () => 1).catch((x) => x as Error);
+    expect(String(e.message)).toMatch(/twice/);
+    expect(await leftovers()).toEqual([]);
+  });
   it("the revision of the vault is the same until a file changes, then it changes", async () => {
     const a = await store().withCheckout(brain, async (_d, r) => r);
     const b = await store().withCheckout(brain, async (_d, r) => r);
@@ -109,7 +138,7 @@ describe("the checkout", () => {
     expect(vaultRevision([{ path: "a", revision: "1" }, { path: "b", revision: "2" }])).toBe(vaultRevision([{ path: "b", revision: "2" }, { path: "a", revision: "1" }]));
   });
   it("a path that could write outside the folder, or into .git, is never written", async () => {
-    for (const bad of ["../x.md", "/etc/x", "a/../../x", ".git/config", "a/.GIT/x", "a\\b.md", "a//b.md"]) expect(safeVaultPath(bad), bad).toBe(false);
+    for (const bad of ["../x.md", "/etc/x", "a/../../x", ".git/config", "a/.GIT/x", "a\\b.md", "a//b.md", "C:/x.md", "c:x.md", "C:\\x.md", "//server/share/x.md", "a/b:c.md", "a/b\u0000c.md", "a\u001fb.md", "a\nb.md", "a/\u007fb.md", "x".repeat(600)]) expect(safeVaultPath(bad), JSON.stringify(bad)).toBe(false);
     for (const ok of ["a.md", "notes/a.md", ".tonoman/index.md", "notes/.order", ".github/x.md"]) expect(safeVaultPath(ok), ok).toBe(true);
     files["../evil.md"] = { text: "x", revision: "r8" };
     files[".git/config"] = { text: "x", revision: "r8" };
@@ -176,5 +205,23 @@ describe("the start-up sweep", () => {
     expect((await fs.stat(freshVault)).isDirectory()).toBe(true);
     expect((await fs.stat(other)).isDirectory()).toBe(true);
     await fs.rm(root, { recursive: true, force: true });
+  });
+  it("never goes outside the root: a link with the name of a vault folder is not followed, and what it points at is not deleted", async () => {
+    const { sweepJobDirs } = await import("./job");
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "sweeplink-"));
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), "sweepout-"));
+    await fs.writeFile(path.join(outside, "keep.txt"), "do not delete");
+    const link = path.join(root, `${VAULT_TMP_PREFIX}link`);
+    try {
+      await fs.symlink(outside, link, "junction");
+    } catch {
+      return; // links cannot be made on this machine
+    }
+    const past = new Date(Date.now() - 5 * 3600_000);
+    await fs.lutimes(link, past, past).catch(() => {});
+    await sweepJobDirs(root, 3600_000);
+    expect(await fs.readFile(path.join(outside, "keep.txt"), "utf8")).toBe("do not delete");
+    await fs.rm(root, { recursive: true, force: true });
+    await fs.rm(outside, { recursive: true, force: true });
   });
 });

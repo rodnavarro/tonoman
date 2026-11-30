@@ -6,7 +6,7 @@ import type { Server } from "node:http";
 import { makeTestDb, type TestDb } from "../db/testdb";
 import { createApi, hashToken } from "./server";
 import { applyItem } from "../cloud/link";
-import { MAX_INDEX_BYTES, VaultIndex } from "../cloud/vaultindex";
+import { MAX_INDEX_BYTES, VaultIndex, indexFromResult } from "../cloud/vaultindex";
 import { verifyTurnToken } from "../turntoken";
 
 const KEY = "ab".repeat(32);
@@ -99,9 +99,8 @@ describe("the result", () => {
     expect((await finish(c, { vault: "v-other", publish: pub() })).status).toBe(200);
     expect(published).toHaveLength(0);
   });
-  it("a result that is too big, or not an index, or has no publish (an archived vault), or a job that failed, publishes nothing", async () => {
+  it("a result that is not an index, or has no publish (an archived vault), or a job that failed, publishes nothing", async () => {
     for (const [i, result, state] of [
-      [1, { vault: "v1", publish: pub({ graph: { nodes: [{ id: "x".repeat(MAX_INDEX_BYTES), label: "", degree: 0 }], edges: [] } }) }, "done"],
       [2, { vault: "v1", publish: { state: "weird" } }, "done"],
       [3, { vault: "v1", publish: null }, "done"],
       [4, "text", "done"],
@@ -126,6 +125,52 @@ describe("the result", () => {
     const d = await claim();
     await finish(d, { vault: "v1", publish: pub({ state: "stale" }), again: "soon" });
     expect((await t.pool.query("SELECT 1 FROM work WHERE state = 'queued'")).rowCount).toBe(0);
+  });
+});
+
+describe("the index is rebuilt from its known shape: no field of a worker's result carries text through", () => {
+  const SECRET = "SECRET PAGE TEXT";
+  const from = (publish: Record<string, unknown>) => indexFromResult("v1", { vault: "v1", publish });
+  it("stats keep only finite numbers, with a limit on how many", () => {
+    const b = from({ state: "fresh", stats: { links: 2, pages: SECRET, nan: Number.NaN, inf: Infinity, nested: { x: 1 }, list: [1], nul: null, ok: 7 } }).body!;
+    expect(b.stats).toEqual({ links: 2, ok: 7 });
+    expect(JSON.stringify(b)).not.toContain(SECRET);
+    const many = from({ state: "fresh", stats: Object.fromEntries(Array.from({ length: 500 }, (_, i) => ["k" + i, i])) }).body!;
+    expect(Object.keys(many.stats!).length).toBeLessThanOrEqual(50);
+  });
+  it("graph nodes keep id, label, folder, stub and degree only; edges source, target and kind only; any other key or value is dropped", () => {
+    const g = {
+      nodes: [{ id: "a", label: "A", folder: "", stub: false, degree: 2, text: SECRET, title: SECRET, extra: { t: SECRET } }, { id: 5, label: "bad id" }, "text", null, { id: "b", label: SECRET.repeat(100), folder: "f", stub: "yes", degree: "many" }],
+      edges: [{ source: "a", target: "b", kind: "link", text: SECRET }, { source: "a", target: "b", kind: SECRET }, { source: 1, target: "b", kind: "link" }, "x"],
+      text: SECRET,
+    };
+    const b = from({ state: "fresh", graph: g }).body!;
+    const out = b.graph as { nodes: Record<string, unknown>[]; edges: Record<string, unknown>[]; text?: unknown };
+    expect(out.text).toBeUndefined();
+    expect(out.nodes[0]).toEqual({ id: "a", label: "A", folder: "", stub: false, degree: 2 });
+    expect(out.nodes.map((n) => n.id)).toEqual(["a", "b"]); // the entries that are not nodes are gone
+    expect(String(out.nodes[1].label).length).toBeLessThanOrEqual(200);
+    expect(out.nodes[1]).toMatchObject({ stub: false, degree: 0 });
+    expect(out.edges).toEqual([{ source: "a", target: "b", kind: "link" }]);
+    expect(JSON.stringify(b.graph).includes('"text"')).toBe(false);
+  });
+  it("a graph that is not an object, or has too many nodes or edges, is dropped whole", () => {
+    expect(from({ state: "fresh", graph: "text" }).body!.graph).toBeUndefined();
+    expect(from({ state: "fresh", graph: { nodes: "x", edges: [] } }).body!.graph).toBeUndefined();
+    const big = { nodes: Array.from({ length: 20_001 }, (_, i) => ({ id: "n" + i, label: "n", folder: "", stub: false, degree: 0 })), edges: [] };
+    expect(from({ state: "fresh", graph: big }).body!.graph).toBeUndefined();
+  });
+  it("an index over 1 MiB is dropped (every field is within its limit, the whole is not)", () => {
+    const big = { nodes: Array.from({ length: 15_000 }, (_, i) => ({ id: "n" + i, label: "x".repeat(190), folder: "", stub: false, degree: 0 })), edges: [] };
+    expect(from({ state: "fresh", graph: big }).body).toBeNull();
+    expect(from({ state: "fresh", graph: { nodes: big.nodes.slice(0, 100), edges: [] } }).body).not.toBeNull();
+    expect(MAX_INDEX_BYTES).toBe(1024 * 1024);
+  });
+  it("revision, generatedAt and detail are text of a limited length", () => {
+    const b = from({ state: "stale", revision: "r".repeat(5000), generatedAt: "g".repeat(500), detail: "d".repeat(5000) }).body!;
+    expect(b.revision!.length).toBeLessThanOrEqual(200);
+    expect(b.generatedAt!.length).toBeLessThanOrEqual(40);
+    expect(b.detail!.length).toBeLessThanOrEqual(500);
   });
 });
 
