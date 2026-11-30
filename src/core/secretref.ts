@@ -48,7 +48,7 @@ export function parseMountRef(ref: string): { secret: string; key: string } | un
   const secret = ref.slice(0, i);
   const key = ref.slice(i + 1);
   if (!/^[A-Za-z0-9._-]+$/.test(secret) || !/^[A-Za-z0-9._-]+$/.test(key)) return undefined;
-  // "." and ".." pass the character test above, and `..` as the secret reads a file of the directory ABOVE the mount.
+  // A name is one path segment. `.` and `..` pass the character test above but are not names.
   if (secret === "." || secret === ".." || key === "." || key === "..") return undefined;
   return { secret, key };
 }
@@ -60,7 +60,7 @@ export function registrySecretPath(guid: string, ref: string): string {
 }
 
 /** The value of a mounted ref (`<secret>:<key>`), read from `<dir>/<secret>/<key>` with the final newline trimmed.
- *  "" when the ref is not a valid mounted ref (anything that could climb out of the mount) or the file cannot be read.
+ *  "" when the ref is not a valid mounted ref or the file cannot be read.
  *  One reader for v1's control plane, v1's worker and the v2 worker. */
 export async function readMountedSecret(ref: string, dir: string): Promise<string> {
   const m = parseMountRef(ref);

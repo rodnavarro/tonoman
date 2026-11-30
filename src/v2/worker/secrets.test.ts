@@ -25,7 +25,7 @@ beforeAll(() => {
   put("slack-a", "APP", "xapp-AAA-secret");
   put("slack-b", "BOT", "xoxb-BBB-secret");
   put("slack-b", "APP", "xapp-BBB-secret");
-  fs.writeFileSync(path.join(path.dirname(dir), "outside-secret"), "TOP-SECRET");
+  fs.writeFileSync(path.join(path.dirname(dir), "outside-secret"), "not-in-the-mount");
 });
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -50,7 +50,7 @@ describe("readMountedSecret", () => {
     expect(await readMountedSecret("no-colon", dir)).toBe("");
     expect(await readMountedSecret("", dir)).toBe("");
   });
-  it("refuses a ref that climbs out of the mount, and never reads the file outside", async () => {
+  it("refuses a ref whose parts are not names, and never reads a file outside the mount", async () => {
     for (const ref of ["..:outside-secret", "slack-a:../../outside-secret", "../x:y", "a/b:c", "slack-a:/etc/passwd"]) expect(await readMountedSecret(ref, dir)).toBe("");
   });
 });
