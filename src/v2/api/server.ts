@@ -13,6 +13,7 @@ import { agentIsServed } from "../db/agents";
 import { endSkillRun } from "../queue/schedules";
 import { releaseWork, heartbeatWork, finishWork, getWork } from "../queue/work";
 import { rosterAgents, rosterVersion } from "../db/agents";
+import { rosterTag } from "../worker/rosterrow";
 
 /** The `wait` of a long poll: a whole number of seconds from 0 to 30, 0 when there is none. `null` for anything else. */
 export function parseWait(url: URL): number | null {
@@ -235,10 +236,12 @@ export function createApi(opts: ApiOptions): http.Server {
       const r = { rows: await rosterAgents(db, poolId) };
       const version = await rosterVersion(db, poolId);
       const since = url.searchParams.get("since");
-      if (since !== null && Number(since) === version) return json(304);
       // The values of the `registry:` refs ride with the answer, in memory only: nothing here stores or logs them.
       const resolved = (await opts.registryRefs?.resolve(poolId, r.rows).catch(() => undefined)) ?? new Map<string, { botToken?: string; appToken?: string }>();
-      return json(200, { version, agents: r.rows.map((x) => ({ id: x.id, source: x.source, config: x.config, ...(resolved.has(x.id) ? { resolved: resolved.get(x.id) } : {}) })) });
+      const agents = r.rows.map((x) => ({ id: x.id, source: x.source, config: x.config, ...(resolved.has(x.id) ? { resolved: resolved.get(x.id) } : {}) }));
+      // 304 only when the worker has this version AND these values: a rotated token changes the values and not the version (cloud#422).
+      if (since !== null && Number(since) === version && (url.searchParams.get("tag") ?? "") === rosterTag(agents)) return json(304);
+      return json(200, { version, agents });
     }
     return null;
   };

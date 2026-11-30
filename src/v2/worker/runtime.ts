@@ -41,7 +41,7 @@ export function sessionIdOf(key: string): string {
 }
 
 export type { RosterRow } from "./rosterrow";
-import { CLOUD_CHANNELS, canTakeTurns, type RosterRow } from "./rosterrow";
+import { CLOUD_CHANNELS, canTakeTurns, rosterTag, type RosterRow } from "./rosterrow";
 
 /**
  * PURE (the identity file is given in): the roster rows that can take turns, as the Config `wire` takes. A row has one of two shapes,
@@ -101,6 +101,8 @@ export function writeIdentityFile(dir: string, log: (s: string) => void = () => 
 
 interface Built {
   version: number;
+  /** The fingerprint of the registry values this build was made with (rosterTag). A rotated token changes it. */
+  tag: string;
   wired: ReturnType<typeof wire>;
   admitDeps: Awaited<ReturnType<typeof buildTurnDeps>>["admitDeps"];
   activities: ReturnType<typeof makeActivities>;
@@ -209,13 +211,13 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       await fill(name, "drops").catch((e) => log(`schedules of ${name} (drops): ${(e as Error).message}`));
     }
     log(`roster ${roster.version}: ${wired.size} agent(s) can take turns`);
-    return { version: roster.version, wired, admitDeps: b.admitDeps, activities: makeActivities(deps as typeof b.deps), plane };
+    return { version: roster.version, tag: rosterTag(roster.agents), wired, admitDeps: b.admitDeps, activities: makeActivities(deps as typeof b.deps), plane };
   };
 
   /** The runtime of the current roster. It is built again when the roster version changes. */
   const refresh = async (): Promise<Built> => {
     if (built) {
-      const r = await client.roster(built.version).catch(() => null); // 304 or a failure: keep what we have
+      const r = await client.roster(built.version, built.tag).catch(() => null); // 304 or a failure: keep what we have. A new version or new values: build again.
       if (!r) return built;
     }
     building ??= build().finally(() => (building = undefined));
