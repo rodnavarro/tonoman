@@ -71,6 +71,8 @@ export interface ApiOptions {
   registryRefs?: { resolve(poolId: string, rows: { id: string; source?: string; config: unknown }[]): Promise<Map<string, { botToken?: string; appToken?: string }>> };
   /** The runtime's seal key. With it, a claimed job that brings MCP servers carries their headers (unsealed for that claim only). */
   sealKey?: string;
+  /** The operator's http host list for job MCP servers (`TONOMAN_JOB_MCP_ALLOWED_HOSTS`). A claimed job with servers carries it, so the worker applies the same rule. */
+  mcpAllowedHosts?: string[];
   /** Signs the gateway token that a claimed work item carries. Without it, no token is added. */
   gatewaySecret?: string;
   /** The model the gateway forwards by default (TONOMAN_DEFAULT_MODEL). A turn item carries it: the agent's own model may be an alias. */
@@ -151,7 +153,7 @@ export function createApi(opts: ApiOptions): http.Server {
           let payload = opts.gatewaySecret ? { ...forTurn, ...(w.payload as object), gatewayToken: issueToken(opts.gatewaySecret, w.id) } : w.payload;
           // A job that brings MCP servers: its headers were sealed apart. They join this claim only (never the work row, never a log), and a claim again gets them again.
           if (w.kind === "job" && opts.sealKey && (w.payload as { mcpServers?: unknown[] }).mcpServers?.length) {
-            payload = { ...(payload as object), mcpServers: await withHeaders(db, w.id, (w.payload as { mcpServers: { name: string; url: string }[] }).mcpServers, opts.sealKey) };
+            payload = { ...(payload as object), ...(opts.mcpAllowedHosts?.length ? { mcpAllowedHosts: opts.mcpAllowedHosts } : {}), mcpServers: await withHeaders(db, w.id, (w.payload as { mcpServers: { name: string; url: string }[] }).mcpServers, opts.sealKey) };
           }
           // A turn or a skill run shows Cloud's API a token for this one work item, this agent and this person (turntoken.ts). Nothing is stored for it.
           if (opts.turnKey && (w.kind === "turn" || w.kind === "skill_run")) {

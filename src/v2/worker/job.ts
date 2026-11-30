@@ -19,6 +19,8 @@ export interface JobPayload {
   gatewayToken?: string;
   /** MCP servers the app brings for this job, with their headers (runtime-api unseals them at the claim). They are written to a file for this run and nowhere else. */
   mcpServers?: McpHttpServer[];
+  /** The runtime's own list of http hosts (never the job's): the claim adds it. */
+  mcpAllowedHosts?: string[];
 }
 
 /** What the runner is made for. A job with servers is an agentic loop; a job with none is one turn. */
@@ -82,7 +84,7 @@ export async function runHarnessJob(deps: JobDeps, id: string, p: JobPayload, si
   let servers: McpHttpServer[] = [];
   if (p.mcpServers?.length) {
     if (deps.turnUserUid !== undefined) throw new HarnessFailure("harness_error", "a job with MCP servers does not run with turn users yet");
-    const checked = validateMcpServers(p.mcpServers);
+    const checked = validateMcpServers(p.mcpServers, { allowedHttpHosts: p.mcpAllowedHosts });
     if (!checked.ok) throw new HarnessFailure("harness_error", `the MCP servers of this job are not valid: ${checked.error}`);
     servers = checked.servers;
   }

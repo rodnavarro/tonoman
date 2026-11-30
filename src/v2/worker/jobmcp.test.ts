@@ -118,6 +118,13 @@ describe("a job with MCP servers", () => {
     expect(opts).not.toMatchObject({ mcpServers: true });
   });
 
+  it("an http host the operator allowed (the claim carries the list) is accepted; without the list it is refused", async () => {
+    const r = fake(async function* () { yield done(); });
+    const svc = [{ name: "svc", url: "http://crm-svc:8080/mcp", headers: { Authorization: SECRET } }];
+    await expect(runHarnessJob(deps(r), "j", { ...payload, mcpServers: svc }, new AbortController().signal)).rejects.toBeInstanceOf(HarnessFailure);
+    await expect(runHarnessJob(deps(r), "j", { ...payload, mcpServers: svc, mcpAllowedHosts: ["crm-svc"] }, new AbortController().signal)).resolves.toBeDefined();
+  });
+
   it("a job whose servers cannot be put safely is refused, with a plain message and no value in it", async () => {
     const r = fake(async function* () { yield done(); });
     // With turn users the file would be written by the worker into a folder that is the user's: not done.
