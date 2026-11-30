@@ -2,6 +2,8 @@
 
 This file is the one source of truth for the interfaces of runtime v2. The why, the order and the additive rule are in the plan, `docs/runtime-v2-plan.md` in Tonoman Cloud. This file has only the interfaces. Each lane builds to it. To change an interface, change this file in the same PR.
 
+The decisions behind this contract (no Temporal, pull only, the gateway, pools, secrets by reference, the turn token) are in `docs/v2/decisions.md`. They are not repeated here.
+
 ## Terms
 - **runtime-api:** the process `tonoman api`. It is the only process that opens the runtime database.
 - **runtime-worker:** the process `tonoman worker`. It pulls work from runtime-api over HTTP and runs a harness. It never opens a database and never listens on a port for work.
