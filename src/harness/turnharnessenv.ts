@@ -17,3 +17,19 @@ export function withHarnessEnv<T>(env: Record<string, string> | undefined, fn: (
 export function currentHarnessEnv(): Record<string, string> | undefined {
   return store.getStore();
 }
+
+/** The AWS settings that hold a credential. */
+const AWS_SECRET_NAMES = /^(AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK|AWS_PROFILE|AWS_WEB_IDENTITY_TOKEN_FILE|AWS_ROLE_ARN|AWS_CONTAINER_CREDENTIALS_.*|AWS_SHARED_CREDENTIALS_FILE)$/;
+
+/** Removes AWS credentials from `env`. Returns the names it removed. The v2 worker calls it on its own environment at start, and
+ *  the Runner calls it on the environment of every harness run that reaches the model through the gateway. */
+export function dropAwsCredentials(env: NodeJS.ProcessEnv): string[] {
+  const gone = Object.keys(env).filter((k) => AWS_SECRET_NAMES.test(k));
+  for (const k of gone) delete env[k];
+  return gone;
+}
+
+/** Whether these harness settings send the run through runtime-api's gateway (the gateway holds the credential, the harness never does). */
+export function usesGateway(given: Record<string, string>): boolean {
+  return !!(given.ANTHROPIC_BEDROCK_BASE_URL || given.ANTHROPIC_BASE_URL);
+}

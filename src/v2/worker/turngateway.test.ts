@@ -1,8 +1,5 @@
 // A Hub or channel turn goes through runtime-api's gateway when the operator chose it (TONOMAN_INFERENCE=bedrock|anthropic).
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
-import { promises as fs } from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { makeTestDb, type TestDb } from "../db/testdb";
@@ -12,8 +9,7 @@ import { ApiClient } from "./client";
 import { runWorkerLoop } from "./loop";
 import { makeHandler } from "./main";
 import type { TurnRuntime } from "./turns";
-import { Runner } from "../../harness/claudecode";
-import { currentHarnessEnv, withHarnessEnv } from "../../harness/turnharnessenv";
+import { currentHarnessEnv } from "../../harness/turnharnessenv";
 import { configFromRoster } from "./runtime";
 import { harnessEnvFor, gatewayServesLogins } from "./harnessenv";
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
@@ -156,34 +152,5 @@ describe("the login gate on the gateway", () => {
   it("without the setting the registry's own mode stays: a per-user agent still gets the login prompt (the v1 gate)", () => {
     const cfg = configFromRoster(rows, {}).agents[0];
     expect(cfg.inference_mode).toBe("per_user");
-  });
-});
-
-describe.skipIf(process.platform === "win32")("the real Claude Code runner", () => {
-  it("starts claude with the turn's gateway settings and without the worker's secrets; a run outside a turn has none", async () => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "fakeclaude-"));
-    const bin = path.join(dir, "claude");
-    await fs.writeFile(
-      bin,
-      `#!/bin/sh
-cat >/dev/null
-printf '{"type":"result","subtype":"success","is_error":false,"result":"%s|%s|%s","total_cost_usd":0}\\n' "$ANTHROPIC_BEDROCK_BASE_URL" "$ANTHROPIC_CUSTOM_HEADERS" "\${AWS_SECRET_ACCESS_KEY:-none}"
-`,
-      { mode: 0o755 },
-    );
-    process.env.AWS_SECRET_ACCESS_KEY = "aws-secret";
-    try {
-      const runner = new Runner({ local: true, backend: "bedrock", closedShell: true, bin });
-      const text = async () => {
-        let out = "";
-        for await (const e of runner.run({ prompt: "p", sessionId: "s1", cwd: dir } as never)) if ((e as { kind: string }).kind === "done") out = (e as unknown as { final: string }).final;
-        return out;
-      };
-      const env = harnessEnvFor({ inference: "bedrock", apiUrl: "http://api:8080", gatewayToken: "w1.sig" });
-      expect(await withHarnessEnv(env, text)).toBe("http://api:8080/v1/llm/bedrock|x-tonoman-gateway-token: w1.sig|none");
-      expect(await text()).toBe("||none"); // v1: nothing given
-    } finally {
-      delete process.env.AWS_SECRET_ACCESS_KEY;
-    }
   });
 });

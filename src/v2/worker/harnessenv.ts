@@ -44,12 +44,5 @@ export function gatewayServesLogins(inference: Inference, env: NodeJS.ProcessEnv
   return inference !== "subscription" && env.TONOMAN_GATEWAY_SERVES_LOGINS === "1";
 }
 
-/** The AWS settings that hold a credential. The worker removes them from its own environment at start. */
-const AWS_SECRET_NAMES = /^(AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK|AWS_PROFILE|AWS_WEB_IDENTITY_TOKEN_FILE|AWS_ROLE_ARN|AWS_CONTAINER_CREDENTIALS_.*|AWS_SHARED_CREDENTIALS_FILE)$/;
-
-/** Removes AWS credentials from `env`. Returns the names it removed. */
-export function dropAwsCredentials(env: NodeJS.ProcessEnv): string[] {
-  const gone = Object.keys(env).filter((k) => AWS_SECRET_NAMES.test(k));
-  for (const k of gone) delete env[k];
-  return gone;
-}
+// The function is shared with the Runner (harness/turnharnessenv.ts), which also uses it on every run that goes through the gateway.
+export { dropAwsCredentials } from "../../harness/turnharnessenv";
