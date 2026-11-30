@@ -45,6 +45,8 @@ export function parseMountRef(ref: string): { secret: string; key: string } | un
   const secret = ref.slice(0, i);
   const key = ref.slice(i + 1);
   if (!/^[A-Za-z0-9._-]+$/.test(secret) || !/^[A-Za-z0-9._-]+$/.test(key)) return undefined;
+  // A name is one path segment. `.` and `..` pass the character test above but are not names.
+  if (secret === "." || secret === ".." || key === "." || key === "..") return undefined;
   return { secret, key };
 }
 
