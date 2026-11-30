@@ -194,6 +194,30 @@ DROP INDEX work_one_open_skill_run;
 CREATE UNIQUE INDEX work_one_open_skill_run ON work (pool_id, (payload->>'workflowId'))
   WHERE kind = 'skill_run' AND state IN ('queued','running') AND payload->>'workflowId' IS NOT NULL;`,
   },
+  {
+    id: "0012_skill_record",
+    sql: `
+-- The durable record of one item of one Skill (v1 kept it in Cloud's registry). \`run-skill\` reads it to skip an item
+-- that is done or given up, and the agent's file tool closes it. It belongs to a pool: every query names the pool.
+CREATE TABLE skill_record (
+  pool_id text NOT NULL REFERENCES pool(id) ON DELETE CASCADE,
+  agent_id text NOT NULL,
+  skill text NOT NULL,
+  instance text NOT NULL DEFAULT '',
+  item_key text NOT NULL,
+  status text NOT NULL CHECK (status IN ('running','done','failed')),
+  attempts int NOT NULL DEFAULT 1,
+  version int,
+  trigger text,
+  requested_by text,
+  for_user text,
+  error text,
+  result jsonb,
+  opened_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (pool_id, agent_id, skill, instance, item_key)
+);`,
+  },
 ];
 
 /** Runs the migrations that have not run yet. Safe to call from several processes. */
