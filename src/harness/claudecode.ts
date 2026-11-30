@@ -178,13 +178,14 @@ export const MINIMAL_SYSTEM_PROMPT =
 export interface McpProblem {
   name: string;
   /** not_connected: it did not connect. no_tools: it connected and listed no tool. missing: the harness did not report it at all. */
-  why: "not_connected" | "no_tools" | "missing";
+  why: "not_connected" | "no_tools" | "missing" | "refused_address";
 }
 
 const WHY: Record<McpProblem["why"], string> = {
   not_connected: "could not be reached",
   no_tools: "connected but listed no tools",
   missing: "was not reported by the harness",
+  refused_address: "is at an address that is refused",
 };
 
 /** The failure of an MCP-only run whose servers are not all usable. The run was stopped before the model was asked. */
