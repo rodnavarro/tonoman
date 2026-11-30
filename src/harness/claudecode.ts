@@ -12,7 +12,7 @@
 
 import { spawn } from "node:child_process";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { promises as fsp } from "node:fs";
+import { accessSync, constants as fsConstants, promises as fsp } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as readline from "node:readline";
@@ -20,6 +20,7 @@ import type { TurnEvent, TurnRequest, TurnRunner } from "../core/contracts";
 import type { Spec, RunnerParams, EphemeralParams } from "../harness";
 import { registerClaudeHook } from "../telemetry";
 import { FILE_DENY_RULES, runOnly, scrubEnv, withCli, writeMcpConfig } from "./turnenv";
+import { currentHarnessEnv, dropAwsCredentials, usesGateway } from "./turnharnessenv";
 import { commandFor, ownGroup, runBegan, stopAll } from "./launch";
 
 /** Lets a caller watch the raw stdout lines of the runs it starts (the v2 worker records them as a trace).
@@ -53,7 +54,29 @@ export const IMAGE = "localhost/tonoman/claudecode:latest";
  *  worker is not always in that pod: running it on a workstation to iterate (architecture.md §11)
  *  needs somewhere writable that is not the machine's own Claude login — mixing those would have a
  *  developer's personal subscription answering as a customer's agent. */
-export const CONFIG_HOME = process.env.CLAUDE_CONFIG_ROOT || "/root/.claude";
+export const CONFIG_HOME = defaultConfigHome();
+
+/** PURE (the environment, the user and the write check are given in): the default config home.
+ *  `CLAUDE_CONFIG_ROOT` when set. Else, for a process that is NOT root (the v2 worker, uid 1000), `$HOME/.claude` when HOME can be
+ *  written: Claude Code keeps its session files in the config home, and a folder under `/root` that the process cannot write means
+ *  no session is ever saved, so every follow-up turn fails its `--resume` and the agent forgets the conversation. Else `/root/.claude`.
+ *  As root nothing changes: v1's config volume is `/root/.claude`, whatever HOME says. */
+export function defaultConfigHome(
+  env: NodeJS.ProcessEnv = process.env,
+  uid: number | undefined = process.getuid?.(),
+  writable: (dir: string) => boolean = (dir) => {
+    try {
+      accessSync(dir, fsConstants.W_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+): string {
+  if (env.CLAUDE_CONFIG_ROOT) return env.CLAUDE_CONFIG_ROOT;
+  if (uid !== 0 && uid !== undefined && env.HOME && writable(env.HOME)) return `${env.HOME.replace(/\/+$/, "")}/.claude`;
+  return "/root/.claude";
+}
 
 /** One agent's Claude credential directory, under the shared config volume.
  *
@@ -395,8 +418,11 @@ export class Runner implements TurnRunner {
         this.o.backend,
         req.configHome ?? this.o.configHome ?? CONFIG_HOME,
       );
-      const given = this.o.harnessEnv ?? {};
+      // The runner's own settings, then the turn's (the v2 worker gives a gateway token per work item; v1 gives none).
+      const given = { ...(this.o.harnessEnv ?? {}), ...(currentHarnessEnv() ?? {}) };
       const env = { ...(req.cli && !req.lean ? withCli(base, req.cli) : base), ...given };
+      // Through the gateway the harness holds no cloud credential, whatever the worker's environment has now: the gateway signs.
+      if (usesGateway(given)) dropAwsCredentials(env);
       // History is no longer shared between people (D-THREAD-HISTORY): each person's login keeps
       // its own sessions, so `shareConversationHistory` is not called for a per-person turn.
       let turnReq = req;

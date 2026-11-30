@@ -1247,6 +1247,13 @@ export function dropsTemporalSchedule(plan: DropsPlan, o: { taskQueue: string },
 
 /** What `buildTurnDeps` needs from whoever runs the worker. v1 runs it under Temporal and v2 under
  *  runtime-api, so the one thing that differs comes in here and everything else is the same code. */
+/** The durable record of one item of one Skill (open on a launch, close when it ends, status for the guard). */
+export interface SkillRunStore {
+  open(name: string, skillName: string, itemKey: string, version: number, o?: { trigger?: "schedule" | "command" | "hub"; requestedBy?: string; forUser?: string; instance?: string }): Promise<void>;
+  close(name: string, skillName: string, itemKey: string, status: "done" | "failed", error?: string, result?: { summary: string; links?: { label: string; url: string }[] }, instance?: string): Promise<void>;
+  status(name: string, skillName: string, itemKey: string, instance?: string): Promise<{ status: "running" | "done" | "failed"; attempts: number } | undefined>;
+}
+
 export interface TurnDepsCtx {
   cfg: Config;
   signal: AbortSignal;
@@ -1257,6 +1264,8 @@ export interface TurnDepsCtx {
   ask(agent: string, conversation: string, user: string, text: string, drewOn?: string[]): Promise<void>;
   /** Starts the run of a Skill on one item. Throws `WorkflowExecutionAlreadyStartedError` when that run already exists. */
   startSkill(workflowId: string, run: Record<string, unknown>): Promise<void>;
+  /** Where the record of one item of one Skill lives. Absent: Cloud's registry (v1). A v2 worker gives runtime-api's. */
+  skillRun?: SkillRunStore;
   /** The schedules a skill needs. v1 keeps them in Temporal. v2 keeps them in the `schedule` table (later). */
   schedules: {
     ensureDrop(name: string): Promise<void>;
@@ -2009,7 +2018,7 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
     // recording is not processed, so every failure here is logged and swallowed — the run proceeds,
     // the row is simply missing. Dedup does not depend on it (the git checkout still answers "already
     // published"); this makes a failing run visible, which nothing did before.
-    skillRun: {
+    skillRun: ctx.skillRun ?? {
       open: async (
         name: string,
         skillName: string,
