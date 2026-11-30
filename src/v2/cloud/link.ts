@@ -98,6 +98,19 @@ export async function applyItem(db: Pool, poolId: string, item: Item, answerTrac
     });
     return true;
   }
+  // A vault changed (Cloud has waited 60 s and checked that it is worth a refresh): one waiting refresh for the vault. The item has no content, only the vault's id.
+  if (item.kind === "vault_changed") {
+    const vault = typeof p.vault === "string" ? p.vault : "";
+    if (!vault || !item.agentId || !(await agentIsServed(db, poolId, item.agentId))) return true;
+    await db.query(
+      `INSERT INTO work (id, kind, pool_id, payload)
+       SELECT $1, 'vault_refresh', $2, $3
+        WHERE NOT EXISTS (SELECT 1 FROM work WHERE pool_id = $2 AND kind = 'vault_refresh' AND state = 'queued' AND payload->>'vault' = $4)
+       ON CONFLICT (id) DO NOTHING`,
+      [`vr-${item.id}`, poolId, JSON.stringify({ vault, agent: item.agentId }), vault],
+    );
+    return true;
+  }
   if (item.kind === "skill_run" && item.agentId) {
     // Run it now, from the Hub: the run `!skill` or a poll would start for this item, by the same workflow id, so they dedupe.
     const start = skillRunStart({

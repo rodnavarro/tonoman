@@ -15,12 +15,22 @@ import { startRosterRefresh, refreshIntervalMs } from "./refresh";
 import { runTurnItem, type TurnRuntime } from "./turns";
 import { lazyTurnRuntime } from "./lazyruntime";
 import { runSkillItem, type SkillRuntime } from "./skills";
+import { runVaultRefresh, VaultRefreshError, type VaultRefreshDeps, type VaultRefreshPayload } from "./vaultrefresh";
 
 const VERSION = "0.1.0-dev";
 
 /** The handler of a worker: it picks the code that runs each kind of work item. */
-export function makeHandler(deps: JobDeps, turns?: TurnRuntime & SkillRuntime): Handler {
+export function makeHandler(deps: JobDeps, turns?: TurnRuntime & SkillRuntime, vault: VaultRefreshDeps = {}): Handler {
   return async (item: WorkItem, ctx): Promise<WorkResult> => {
+    // The refresh of a vault (Cloud queued `vault_changed`): v1's refresh, once, through Cloud's vault routes. The result is for runtime-api to publish.
+    if (item.kind === "vault_refresh") {
+      try {
+        return { state: "done", result: await runVaultRefresh(vault, item.payload as VaultRefreshPayload) };
+      } catch (e) {
+        if (e instanceof VaultRefreshError) return { state: "failed", error: `harness_error: ${e.message}` };
+        return { state: ctx.signal.aborted ? "cancelled" : "failed", error: `harness_error: the vault refresh stopped (${(e as Error).name})` };
+      }
+    }
     if (item.kind === "skill_run" && turns) return runSkillItem(turns, item, ctx);
     if ((item.kind === "turn" || item.kind === "notice") && turns) {
       try {
@@ -47,6 +57,12 @@ export function makeHandler(deps: JobDeps, turns?: TurnRuntime & SkillRuntime): 
       await rec.close();
     }
   };
+}
+
+/** The local model of the vault refresh (`TONOMAN_BRAIN_REFRESH_URL`, as in v1). Without it, pages are mapped and not connected by topic. */
+export function refreshProvider(env: NodeJS.ProcessEnv): VaultRefreshDeps["provider"] {
+  const url = (env.TONOMAN_BRAIN_REFRESH_URL ?? "").replace(/\/+$/, "");
+  return url ? { name: "brain-refresh", url, model: env.TONOMAN_BRAIN_REFRESH_MODEL || "gemma4:e4b-it-qat", timeoutMs: 180_000 } : undefined;
 }
 
 export async function runWorkerV2(env: NodeJS.ProcessEnv = process.env): Promise<void> {
@@ -83,7 +99,8 @@ export async function runWorkerV2(env: NodeJS.ProcessEnv = process.env): Promise
       client,
       slots,
       version: VERSION,
-      handler: makeHandler({ inference, apiUrl, turnUserUid }, turns),
+      handler: makeHandler({ inference, apiUrl, turnUserUid }, turns, { provider: refreshProvider(env), log: (l) => process.stderr.write(`worker: ${l}
+`) }),
       log: (l) => process.stderr.write(`worker: ${l}\n`),
       // The chart probes this file (`tonoman worker --v2 --alive <seconds>`).
       onAlive: () => void touchAlive(alivePath(env)),

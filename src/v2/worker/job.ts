@@ -9,6 +9,7 @@ import { Runner, McpServerUnavailable } from "../../harness/claudecode";
 import { asUser, asTheUser, removeAsUser, type TurnUser } from "../../harness/launch";
 import { harnessEnvFor, type Inference } from "./harnessenv";
 import type { EventRecorder } from "./events";
+import { VAULT_TMP_PREFIX } from "./vaultstore";
 import { validateMcpServers, resolvedProblems, type McpHttpServer } from "../mcpservers";
 
 export interface JobPayload {
@@ -138,13 +139,13 @@ export async function runHarnessJob(deps: JobDeps, id: string, p: JobPayload, si
   }
 }
 
-/** Removes the folders of job runs that a worker left behind when it stopped in the middle of a run (they may hold an MCP file). Returns how many it removed. */
+/** Removes the folders of job runs and of vault refreshes that a worker left behind when it stopped in the middle of a run (a job's may hold an MCP file, a refresh's holds a vault's files). Returns how many it removed. */
 export async function sweepJobDirs(root: string = os.tmpdir(), olderThanMs: number = 60 * 60_000): Promise<number> {
   let n = 0;
   for (const name of await fs.readdir(root).catch(() => [] as string[])) {
-    if (!name.startsWith("tonoman-job-")) continue;
+    if (!name.startsWith("tonoman-job-") && !name.startsWith(VAULT_TMP_PREFIX)) continue;
     const dir = path.join(root, name);
-    const st = await fs.stat(dir).catch(() => null);
+    const st = await fs.lstat(dir).catch(() => null); // a link is not a folder of ours: not followed, not removed
     if (st && st.isDirectory() && Date.now() - st.mtimeMs > olderThanMs) {
       await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
       n++;
