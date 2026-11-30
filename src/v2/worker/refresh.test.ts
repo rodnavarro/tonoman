@@ -3,8 +3,9 @@ import { startRosterRefresh, refreshIntervalMs, DEFAULT_REFRESH_SECONDS } from "
 
 // Fake timers: no test waits for real time, so a busy machine cannot make one fail, and the real 30 s default can be tested.
 
-type Roster = { version: number; agents: { id: string; config: Record<string, unknown> }[] };
+type Roster = { version: number; agents: { id: string; source?: string; config: Record<string, unknown> }[] };
 const turnAgent = { id: "chat", config: { instructions: "", config: { channel: "slack" } } };
+const cloudAgent = { id: "00000000-0000-4000-8000-000000000001", source: "cloud", config: { guid: "00000000-0000-4000-8000-000000000001", name: "nova", channel: "slack", tenant: "acme" } };
 const jobAgent = { id: "jobs", config: { instructions: "x" } };
 const stops: (() => void)[] = [];
 
@@ -109,5 +110,19 @@ describe("the real default of the refresh", () => {
     expect(refreshed).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(refreshed).toHaveBeenCalledTimes(2);
+  });
+
+  describe("a Cloud row (source cloud: its config IS the entry that Cloud serves)", () => {
+    it("builds the runtime at the first look, with no message: the schedule rows of a Cloud agent are filled at start", async () => {
+      const { refreshed } = start(async () => ({ version: 1, agents: [cloudAgent] }));
+      await flush();
+      expect(refreshed).toHaveBeenCalledTimes(1);
+    });
+    it("a Cloud row of a channel the worker cannot wire does not build it, as configFromRoster leaves it out", async () => {
+      const { refreshed, asked } = start(async () => ({ version: 1, agents: [{ ...cloudAgent, config: { ...cloudAgent.config, channel: "webchat" } }] }));
+      await vi.advanceTimersByTimeAsync(40 * 3);
+      expect(asked).toHaveBeenCalled();
+      expect(refreshed).not.toHaveBeenCalled();
+    });
   });
 });

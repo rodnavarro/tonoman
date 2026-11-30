@@ -37,12 +37,8 @@ export function sessionIdOf(key: string): string {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
-export interface RosterRow {
-  id: string;
-  /** Where the agent came from: "cloud" (the roster the Cloud link pulled) or "file" (the standalone config file). Absent is "file". */
-  source?: string;
-  config: Record<string, unknown>;
-}
+export type { RosterRow } from "./rosterrow";
+import { CLOUD_CHANNELS, canTakeTurns, type RosterRow } from "./rosterrow";
 
 /**
  * PURE (the identity file is given in): the roster rows that can take turns, as the Config `wire` takes. A row has one of two shapes,
@@ -58,13 +54,13 @@ export function configFromRoster(agents: RosterRow[], o: { identityFile?: (name:
     if ((row.source ?? "file") === "cloud") {
       const entry = row.config as unknown as RegistryAgent;
       // The channels v1 knows how to wire from a registry entry (as RegistryControlPlane.roster does).
-      if (entry.channel !== "slack" && entry.channel !== "teams") {
+      if (!CLOUD_CHANNELS.includes(entry.channel)) {
         o.log?.(`roster: skipping ${entry.name ?? row.id} - channel "${entry.channel}" is not wired here yet`);
         continue;
       }
       const identityFile = entry.identity ? o.identityFile?.(agentLocalName(entry), entry.identity) : undefined;
       out.push(agentConfigFromRegistry(entry, { botToken: "", appToken: entry.channel === "teams" ? (entry.externalAppId ?? "") : "", identityFile }));
-    } else if (row.config && typeof row.config.config === "object" && row.config.config) {
+    } else if (canTakeTurns(row)) {
       out.push({ ...(row.config.config as object), name: row.id } as AgentConfig);
     }
   }
