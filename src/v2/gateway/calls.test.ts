@@ -14,7 +14,7 @@ describe("gateway_call", () => {
     const rows = (await t.pool.query("SELECT * FROM gateway_call ORDER BY id")).rows;
     expect(rows[0]).toMatchObject({ work_id: "w1", key_name: null, upstream: "gemma", model: "gemma", status: 200, bytes_in: "10", bytes_out: "20", usage: { total_tokens: 7 } });
     expect(rows[1]).toMatchObject({ work_id: null, key_name: "reindex", model: null, usage: null });
-    expect(Object.keys(rows[0]).sort()).toEqual(["agent_id", "at", "bytes_in", "bytes_out", "cache_read_tokens", "cache_write_tokens", "id", "input_tokens", "key_name", "model", "ms", "output_tokens", "path", "status", "upstream", "usage", "user_id", "work_id"]);
+    expect(Object.keys(rows[0]).sort()).toEqual(["agent_id", "at", "bytes_in", "bytes_out", "cache_read_tokens", "cache_write_tokens", "cost_usd", "id", "input_tokens", "key_name", "model", "ms", "output_tokens", "path", "price_unknown", "status", "upstream", "usage", "user_id", "work_id"]);
   });
   it("calls older than 30 days are purged", async () => {
     await recordCalls(t.pool)({ at: new Date(Date.now() - 40 * 86_400_000).toISOString(), upstream: "old", path: "/models", status: 200, bytesIn: 0, bytesOut: 0, ms: 0 });

@@ -19,6 +19,7 @@ import { Sha256 } from "@aws-crypto/sha256-js";
 import type { AwsCredentialIdentityProvider } from "@smithy/types";
 import { handleOpenAi, MODEL_NAME, OPENAI_PREFIX, type CallRecord, type OpenAiOptions } from "./openai";
 import { UsageTap, type TapMode } from "./usage";
+import { costOf, DEFAULT_PRICES, priceFor, type PriceTable } from "./prices";
 
 export const BEDROCK_PREFIX = "/v1/llm/bedrock";
 export const ANTHROPIC_PREFIX = "/v1/llm/anthropic";
@@ -46,6 +47,10 @@ export interface GatewayOptions {
   };
   /** Stores one call of a model (Bedrock, Anthropic) or of a model server. A failure is ignored: counting never fails a call. */
   record?: (c: CallRecord) => Promise<void>;
+  /** Model id -> dollars for a million tokens. Default: the built-in table (prices.ts). */
+  prices?: PriceTable;
+  /** Says a thing worth reading once (a model that has no price). */
+  log?: (line: string) => void;
   /** The agent and the person a work item is for. Asked when a call is recorded. */
   whoOf?: (workId: string) => Promise<{ agent?: string; user?: string }>;
   /** OpenAI-compatible model servers (whisper, Ollama), served at `/v1/llm/openai/<name>/...` (see openai.ts). */
@@ -86,6 +91,8 @@ export function bedrockModelOf(path: string): { model: string; path: string } | 
 /** The gateway as a request handler. Answers true when the request was the gateway's to answer. */
 export function createGateway(o: GatewayOptions): (req: IncomingMessage, res: ServerResponse) => Promise<boolean> {
   const doFetch = o.fetchImpl ?? fetch;
+  const prices = o.prices ?? DEFAULT_PRICES;
+  const unpriced = new Set<string>();
   const signer = o.bedrock
     ? new SignatureV4({ service: "bedrock", region: o.bedrock.region, credentials: o.bedrock.credentials, sha256: Sha256 })
     : undefined;
@@ -123,7 +130,21 @@ export function createGateway(o: GatewayOptions): (req: IncomingMessage, res: Se
       rec.status = status;
       rec.ms = Date.now() - started;
       const u = tap?.result();
-      if (u) Object.assign(rec, { inputTokens: u.inputTokens, outputTokens: u.outputTokens, cacheReadTokens: u.cacheReadTokens, cacheWriteTokens: u.cacheWriteTokens });
+      if (u) {
+        Object.assign(rec, { inputTokens: u.inputTokens, outputTokens: u.outputTokens, cacheReadTokens: u.cacheReadTokens, cacheWriteTokens: u.cacheWriteTokens });
+        const price = priceFor(prices, rec.model);
+        if (price) rec.costUsd = costOf(u, price);
+        else {
+          // A model with no price costs 0 and is flagged. It never blocks a call.
+          rec.costUsd = 0;
+          rec.priceUnknown = true;
+          const name = rec.model ?? "(no model name)";
+          if (!unpriced.has(name)) {
+            unpriced.add(name);
+            o.log?.(`gateway: the model ${name} has no price in the table (TONOMAN_PRICES); its calls are counted at 0 dollars`);
+          }
+        }
+      }
       void (async () => {
         try {
           const who = (await o.whoOf?.(workId)) ?? {};

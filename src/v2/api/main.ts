@@ -1,13 +1,14 @@
 // `tonoman api`: starts runtime-api. The variables are in docs/v2/contract.md,
 // "Configuration of a standalone runtime":
 //   DATABASE_URL (required), PORT (default 8080), TONOMAN_CONFIG (the pools and agents file),
-//   TONOMAN_GATEWAY_SECRET, TONOMAN_BEDROCK_REGION, TONOMAN_BEDROCK_MODELS, TONOMAN_ANTHROPIC_API_KEY, TONOMAN_OPENAI_UPSTREAMS, TONOMAN_OPENAI_KEYS,
+//   TONOMAN_GATEWAY_SECRET, TONOMAN_BEDROCK_REGION, TONOMAN_BEDROCK_MODELS, TONOMAN_ANTHROPIC_API_KEY, TONOMAN_OPENAI_UPSTREAMS, TONOMAN_OPENAI_KEYS, TONOMAN_PRICES,
 //   TONOMAN_DEFAULT_MODEL, and the token variables the config file names.
 // It runs the migrations, applies the config, then listens. It stops on SIGTERM or SIGINT.
 import { openPool } from "../db/pool";
 import { migrate } from "../db/migrations";
 import { createGateway } from "../gateway/gateway";
 import { parseKeys, parseUpstreams } from "../gateway/openai";
+import { parsePrices } from "../gateway/prices";
 import { purgeOldCalls, recordCalls, whoOfWork } from "../gateway/calls";
 import { createApi } from "./server";
 import { applyConfig, readConfig } from "./config";
@@ -51,7 +52,7 @@ export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void
           tokenUpstreams: env.TONOMAN_OPENAI_TOKEN_UPSTREAMS ? env.TONOMAN_OPENAI_TOKEN_UPSTREAMS.split(",").map((x) => x.trim()).filter(Boolean) : undefined,
         }
       : undefined;
-    gateway = createGateway({ secret, bedrock, anthropic, openai, record: recordCalls(db), whoOf: whoOfWork(db) });
+    gateway = createGateway({ secret, bedrock, anthropic, openai, record: recordCalls(db), whoOf: whoOfWork(db), prices: parsePrices(env.TONOMAN_PRICES), log: (l) => process.stderr.write(`${l}\n`) });
   }
 
   const srv = createApi({ db, gateway, gatewaySecret: secret, extraRoutes: [createJobRoutes(db), createRunRoutes(db)] });
