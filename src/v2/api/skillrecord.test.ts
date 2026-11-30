@@ -106,6 +106,11 @@ describe("what a record keeps", () => {
     expect((await (await read("botA", A)).json()).status).toBe("running");
   });
 
+  it("keeps ordinary prose that mentions a bearer, a key or a URL", async () => {
+    const r = await close("botA", A, { status: "done", result: { summary: "The Bearer credentials-token-format section was reviewed. See https://example.com/page?a=1 and sk-learn notes." } });
+    expect(r.status).toBe(200);
+  });
+
   it("accepts a result just under the limit", async () => {
     expect((await close("botA", A, { status: "done", result: { summary: "x".repeat(MAX_RESULT_BYTES - 100) } })).status).toBe(200);
   });
@@ -116,6 +121,17 @@ describe("what a record keeps", () => {
     ["an Anthropic key", "sk-ant-api03-abcdefghijkl"],
     ["a bearer header", "Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345"],
     ["a private key", "-----BEGIN " + "RSA PRIVATE KEY-----"],
+    ["a pool credential", "tpc_" + "a1B2c3D4e5F6g7H8i9"],
+    ["an AWS access key id", "AKI" + "AIOSFODNN7EXAMPLE"],
+    ["an AWS secret key", "aws_secret_access_key = " + "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"],
+    ["an OpenAI-style key", "sk-" + "proj1234567890abcdefghij"],
+    ["a GitHub fine-grained token", "github_pat_" + "11ABCDEFG0abcdefghijkl"],
+    ["a Google API key", "AIza" + "SyA1234567890abcdefghijklmnopqrstuv"],
+    ["a Stripe live key", "sk_live_" + "abcdefghij0123456789"],
+    ["a Slack webhook", "https://hooks.slack.com/" + "services/T000/B000/xyz"],
+    ["URL userinfo", "https://user:" + "pass@example.com/x"],
+    ["an Azure SAS URL", "https://acct.blob.core.windows.net/c/f?sv=1&sig=" + "abcdefghij0123456789%2B"],
+    ["a password field", '{"pass' + 'word": "hunter2"}'],
   ])("refuses %s in the result or in the error", async (_n, secret) => {
     const a = await close("botA", A, { status: "done", result: { summary: `see ${secret}` } });
     const b = await close("botA", A, { status: "failed", error: `failed with ${secret}` });
