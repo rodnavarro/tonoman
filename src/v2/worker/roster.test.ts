@@ -127,3 +127,20 @@ describe("canTakeTurns is the filter of configFromRoster", () => {
     expect([webchat, jobRow].some(canTakeTurns)).toBe(false);
   });
 });
+
+describe("rosterTag: a short fingerprint of the registry values of a roster", () => {
+  const row = (id: string, resolved?: { botToken?: string; appToken?: string }) => ({ id, source: "cloud", config: {}, ...(resolved ? { resolved } : {}) });
+  it("is empty when no row has values, the same for the same values in any order, and different when a value changes", async () => {
+    const { rosterTag } = await import("./rosterrow");
+    expect(rosterTag([row("a"), row("b")])).toBe("");
+    const t1 = rosterTag([row("a", { botToken: "x1", appToken: "y1" }), row("b", { botToken: "x2" })]);
+    expect(t1).toMatch(/^[0-9a-f]{16}$/);
+    expect(rosterTag([row("b", { botToken: "x2" }), row("a", { botToken: "x1", appToken: "y1" })])).toBe(t1);
+    expect(rosterTag([row("a", { botToken: "x1", appToken: "CHANGED" }), row("b", { botToken: "x2" })])).not.toBe(t1);
+    expect(rosterTag([row("a", { botToken: "x1", appToken: "y1" })])).not.toBe(t1);
+  });
+  it("the tag does not contain a value", async () => {
+    const { rosterTag } = await import("./rosterrow");
+    expect(rosterTag([row("a", { botToken: "xoxb-SECRET-1", appToken: "xapp-SECRET-2" })])).not.toMatch(/SECRET|xox/);
+  });
+});

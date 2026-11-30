@@ -15,6 +15,19 @@ export interface HarnessEnvInput {
   oauthToken?: string;
 }
 
+/**
+ * PURE: the two variables that let a turn, or a skill run, call Tonoman Cloud's API as itself (docs/v2/contract.md, "The turn token"): the API's
+ * address and the token that runtime-api made for this one work item. Empty when the work item has no token or no valid address. The turn KEY is
+ * never here: only runtime-api has it.
+ */
+export function turnTokenEnv(p: { turnToken?: unknown; cloudApiUrl?: unknown }): Record<string, string> {
+  const token = p.turnToken;
+  const url = p.cloudApiUrl;
+  if (typeof token !== "string" || !/^tt1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) return {};
+  if (typeof url !== "string" || !/^https?:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?(\/[A-Za-z0-9._~/-]*)?$/.test(url)) return {};
+  return { TONOMAN_API_URL: url.replace(/\/+$/, ""), TONOMAN_TOKEN: token };
+}
+
 /** PURE: the settings the harness is given on top of the worker's allowlisted environment. */
 export function harnessEnvFor(i: HarnessEnvInput): Record<string, string> {
   const api = i.apiUrl.replace(/\/+$/, "");
