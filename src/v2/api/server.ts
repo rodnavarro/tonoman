@@ -47,6 +47,8 @@ export interface ApiOptions {
   extraRoutes?: Route[];
   /** The inference gateway handler (src/v2/gateway). It answers /v1/llm/* with its own token check. */
   gateway?: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<boolean>;
+  /** Resolves the `registry:` refs of the pool's Cloud agents, for the roster (cloud/refs.ts). Without it, the roster has no values. */
+  registryRefs?: { resolve(poolId: string, rows: { id: string; source?: string; config: unknown }[]): Promise<Map<string, { botToken?: string; appToken?: string }>> };
   /** Signs the gateway token that a claimed work item carries. Without it, no token is added. */
   gatewaySecret?: string;
   /** The model the gateway forwards by default (TONOMAN_DEFAULT_MODEL). A turn item carries it: the agent's own model may be an alias. */
@@ -234,7 +236,9 @@ export function createApi(opts: ApiOptions): http.Server {
       const version = await rosterVersion(db, poolId);
       const since = url.searchParams.get("since");
       if (since !== null && Number(since) === version) return json(304);
-      return json(200, { version, agents: r.rows.map((x) => ({ id: x.id, source: x.source, config: x.config })) });
+      // The values of the `registry:` refs ride with the answer, in memory only: nothing here stores or logs them.
+      const resolved = (await opts.registryRefs?.resolve(poolId, r.rows).catch(() => undefined)) ?? new Map<string, { botToken?: string; appToken?: string }>();
+      return json(200, { version, agents: r.rows.map((x) => ({ id: x.id, source: x.source, config: x.config, ...(resolved.has(x.id) ? { resolved: resolved.get(x.id) } : {}) })) });
     }
     return null;
   };

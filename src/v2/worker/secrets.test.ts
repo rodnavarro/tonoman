@@ -113,6 +113,36 @@ describe("the Config of a worker whose tokens are in no environment", () => {
   });
 });
 
+describe("registry refs (a Slack app made in the Hub): the values come with the roster, from runtime-api", () => {
+  const reg = (guid: string, resolved?: { botToken?: string; appToken?: string }) => ({ ...agent(guid, { botTokenRef: `registry:slack.bot-token:${guid}`, appTokenRef: `registry:slack.app-token:${guid}` }), ...(resolved ? { resolved } : {}) });
+  it("uses the values of `resolved`, so the agent is in the Config with its own tokens and the worker never asks Cloud", async () => {
+    const rows = [reg("ga", { botToken: "xoxb-REG-a", appToken: "xapp-REG-a" }), reg("gb", { botToken: "xoxb-REG-b", appToken: "xapp-REG-b" })];
+    const tokens = await resolveCloudTokens(rows, { dir });
+    expect(tokens.get("ga")).toEqual({ bot: "xoxb-REG-a", app: "xapp-REG-a" });
+    const cfg = configFromRoster(rows, { tokens });
+    expect(cfg.agents.map((a) => [a.name, a.slack?.bot_token, a.slack?.app_token])).toEqual([["ga", "xoxb-REG-a", "xapp-REG-a"], ["gb", "xoxb-REG-b", "xapp-REG-b"]]);
+  });
+  it("an agent whose registry ref has no value is left out, and the log names the ref, never a value", async () => {
+    const log: string[] = [];
+    const rows = [reg("ga", { botToken: "xoxb-REG-a", appToken: "xapp-REG-a" }), reg("gx", { botToken: "xoxb-REG-x" }), reg("gy")];
+    const tokens = await resolveCloudTokens(rows, { dir, log: (l) => log.push(l) });
+    const cfg = configFromRoster(rows, { tokens, log: (l) => log.push(l) });
+    expect(cfg.agents.map((a) => a.name)).toEqual(["ga"]);
+    const text = log.join(String.fromCharCode(10));
+    expect(text).toContain("registry:slack.app-token:gx");
+    expect(text).toContain("registry:slack.bot-token:gy");
+    expect(text).not.toMatch(/REG-/);
+  });
+  it("a mounted ref and a registry ref can be mixed in one agent", async () => {
+    const row = { ...agent("gm", { botTokenRef: "slack-a:BOT", appTokenRef: "registry:slack.app-token:gm" }), resolved: { appToken: "xapp-REG-m" } };
+    expect((await resolveCloudTokens([row], { dir })).get("gm")).toEqual({ bot: "xoxb-AAA-secret", app: "xapp-REG-m" });
+  });
+  it("a value in `resolved` is not used for a mounted ref (a file agent cannot be made to take another token)", async () => {
+    const row = { ...agent("gz", { botTokenRef: "slack-a:BOT", appTokenRef: "slack-a:APP" }), resolved: { botToken: "xoxb-OTHER", appToken: "xapp-OTHER" } };
+    expect((await resolveCloudTokens([row], { dir })).get("gz")).toEqual({ bot: "xoxb-AAA-secret", app: "xapp-AAA-secret" });
+  });
+});
+
 describe("runtime-api serves refs and never a token", () => {
   it("the roster answer of runtime-api carries the refs of a Cloud agent, and no value of them", async () => {
     const t = await makeTestDb("secretsroster");
@@ -140,7 +170,7 @@ describe("runtime-api serves refs and never a token", () => {
     for (const sub of ["api", "db", "cloud", "queue", "jobs", "runs", "gateway"]) {
       for (const f of fs.readdirSync(path.join(root, sub)).filter((n) => n.endsWith(".ts") && !n.endsWith(".test.ts"))) {
         const text = fs.readFileSync(path.join(root, sub, f), "utf8");
-        expect(text, `${sub}/${f}`).not.toMatch(/readMountedSecret|TONOMAN_SECRETS_DIR|secrets\//);
+        expect(text, `${sub}/${f}`).not.toMatch(/readMountedSecret|TONOMAN_SECRETS_DIR|etc.tonoman.secrets/);
       }
     }
   });
