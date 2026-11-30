@@ -83,7 +83,7 @@ describe("applyItem", () => {
     await t.pool.query("UPDATE agent SET enabled = false WHERE id = 'nova'");
     const item = { id: ID(7), kind: "chat" as const, agentId: "nova", payload: { conversationId: "c7", userId: "ann", text: "hello" }, createdAt: "" };
     expect(await applyItem(t.pool, "p1", item, noTrace)).toBe(true); // acked, so Cloud does not send it again
-    expect([(await t.pool.query("SELECT 1 FROM message")).rowCount, (await t.pool.query("SELECT 1 FROM conversation")).rowCount, (await t.pool.query("SELECT 1 FROM work")).rowCount]).toEqual([0, 0, 0]);
+    expect([(await t.pool.query("SELECT 1 FROM message")).rowCount, (await t.pool.query("SELECT 1 FROM conversation")).rowCount, (await t.pool.query("SELECT 1 FROM work WHERE kind = 'turn'")).rowCount]).toEqual([0, 0, 0]);
     await t.pool.query("UPDATE agent SET enabled = true WHERE id = 'nova'");
     expect(await applyItem(t.pool, "p1", { ...item, id: ID(8) }, noTrace)).toBe(true);
     expect((await t.pool.query("SELECT 1 FROM message")).rowCount).toBe(1);
@@ -325,5 +325,66 @@ describe("TONOMAN_SEAL_KEY", () => {
   it("enrolPools throws without the key, and stores nothing", async () => {
     await expect(enrolPools(t.pool, "https://cloud.example", [{ name: "p1", cloudEnrolEnv: "ENROL_X" }], { ENROL_X: "tpe_t" }, "1", async () => "tpc_cred")).rejects.toThrow(/TONOMAN_SEAL_KEY/);
     expect((await t.pool.query("SELECT count(*)::int AS n FROM sealed_credential")).rows[0].n).toBe(0);
+  });
+});
+
+const OFF_TEXT = "This agent is switched off.";
+describe("a Hub chat item for a disabled agent is answered, not dropped in silence", () => {
+  const noTrace = async () => { throw new Error("no trace asked"); };
+  const chat = (n: number, over: Record<string, unknown> = {}) => ({ id: ID(n), kind: "chat" as const, agentId: "nova", payload: { conversationId: "c1", userId: "ann", text: "hello" }, createdAt: "", ...over });
+  const pushed = async () => {
+    const calls: any[][] = [];
+    await pushEvents(t.pool, "p1", { events: async (a, i, e, c) => void calls.push([a, i, e, c]) });
+    return calls;
+  };
+  beforeEach(async () => {
+    await applyRoster(t.pool, "p1", { agents: [agent()] });
+    await t.pool.query("UPDATE agent SET enabled = false WHERE id = 'nova'");
+  });
+
+  it("the item is acked, nothing is queued, and the Hub gets one reply in that conversation: 'This agent is switched off.'", async () => {
+    expect(await applyItem(t.pool, "p1", chat(1), noTrace)).toBe(true);
+    for (const tb of ["conversation", "message", "turn"]) expect((await t.pool.query(`SELECT 1 FROM ${tb}`)).rowCount, tb).toBe(0);
+    expect((await t.pool.query("SELECT 1 FROM work WHERE state IN ('queued','running')")).rowCount).toBe(0); // no worker has anything to do
+    const calls = await pushed();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject(["nova", expect.any(String), [{ seq: 1, kind: "reply", body: { op: "send", conversation: "c1", text: OFF_TEXT } }], "c1"]);
+  });
+
+  it("the same item sent again before the ack gives one reply, not two", async () => {
+    await applyItem(t.pool, "p1", chat(2), noTrace);
+    await applyItem(t.pool, "p1", chat(2), noTrace);
+    expect(await pushed()).toHaveLength(1);
+    expect((await t.pool.query("SELECT count(*)::int n FROM run_event")).rows[0].n).toBe(1);
+  });
+
+  it("two messages are two replies", async () => {
+    await applyItem(t.pool, "p1", chat(3), noTrace);
+    await applyItem(t.pool, "p1", chat(4), noTrace);
+    expect((await pushed()).map((c) => c[2][0].body.text)).toEqual([OFF_TEXT, OFF_TEXT]);
+  });
+
+  it("an agent this pool does not have gets no reply (it is not 'switched off'), and a Teams item gets none (it has no Hub)", async () => {
+    await applyItem(t.pool, "p1", chat(5, { agentId: "nobody" }), noTrace);
+    await applyItem(t.pool, "p1", { id: ID(6), kind: "teams", agentId: "nova", payload: { activity: { type: "message", text: "x" } }, createdAt: "" }, noTrace);
+    expect((await t.pool.query("SELECT 1 FROM run_event")).rowCount).toBe(0);
+  });
+
+  it("an agent that is enabled gets its turn, and no 'switched off' reply", async () => {
+    await t.pool.query("UPDATE agent SET enabled = true WHERE id = 'nova'");
+    await applyItem(t.pool, "p1", chat(7), noTrace);
+    expect((await t.pool.query("SELECT 1 FROM work WHERE kind = 'turn'")).rowCount).toBe(1);
+    expect((await t.pool.query("SELECT 1 FROM run_event")).rowCount).toBe(0);
+  });
+
+  it("the reply is for this pool: another pool's push does not send it", async () => {
+    await applyItem(t.pool, "p1", chat(8), noTrace);
+    expect(await pushEvents(t.pool, "p2", { events: async () => { throw new Error("leak"); } })).toBe(0);
+  });
+
+  it("the reply is not counted as a run, and is not load", async () => {
+    await applyItem(t.pool, "p1", chat(9), noTrace);
+    expect(await pushRuns(t.pool, "p1", { runs: async () => { throw new Error("a notice is not a run"); } })).toBe(0);
+    expect(await loadOf(t.pool, "p1")).toMatchObject({ queued: 0, running: 0 });
   });
 });
