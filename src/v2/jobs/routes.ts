@@ -126,7 +126,7 @@ export function jobView(r: JobRow, o: ViewOptions = {}): Record<string, unknown>
 export function errorOf(state: string, stored: string | null): { code: string; message: string } | undefined {
   if (state !== "failed" && state !== "cancelled") return undefined;
   const text = stored ?? (state === "cancelled" ? "cancelled" : "harness_error");
-  const m = /^(schema_mismatch|timeout|model_error|harness_error|worker_lost|cancelled)(?:: ([\s\S]*))?$/.exec(text);
+  const m = /^(schema_mismatch|timeout|model_error|harness_error|worker_lost|cancelled|mcp_server_unreachable)(?:: ([\s\S]*))?$/.exec(text);
   return m ? { code: m[1], message: m[2] || defaultMessage(m[1]) } : { code: "harness_error", message: text };
 }
 

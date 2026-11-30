@@ -5,7 +5,7 @@ import { promises as fs } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { TurnEvent, TurnRunner, TurnUsage } from "../../core/contracts";
-import { Runner } from "../../harness/claudecode";
+import { Runner, McpServerUnavailable } from "../../harness/claudecode";
 import { asUser, asTheUser, removeAsUser, type TurnUser } from "../../harness/launch";
 import { harnessEnvFor, type Inference } from "./harnessenv";
 import type { EventRecorder } from "./events";
@@ -35,7 +35,7 @@ export interface HarnessOutput {
 
 /** Why a harness run did not give an answer. `code` is one of the job error codes. */
 export class HarnessFailure extends Error {
-  constructor(readonly code: "timeout" | "model_error" | "harness_error" | "cancelled", message: string) {
+  constructor(readonly code: "timeout" | "model_error" | "harness_error" | "cancelled" | "mcp_server_unreachable", message: string) {
     super(message);
   }
 }
@@ -119,6 +119,8 @@ export async function runHarnessJob(deps: JobDeps, id: string, p: JobPayload, si
         rec?.emit("error", { message: ev.err?.message ?? "error" });
         if (signal.aborted) throw new HarnessFailure("cancelled", "the job was cancelled");
         if (timer.aborted) throw new HarnessFailure("timeout", `the job ran longer than ${timeoutMs / 1000} seconds`);
+        // A server the job brought was not usable: the model was never asked. Names only (the message of the error has no address and no header).
+        if (ev.err instanceof McpServerUnavailable) throw new HarnessFailure("mcp_server_unreachable", ev.err.message);
         throw new HarnessFailure("model_error", ev.err?.message ?? "the model returned an error");
       }
     }

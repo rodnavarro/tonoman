@@ -170,10 +170,44 @@ async function moveMissing(from: string, to: string): Promise<void> {
  * turn-runner injects it via --append-system-prompt-file <identity>/AGENTS.md (A2). */
 export const IDENTITY_HOME = "/root/agent";
 
+/** A server that an MCP-only run needs and cannot use: not connected, or connected with no tool. Names only: never an address or a header. */
+export interface McpProblem {
+  name: string;
+  why: "not_connected" | "no_tools";
+}
+
+/** The failure of an MCP-only run whose servers are not all usable. The run was stopped before the model was asked. */
+export class McpServerUnavailable extends Error {
+  constructor(readonly problems: McpProblem[]) {
+    super(problems.map((p) => (p.why === "not_connected" ? `the MCP server "${p.name}" could not be reached` : `the MCP server "${p.name}" connected but listed no tools`)).join("; "));
+  }
+}
+
+/** PURE: what Claude Code's `system init` line says about its MCP servers. Null for any other line. [] when every server is connected and listed a tool.
+ *  Each server is `connected` or not; a tool of a server is named `mcp__<server>__<tool>`. */
+export function mcpServerProblems(line: string): McpProblem[] | null {
+  let l: { type?: string; subtype?: string; tools?: unknown; mcp_servers?: unknown };
+  try {
+    l = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (!l || l.type !== "system" || l.subtype !== "init") return null;
+  const tools = Array.isArray(l.tools) ? l.tools.filter((t): t is string => typeof t === "string") : [];
+  const out: McpProblem[] = [];
+  for (const s of Array.isArray(l.mcp_servers) ? (l.mcp_servers as { name?: unknown; status?: unknown }[]) : []) {
+    if (!s || typeof s.name !== "string") continue;
+    if (s.status !== "connected") out.push({ name: s.name, why: "not_connected" });
+    else if (!tools.some((t) => t.startsWith(`mcp__${s.name}__`))) out.push({ name: s.name, why: "no_tools" });
+  }
+  return out;
+}
+
 export interface RunnerOptions {
   container?: string; // required for the podman-exec transport; omitted in local-exec mode
   model?: string;
   bin?: string; // claude binary; default "claude"
+  binArgs?: string[]; // arguments before Claude's own, for a bin that is an interpreter (tests run a stand-in script)
   podman?: string; // podman binary; default "podman"
   maxTurns?: number; // cap the internal agentic tool-loop (--max-turns); <=0/undefined = uncapped
   // Claude-Code-SPECIFIC tool names to drop from the turn (--disallowedTools), e.g.
@@ -442,7 +476,7 @@ export class Runner implements TurnRunner {
       // and what this run is given — its login's folder, the turn's own `tonoman` credential — is
       // handed over by name, not picked out of the worker's environment (TURNUSER-ONLY-WHAT-IT-NEEDS).
       // It goes to its folder itself, AFTER it has become the user: the worker does not go there first.
-      const start = commandFor(req.runAs, bin, this.localArgs(turnReq), env, { ...runOnly(env), ...given, ...(req.cli && !req.lean ? req.cli.env : {}) }, req.cwd);
+      const start = commandFor(req.runAs, bin, [...(this.o.binArgs ?? []), ...this.localArgs(turnReq)], env, { ...runOnly(env), ...given, ...(req.cli && !req.lean ? req.cli.env : {}) }, req.cwd);
       const hold = await runBegan(req.runAs);
       release = hold.release;
       try {
@@ -502,6 +536,16 @@ export class Runner implements TurnRunner {
       const tap = lineTap.getStore();
       for await (const line of rl) {
         observeLine(tap, line);
+        // A run that is only its MCP servers (a job that brought them) without one of them would answer with no tools, and the answer would look right. Stop it here.
+        if (req.mcpOnly) {
+          const bad = mcpServerProblems(line);
+          if (bad?.length) {
+            sawResult = true;
+            stopAll(child, grouped);
+            yield { kind: "error", err: new McpServerUnavailable(bad) };
+            break;
+          }
+        }
         if (trace !== "off") for (const t of decodeTrace(line, trace)) console.error(`gateway: [${label}] ${t}`);
         const ev = parseLine(line.trim());
         if (!ev) continue;
