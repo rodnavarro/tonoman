@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 }); // these tests share one Postgres with other test files and wait for real scans
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -188,6 +189,71 @@ describe("startSlackInbound with Cloud agents", () => {
     fs.writeFileSync(path.join(dir, "gl", "BOT"), "xoxb-L");
     fs.writeFileSync(path.join(dir, "gl", "APP"), "xapp-L");
     await until(() => inbound.running().includes("gl"));
+    await inbound.stop();
+  });
+});
+
+// A Slack app made in the Hub stores `registry:` refs. runtime-api asks Cloud for their values (cloud/refs.ts); the receiver opens the socket with them.
+describe("startSlackInbound with registry refs (a Slack app made in the Hub)", () => {
+  let dir: string;
+  beforeAll(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), "inbound-reg-")); });
+  afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const addReg = (id: string, pool = "p1", over: Record<string, unknown> = {}) =>
+    t.pool.query("INSERT INTO agent (id, pool_id, source, config) VALUES ($1,$2,'cloud',$3)", [id, pool, JSON.stringify({ ...fixture.config, guid: id, channel: "slack", botTokenRef: `registry:slack.bot-token:${id}`, appTokenRef: `registry:slack.app-token:${id}`, ...over })]);
+  /** A stand-in for RegistryRefs: it knows the values of some agents, and records who it was asked about. */
+  const fakeRefs = (values: Record<string, { botToken?: string; appToken?: string }>) => {
+    const asked: { pool: string; ids: string[] }[] = [];
+    return {
+      asked,
+      resolve: async (pool: string, rows: { id: string }[]) => {
+        asked.push({ pool, ids: rows.map((r) => r.id) });
+        return new Map(rows.filter((r) => values[r.id]).map((r) => [r.id, values[r.id]]));
+      },
+    };
+  };
+  const make = (made: { id: string; app: string; bot: string }[]) => (a: { id: string; appToken: string; botToken: string }) => (made.push({ id: a.id, app: a.appToken, bot: a.botToken }), new SlackConnector({ appToken: a.appToken, botToken: a.botToken, fetchImpl, socketImpl: FakeSocket as unknown as typeof WebSocket }));
+
+  it("two Hub-made agents each get their own socket, with the values Cloud gave; one that Cloud did not resolve is skipped, and no value is in the log", async () => {
+    await addReg("ga");
+    await addReg("gb");
+    await addReg("gx");
+    await t.pool.query("INSERT INTO pool (id, name) VALUES ('p2','two') ON CONFLICT DO NOTHING");
+    await addReg("gother", "p2");
+    const refs = fakeRefs({ ga: { botToken: "xoxb-REG-a", appToken: "xapp-REG-a" }, gb: { botToken: "xoxb-REG-b", appToken: "xapp-REG-b" }, gx: { botToken: "xoxb-REG-x" }, gother: { botToken: "xoxb-REG-o", appToken: "xapp-REG-o" } });
+    const made: { id: string; app: string; bot: string }[] = [];
+    const log: string[] = [];
+    const inbound = startSlackInbound(t.pool, { env: { SLACK_APP_TOKEN: "xapp-e", SLACK_BOT_TOKEN: "xoxb-e" }, refs, scanMs: 50, retryMs: 50, log: (l) => log.push(l), makeConnector: make(made) });
+    await until(() => inbound.running().length === 3).catch((e) => { throw new Error(e.message + " running=" + inbound.running() + " log=" + log.join(" / ") + " asked=" + JSON.stringify(refs.asked)); });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(inbound.running().sort()).toEqual(["ga", "gb", "gother"]); // gx has no app token: skipped, and it does not get the env tokens
+    expect(made.filter((m) => m.id === "ga")[0]).toEqual({ id: "ga", app: "xapp-REG-a", bot: "xoxb-REG-a" });
+    expect(made.filter((m) => m.id === "gb")[0]).toEqual({ id: "gb", app: "xapp-REG-b", bot: "xoxb-REG-b" });
+    // The refs were asked for each pool, with that pool's own rows only.
+    for (const a of refs.asked) expect(a.ids.every((id) => (a.pool === "p1" ? id !== "gother" : id === "gother"))).toBe(true);
+    expect(log.join(String.fromCharCode(10))).not.toMatch(/REG-/);
+    await inbound.stop();
+  });
+
+  it("a mounted ref and a registry ref together, and refs that fail (Cloud down: no values) do not stop the agents that need none", async () => {
+    await addReg("gm", "p1", { botTokenRef: "gm:BOT", appTokenRef: "gm:APP" }); // a mounted pair
+    await addReg("gr"); // registry pair, and Cloud gives nothing
+    fs.mkdirSync(path.join(dir, "gm"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "gm", "BOT"), "xoxb-MNT");
+    fs.writeFileSync(path.join(dir, "gm", "APP"), "xapp-MNT");
+    const refs = { resolve: async () => { throw new Error("cloud is down"); } };
+    const made: { id: string; app: string; bot: string }[] = [];
+    const inbound = startSlackInbound(t.pool, { env: {}, refs, secretsDir: dir, scanMs: 50, retryMs: 50, makeConnector: make(made) });
+    await until(() => inbound.running().includes("gm"));
+    expect(inbound.running()).toEqual(["gm"]);
+    expect(made[0]).toEqual({ id: "gm", app: "xapp-MNT", bot: "xoxb-MNT" });
+    await inbound.stop();
+  });
+
+  it("without refs (no Cloud), a registry ref gives no socket, as before", async () => {
+    await addReg("ga");
+    const inbound = startSlackInbound(t.pool, { env: {}, scanMs: 50, retryMs: 50 });
+    await new Promise((r) => setTimeout(r, 250));
+    expect(inbound.running()).toEqual([]);
     await inbound.stop();
   });
 });

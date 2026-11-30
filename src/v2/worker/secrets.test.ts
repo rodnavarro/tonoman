@@ -14,6 +14,7 @@ import { createApi, hashToken } from "../api/server";
 import { configFromRoster } from "./runtime";
 import { resolveCloudTokens } from "./secrets";
 
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 }); // a test that makes a database needs room on a busy machine
 let dir: string;
 beforeAll(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "secrets-"));

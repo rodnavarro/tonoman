@@ -19,6 +19,8 @@ export interface SlackAgent {
 
 interface Row {
   id: string;
+  /** The values of the row's registry refs, from runtime-api's own call to Cloud. */
+  resolved?: { botToken?: string; appToken?: string };
   pool_id: string;
   /** "cloud": `config` is the raw entry Cloud serves, and its tokens are refs. "file" (or absent): `config.config` is the AgentConfig. */
   source?: string;
@@ -64,10 +66,18 @@ export function slackAgentsOf(rows: Row[], env: NodeJS.ProcessEnv, tokens: Map<s
   return out;
 }
 
+function groupByPool<T extends { pool_id: string }>(rows: T[]): Map<string, T[]> {
+  const m = new Map<string, T[]>();
+  for (const r of rows) (m.get(r.pool_id) ?? m.set(r.pool_id, []).get(r.pool_id)!).push(r);
+  return m;
+}
+
 export interface SlackInboundOptions {
   env: NodeJS.ProcessEnv;
   scanMs?: number;
   retryMs?: number;
+  /** Resolves the `registry:` refs of the agents of a pool (cloud/refs.ts). Without it, a registry ref gives no socket. */
+  refs?: { resolve(poolId: string, rows: { id: string; source?: string; config: unknown }[]): Promise<Map<string, { botToken?: string; appToken?: string }>> };
   /** Where the mounted secrets are read from. Default `$TONOMAN_SECRETS_DIR`, else /etc/tonoman/secrets. */
   secretsDir?: string;
   log?: (line: string) => void;
@@ -97,8 +107,14 @@ export function startSlackInbound(db: Pool, o: SlackInboundOptions): SlackInboun
     const rows = (await db.query("SELECT id, pool_id, source, config FROM agent WHERE enabled")).rows as Row[];
     // Only the Slack agents of the runtime's own pools that are Cloud rows have refs to read; the values stay in this process's memory.
     const cloudSlack = rows.filter((r) => r.source === "cloud" && (r.config as unknown as RegistryAgent).channel === "slack");
+    // The values of the registry refs, asked for each pool with that pool's own rows. A failure leaves those agents out and stops no other.
+    const withValues: Row[] = [];
+    for (const [pool, group] of groupByPool(cloudSlack)) {
+      const got = await o.refs?.resolve(pool, group).catch(() => undefined);
+      for (const r of group) withValues.push(got?.has(r.id) ? { ...r, resolved: got.get(r.id) } : r);
+    }
     const lines: string[] = [];
-    const tokens = await resolveCloudTokens(cloudSlack, { dir: o.secretsDir ?? secretsDir(o.env), log: (l) => lines.push(l) });
+    const tokens = await resolveCloudTokens(withValues, { dir: o.secretsDir ?? secretsDir(o.env), log: (l) => lines.push(l) });
     said = new Set([...said].filter((l) => lines.includes(l)));
     for (const l of lines) sayOnce(l);
     const want = new Map(slackAgentsOf(rows, o.env, tokens).map((a) => [a.id, a]));
