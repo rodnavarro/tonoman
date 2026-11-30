@@ -98,3 +98,24 @@ describe.skipIf(!hasHelm)("runtime chart: the worker probe", () => {
     expect(sum("AAA")).not.toBe(sum("BBB"));
   });
 });
+
+describe.skipIf(!hasHelm)("runtime chart: the Secrets that a pod reads by reference", () => {
+  const names = (which: "worker" | "api") => ["--set", `${which}.secretMounts.names={slack.a,slack-a,Other_b}`, "--set", "image.tag=t"];
+  it("adds nothing when no name is listed", () => {
+    const out = render(["--set", "image.tag=t"]);
+    expect(out).not.toContain("TONOMAN_SECRETS_DIR");
+    expect(out).not.toContain("tonoman-secrets");
+  });
+  it.each(["worker", "api"] as const)("%s: a Secret name that Kubernetes would refuse as a volume name (a dot, an upper-case letter) is mounted under a safe volume name, and two names that differ only by a dot or a dash do not collide", (which) => {
+    const out = render(names(which));
+    const vols = [...out.matchAll(/- name: (secret-[^\s]+)\s+secret: \{ secretName: "([^"]+)" \}/g)].map((m) => ({ volume: m[1], secret: m[2] }));
+    expect(vols.map((v) => v.secret)).toEqual(["slack.a", "slack-a", "Other_b"]);
+    for (const v of vols) expect(v.volume, v.secret).toMatch(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/);
+    expect(new Set(vols.map((v) => v.volume)).size).toBe(3);
+    // the mount path keeps the real name: the ref "<name>:<key>" reads <dir>/<name>/<key>, and each mount uses its own volume
+    for (const [i, s] of ["slack.a", "slack-a", "Other_b"].entries()) {
+      expect(out).toContain(`{ name: ${vols[i].volume}, mountPath: "/etc/tonoman-secrets/${s}", readOnly: true }`);
+    }
+    expect(out).toContain('{ name: TONOMAN_SECRETS_DIR, value: "/etc/tonoman-secrets" }');
+  });
+});

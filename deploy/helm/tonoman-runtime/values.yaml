@@ -67,7 +67,7 @@ api:
   # The same mount as worker.secretMounts, for the Slack receiver of runtime-api (it reads the channel tokens of Cloud agents by reference).
   secretMounts:
     mountPath: /etc/tonoman-secrets
-    names: []
+    names: []                 # a Secret name; the volume is named by its place in this list, so a dot or a capital letter in the name is fine
 
 worker:
   replicas: 1
@@ -89,7 +89,7 @@ worker:
   # "<name>:<key>" reads the file <mountPath>/<name>/<key>. TONOMAN_SECRETS_DIR is set to mountPath.
   secretMounts:
     mountPath: /etc/tonoman-secrets
-    names: []
+    names: []                 # a Secret name; the volume is named by its place in this list, so a dot or a capital letter in the name is fine
   # The harness homes (sessions). One worker: an emptyDir is enough. More workers that must
   # resume each other's turns: an existing ReadWriteMany claim.
   homes:

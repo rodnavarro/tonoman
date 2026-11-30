@@ -53,8 +53,8 @@ spec:
           volumeMounts:
             - { name: homes, mountPath: /home/tonoman }
             - { name: tmp, mountPath: /tmp }
-            {{- range $.Values.worker.secretMounts.names }}
-            - { name: secret-{{ . }}, mountPath: {{ printf "%s/%s" $.Values.worker.secretMounts.mountPath . | quote }}, readOnly: true }
+            {{- range $i, $n := $.Values.worker.secretMounts.names }}
+            - { name: secret-{{ $i }}, mountPath: {{ printf "%s/%s" $.Values.worker.secretMounts.mountPath $n | quote }}, readOnly: true }
             {{- end }}
       terminationGracePeriodSeconds: 60
       volumes:
@@ -66,8 +66,8 @@ spec:
           {{- end }}
         - name: tmp
           emptyDir: {}
-        {{- range $.Values.worker.secretMounts.names }}
-        - name: secret-{{ . }}
-          secret: { secretName: {{ . | quote }} }
+        {{- range $i, $n := $.Values.worker.secretMounts.names }}
+        - name: secret-{{ $i }}
+          secret: { secretName: {{ $n | quote }} }
         {{- end }}
 {{- end }}
