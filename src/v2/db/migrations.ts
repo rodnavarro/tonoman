@@ -195,7 +195,7 @@ CREATE UNIQUE INDEX work_one_open_skill_run ON work (pool_id, (payload->>'workfl
   WHERE kind = 'skill_run' AND state IN ('queued','running') AND payload->>'workflowId' IS NOT NULL;`,
   },
   {
-    id: "0012_gateway_call",
+    id: "0013_gateway_call",
     sql: `
 -- One row for each call through the model-server route of the gateway. Its shape only: no body, no prompt, no key.
 CREATE TABLE gateway_call (
