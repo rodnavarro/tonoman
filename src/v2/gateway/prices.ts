@@ -11,9 +11,12 @@ export interface Price {
 export type PriceTable = Record<string, Price>;
 
 /**
- * The prices that are built in. They were written from memory on this date and are NOT checked against the price list of AWS or
- * Anthropic: VERIFY THEM AGAINST THE AWS BEDROCK PRICE PAGE before the numbers are used for money. `TONOMAN_PRICES` replaces any of them.
- * `cacheWrite` is the price of a write to the 5-minute cache.
+ * The prices that are built in. They come from a web search on this date (secondary sources) and are NOT checked against the price
+ * page of AWS: VERIFY THEM AGAINST THE AWS BEDROCK PRICE PAGE before the numbers are used for money. `TONOMAN_PRICES` replaces any of them.
+ *  - Haiku 4.5: input 1, output 5, cache read 0.10, cache write (5 minutes) 1.25. A 1-hour cache write (2) is not counted.
+ *  - Sonnet 4.6: input 3 and output 15 were found. The cache prices are DERIVED from the usual multipliers (read 0.1 times, 5-minute write
+ *    1.25 times the input price), not found. A calculator lists 3.30 and 16.50 for the US cross-region profile `us.anthropic.claude-sonnet-4-6`
+ *    (a possible regional premium of 10%): UNVERIFIED. These are base rates.
  */
 export const DEFAULT_PRICES_WRITTEN = "2026-11-29";
 export const DEFAULT_PRICES: PriceTable = {
