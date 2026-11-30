@@ -132,7 +132,15 @@ async function turnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext, re
     // Cancelled by a new message, `/stop` or a stop of the worker: the turn code already left what it
     // had said in the channel. Nothing more is owed.
     if (ctx.signal.aborted) return { state: "cancelled" };
-    if (timeout.aborted) return { state: "failed", error: `timeout: the turn ran longer than ${TURN_TIMEOUT_MS / 60_000} minutes` };
+    if (timeout.aborted) {
+      // The time limit is a failure like any other: the trace gets the turn's own `error` event, and the person is told.
+      const what = `the turn ran longer than ${TURN_TIMEOUT_MS / 60_000} minutes`;
+      rec.emit("error", { message: `timeout: ${what}` });
+      await runInTurn(turnCtx, () =>
+        rt.postNotice({ agent: p.agent, conversation: p.conversation, channel: p.channel, text: `⚠️ I hit an error and couldn't finish that — ${what}.` }),
+      ).catch(() => {});
+      return { state: "failed", error: `timeout: ${what}` };
+    }
     // Never die silently: a turn that failed still owes the person an explanation (as v1's workflow does).
     const why = failureReason(e);
     const authFailure = isNotLoggedInError(why);
