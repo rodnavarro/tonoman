@@ -122,8 +122,10 @@ export interface TurnRequest {
    *  its home, already made and proven by the worker. Absent on a self-hosted agent, which codes in a
    *  container of its own. */
   runAs?: { uid: number; home: string };
-  /** set by a runner: where it wrote those servers' configuration for this turn. */
+  /** set by a runner: where it wrote those servers' configuration for this turn. A caller may give a file it wrote itself (a job that brings its servers). */
   mcpConfigFile?: string;
+  /** The servers of `mcpConfigFile` are this run's ONLY tools: it has no built-in tool at all (no shell, no file tool, no web). It is not lean: it may take several turns. */
+  mcpOnly?: boolean;
   /** optional: the turn's own working folder — its cwd, holding its attachments and nothing else. */
   cwd?: string;
 }

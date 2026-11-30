@@ -1,0 +1,52 @@
+import { describe, it, expect } from "vitest";
+import { validateMcpServers, mcpIdentity, MAX_MCP_SERVERS } from "./mcpservers";
+
+const ok = (over: Record<string, unknown> = {}) => ({ name: "crm", url: "https://crm.example.test/mcp", headers: { Authorization: "Bearer abc" }, ...over });
+
+describe("validateMcpServers", () => {
+  it("accepts https servers with headers, and http for this machine", () => {
+    const r = validateMcpServers([ok(), ok({ name: "local", url: "http://localhost:9000/mcp", headers: undefined }), ok({ name: "host", url: "http://host.containers.internal:8080/mcp" }), ok({ name: "lo", url: "http://127.0.0.1:1/x" })]);
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.servers.map((s) => s.name)).toEqual(["crm", "local", "host", "lo"]);
+  });
+  it("at most 5 servers, at least 1, a list", () => {
+    expect(validateMcpServers([])).toMatchObject({ ok: false });
+    expect(validateMcpServers("x")).toMatchObject({ ok: false });
+    expect(validateMcpServers(Array.from({ length: MAX_MCP_SERVERS }, (_, i) => ok({ name: "s" + i }))).ok).toBe(true);
+    expect(validateMcpServers(Array.from({ length: MAX_MCP_SERVERS + 1 }, (_, i) => ok({ name: "s" + i }))).ok).toBe(false);
+  });
+  it("a name is a plain name, and not used twice (any case)", () => {
+    for (const name of ["", "a b", "a/b", "../x", "x".repeat(41), "naïve", 5, null]) expect(validateMcpServers([ok({ name })]).ok, String(name)).toBe(false);
+    expect(validateMcpServers([ok({ name: "A" }), ok({ name: "a" })]).ok).toBe(false);
+  });
+  it("a url is https, or http for localhost, 127.0.0.1 and host.containers.internal only; with no user or password; and not a metadata address in any form", () => {
+    const bad = [
+      "http://crm.example.test/mcp", "ftp://x.example/mcp", "file:///etc/passwd", "javascript:1", "not a url", "https://user:pw@crm.example.test/mcp", "https://:pw@crm.example.test/mcp",
+      "http://169.254.169.254/latest/meta-data", "https://169.254.169.254/", "https://169.254.1.1/", "http://2852039166/", "http://0xa9fea9fe/", "http://0251.0376.0251.0376/",
+      "https://[fd00:ec2::254]/", "https://[::ffff:169.254.169.254]/", "https://[::ffff:a9fe:a9fe]/", "https://metadata.google.internal/computeMetadata/v1/", "https://100.100.100.200/", "https://metadata/",
+      "http://localhost.evil.example/mcp", "http://127.0.0.1.evil.example/mcp", "https://x.example/" + "a".repeat(3000),
+    ];
+    for (const url of bad) expect(validateMcpServers([ok({ url })]).ok, url.slice(0, 60)).toBe(false);
+  });
+  it("headers: at most 5, a plain name that is not a transport header, a one-line value", () => {
+    expect(validateMcpServers([ok({ headers: { "X-Api-Key": "k" } })]).ok).toBe(true);
+    for (const headers of [{ Host: "x" }, { "Content-Length": "1" }, { "Proxy-Authorization": "x" }, { Cookie: "a=b" }, { "bad name": "x" }, { Authorization: "" }, { Authorization: "a\nb" }, { Authorization: "a\r\nX: y" }, { Authorization: 5 }, { Authorization: "x".repeat(4097) }, [], "x", Object.fromEntries(Array.from({ length: 6 }, (_, i) => ["X-H" + i, "v"]))]) {
+      expect(validateMcpServers([ok({ headers })]).ok, JSON.stringify(headers).slice(0, 50)).toBe(false);
+    }
+  });
+  it("an unknown field is refused, and an error never holds a header value", () => {
+    const secret = "SECRET-HEADER-VALUE-123";
+    const cases = [ok({ extra: 1, headers: { Authorization: secret } }), ok({ url: "ftp://x.example", headers: { Authorization: secret } }), ok({ headers: { "bad name": secret } }), ok({ headers: { Authorization: secret + "\n" } })];
+    for (const c of cases) {
+      const r = validateMcpServers([c]);
+      expect(r.ok).toBe(false);
+      expect(JSON.stringify(r)).not.toContain("SECRET");
+    }
+  });
+  it("the identity (what the idempotency hash covers) has names and addresses, sorted, and no header", () => {
+    const r = validateMcpServers([ok({ name: "b", headers: { Authorization: "x" } }), ok({ name: "a" })]);
+    if (!r.ok) throw new Error("not ok");
+    expect(mcpIdentity(r.servers)).toEqual([{ name: "a", url: "https://crm.example.test/mcp" }, { name: "b", url: "https://crm.example.test/mcp" }]);
+    expect(JSON.stringify(mcpIdentity(r.servers))).not.toContain("Authorization");
+  });
+});

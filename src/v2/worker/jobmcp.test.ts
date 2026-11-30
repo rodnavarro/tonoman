@@ -1,0 +1,140 @@
+// A job that brings its own MCP servers (docs/v2/contract.md, "MCP servers of a job"). The worker writes a per-run MCP configuration FILE (mode 600, in the run's own
+// temp folder, never on a command line), passes its path to the harness, and deletes it at the end of the run, however the run ends. The header values are in
+// that file and nowhere else: not in an event, a log, the prompt or the result.
+import { describe, it, expect, afterEach, vi } from "vitest";
+import { promises as fs } from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import type { TurnEvent, TurnRequest, TurnRunner } from "../../core/contracts";
+import { EventRecorder } from "./events";
+import { runHarnessJob, HarnessFailure, sweepJobDirs, type JobPayload } from "./job";
+
+afterEach(() => vi.restoreAllMocks());
+
+const SECRET = "Bearer SECRET-VALUE-0123456789";
+const servers = [
+  { name: "crm", url: "https://crm.example.test/mcp", headers: { Authorization: SECRET } },
+  { name: "docs", url: "http://localhost:9000/mcp", headers: { "X-Api-Key": "SECRET-KEY-abcdef" } },
+];
+const payload: JobPayload = { prompt: "p", gatewayToken: "w1.sig", timeoutSeconds: 5, mcpServers: servers };
+const fake = (f: (req: TurnRequest, signal?: AbortSignal) => AsyncIterable<TurnEvent>): TurnRunner => ({ run: f });
+const deps = (r: TurnRunner, seen?: (o: unknown) => void) => ({
+  inference: "bedrock" as const,
+  apiUrl: "http://api:8080/",
+  makeRunner: (_env: Record<string, string>, o?: unknown) => (seen?.(o), r),
+});
+const done = (text = "{}"): TurnEvent => ({ kind: "done", final: text, usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0 } }) as TurnEvent;
+const posix = process.platform !== "win32";
+
+describe("a job with MCP servers", () => {
+  it("the harness gets a config FILE in the run's own folder (mode 600) with the servers and their headers, and an MCP-only request", async () => {
+    let seen: { req: TurnRequest; file: string; mode: number; dirMode: number } | undefined;
+    const r = fake(async function* (req) {
+      const stat = await fs.stat(req.mcpConfigFile!);
+      seen = { req, file: await fs.readFile(req.mcpConfigFile!, "utf8"), mode: stat.mode & 0o777, dirMode: (await fs.stat(req.cwd!)).mode & 0o777 };
+      yield done();
+    });
+    let opts: unknown;
+    await runHarnessJob(deps(r, (o) => (opts = o)), "job1", payload, new AbortController().signal);
+    expect(seen!.req.mcpOnly).toBe(true);
+    expect(seen!.req.lean).toBeFalsy();
+    expect(path.dirname(seen!.req.mcpConfigFile!)).toBe(seen!.req.cwd); // in the run's own folder
+    expect(JSON.parse(seen!.file)).toEqual({
+      mcpServers: {
+        crm: { type: "http", url: "https://crm.example.test/mcp", headers: { Authorization: SECRET } },
+        docs: { type: "http", url: "http://localhost:9000/mcp", headers: { "X-Api-Key": "SECRET-KEY-abcdef" } },
+      },
+    });
+    if (posix) {
+      expect(seen!.mode).toBe(0o600);
+      expect(seen!.dirMode & 0o077).toBe(0); // only the worker's user can read the folder
+    }
+    expect(opts).toMatchObject({ mcpServers: true }); // the runner is made for an agentic loop, not one turn
+  });
+
+  it("the file is gone when the run ends, when the harness fails, when the job is cancelled, and when it runs past its limit", async () => {
+    const files: string[] = [];
+    const ok = fake(async function* (req) { files.push(req.mcpConfigFile!); yield done(); });
+    await runHarnessJob(deps(ok), "a", payload, new AbortController().signal);
+    const broken = fake(async function* (req) { files.push(req.mcpConfigFile!); throw new Error("the harness crashed"); });
+    await expect(runHarnessJob(deps(broken), "b", payload, new AbortController().signal)).rejects.toThrow();
+    const ac = new AbortController();
+    const hang = fake(async function* (req, signal) {
+      files.push(req.mcpConfigFile!);
+      setTimeout(() => ac.abort(), 50);
+      await new Promise<void>((res) => signal!.addEventListener("abort", () => res(), { once: true }));
+      yield { kind: "error", err: new Error("killed") } as TurnEvent;
+    });
+    await expect(runHarnessJob(deps(hang), "c", payload, ac.signal)).rejects.toMatchObject({ code: "cancelled" });
+    const slow = fake(async function* (req, signal) {
+      files.push(req.mcpConfigFile!);
+      await new Promise<void>((res) => signal!.addEventListener("abort", () => res(), { once: true }));
+      yield { kind: "error", err: new Error("killed") } as TurnEvent;
+    });
+    await expect(runHarnessJob(deps(slow), "d", { ...payload, timeoutSeconds: 1 }, new AbortController().signal)).rejects.toMatchObject({ code: "timeout" });
+    expect(files).toHaveLength(4);
+    for (const f of files) await expect(fs.stat(f), f).rejects.toThrow();
+    for (const f of files) await expect(fs.stat(path.dirname(f)), f).rejects.toThrow(); // and its folder
+  });
+
+  it("a value is in the file and nowhere else: not in an event of the trace, not in the prompt event, not in the result, not in a log", async () => {
+    const logs: string[] = [];
+    for (const m of ["log", "error", "warn", "info"] as const) vi.spyOn(console, m).mockImplementation((...a) => void logs.push(a.join(" ")));
+    vi.spyOn(process.stderr, "write").mockImplementation((c) => (logs.push(String(c)), true));
+    vi.spyOn(process.stdout, "write").mockImplementation((c) => (logs.push(String(c)), true));
+    const events: { kind: string; body: unknown }[] = [];
+    const rec = new EventRecorder(async (b) => void events.push(...b), 50);
+    const r = fake(async function* () {
+      yield { kind: "text", text: "calling crm" } as TurnEvent;
+      yield { kind: "tool", tool: "mcp__crm__lookup", text: JSON.stringify({ q: "acme" }) } as TurnEvent;
+      yield done('{"a":1}');
+    });
+    const out = await runHarnessJob(deps(r), "job1", payload, new AbortController().signal, rec);
+    await rec.close();
+    const everything = JSON.stringify([events, out]) + logs.join(" ");
+    expect(everything).not.toContain("SECRET-VALUE");
+    expect(everything).not.toContain("SECRET-KEY");
+    expect(events.some((e) => e.kind === "tool")).toBe(true); // the trace is there, without the values
+  });
+
+  it("a job with no servers is as before: lean, no file, one turn", async () => {
+    let req: TurnRequest | undefined;
+    let opts: unknown = "unset";
+    const r = fake(async function* (q) { req = q; yield done(); });
+    await runHarnessJob(deps(r, (o) => (opts = o)), "j", { prompt: "p", gatewayToken: "w1.sig" }, new AbortController().signal);
+    expect(req!.lean).toBe(true);
+    expect(req!.mcpConfigFile).toBeUndefined();
+    expect(req!.mcpOnly).toBeUndefined();
+    expect(opts).not.toMatchObject({ mcpServers: true });
+  });
+
+  it("a job whose servers cannot be put safely is refused, with a plain message and no value in it", async () => {
+    const r = fake(async function* () { yield done(); });
+    // With turn users the file would be written by the worker into a folder that is the user's: not done.
+    await expect(runHarnessJob({ ...deps(r), turnUserUid: 20001 }, "j", payload, new AbortController().signal)).rejects.toMatchObject({ code: "harness_error", message: expect.stringMatching(/turn users/) });
+    for (const bad of [{ name: "x y", url: "https://a.example/mcp", headers: {} }, { name: "ok", url: "ftp://a.example/mcp", headers: {} }, { name: "ok", url: "https://a.example/mcp", headers: { Authorization: "a\nb" } }]) {
+      const e = await runHarnessJob(deps(r), "j", { ...payload, mcpServers: [bad] }, new AbortController().signal).catch((x) => x);
+      expect(e).toBeInstanceOf(HarnessFailure);
+      expect(String(e.message)).not.toContain("SECRET");
+    }
+  });
+});
+
+describe("sweepJobDirs: a folder that a crashed worker left", () => {
+  it("removes job folders older than the limit, and only job folders of this worker's kind", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "sweep-"));
+    const old = path.join(root, "tonoman-job-aaaa-1");
+    const fresh = path.join(root, "tonoman-job-bbbb-2");
+    const other = path.join(root, "something-else");
+    for (const d of [old, fresh, other]) await fs.mkdir(d);
+    await fs.writeFile(path.join(old, "mcp.json"), SECRET);
+    const past = new Date(Date.now() - 3 * 3600_000);
+    await fs.utimes(old, past, past);
+    await fs.utimes(other, past, past);
+    expect(await sweepJobDirs(root, 3600_000)).toBe(1);
+    await expect(fs.stat(old)).rejects.toThrow();
+    expect((await fs.stat(fresh)).isDirectory()).toBe(true);
+    expect((await fs.stat(other)).isDirectory()).toBe(true);
+    await fs.rm(root, { recursive: true, force: true });
+  });
+});

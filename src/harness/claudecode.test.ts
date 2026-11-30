@@ -47,6 +47,25 @@ describe("claudecode Runner.podmanArgs — model knob is per-turn (gw-command-mo
     expect(r.podmanArgs({ prompt: "hi", mcpConfigFile: "/tmp/t/.mcp-tonoman.json" })).toContain("--strict-mcp-config");
   });
 
+  it("an MCP-ONLY turn (a job that brings its servers) has no built-in tool, only the servers of its MCP file, and no other server is reachable", () => {
+    const r = new Runner({ container: "cody", disallowedTools: ["Task"], maxTurns: 12 });
+    const a = r.podmanArgs({ prompt: "hi", mcpOnly: true, mcpConfigFile: "/tmp/j/mcp.json" });
+    expect(flagValue(a, "--tools")).toBe(""); // no built-in tool: not a shell, not a file tool, not web fetch
+    expect(flagValue(a, "--mcp-config")).toBe("/tmp/j/mcp.json");
+    expect(a).toContain("--strict-mcp-config"); // and no server of the account's own
+    expect(a).not.toContain("--disallowedTools");
+    expect(flagValue(a, "--max-turns")).toBe("12"); // an agentic loop, not one turn
+    // The file path is the only thing of the servers on the command line: no header value, no URL.
+    expect(a.join(" ")).not.toMatch(/https?:\/\//);
+  });
+  it("mcpOnly without a file gives no servers at all, and a plain turn is unchanged by the new field", () => {
+    const r = new Runner({ container: "cody" });
+    const a = r.podmanArgs({ prompt: "hi", mcpOnly: true });
+    expect(flagValue(a, "--tools")).toBe("");
+    expect(a).not.toContain("--mcp-config");
+    expect(r.podmanArgs({ prompt: "hi" })).not.toContain("--tools");
+  });
+
   it("a LEAN turn offers NO tools and caps to one turn, overriding the runner's own knobs", () => {
     // Inference only: the agent reasons on its subscription and nothing else. `--tools ""` rather
     // than a denylist, so a tool the CLI adds later (ToolSearch was one) cannot slip through.

@@ -6,6 +6,8 @@ import Ajv2020 from "ajv/dist/2020";
 import type { Pool } from "pg";
 import { parseWait, type Route, type Reply } from "../api/server";
 import { cancelWork } from "../queue/work";
+import { seal } from "../cloud/seal";
+import { mcpIdentity, validateMcpServers, type McpHttpServer } from "../mcpservers";
 
 const LIMITS = { input: 256 * 1024, resultSchema: 32 * 1024, instructions: 16 * 1024 };
 export const DEFAULT_TIMEOUT_SECONDS = 300;
@@ -22,6 +24,8 @@ export interface ViewOptions {
   /** The address of a run in the Hub, with `{id}` where the trace id goes (`TONOMAN_TRACE_URL_TEMPLATE`). Absent: no link. */
   traceUrlTemplate?: string;
   now?: () => Date;
+  /** The runtime's seal key (`TONOMAN_SEAL_KEY`). Without it a job cannot bring MCP servers: their headers could not be kept safely. */
+  sealKey?: string;
 }
 
 /** Checks `TONOMAN_TRACE_URL_TEMPLATE`: https (http only for localhost), one `{id}`, and a valid address. Throws, so a bad value stops the start. */
@@ -148,6 +152,7 @@ export function createJobRoutes(db: Pool, o: ViewOptions = {}): Route {
       const row = await load(db, ctx.poolId, id);
       if (!row) return err(404, "not_found", "no such job");
       await cancelWork(db, row.w_id);
+      await db.query("DELETE FROM job_secret WHERE job_id = (SELECT ref_id FROM work WHERE id = $1)", [row.w_id]); // the job is over: its sealed headers go
       return { status: 200, body: jobView((await load(db, ctx.poolId, id))!, o) };
     }
     if (req.method === "GET" && !cancel) {
@@ -185,6 +190,14 @@ async function create(db: Pool, poolId: string, body: unknown, o: ViewOptions): 
     if (!Number.isInteger(b.timeoutSeconds) || (b.timeoutSeconds as number) < 1 || (b.timeoutSeconds as number) > MAX_TIMEOUT_SECONDS) return bad(`timeoutSeconds must be a whole number from 1 to ${MAX_TIMEOUT_SECONDS}`);
     timeout = b.timeoutSeconds as number;
   }
+  // MCP servers the job brings: checked here (a plain message, never a value), and again by the worker.
+  let mcp: McpHttpServer[] | undefined;
+  if (b.mcpServers !== undefined) {
+    const checked = validateMcpServers(b.mcpServers);
+    if (!checked.ok) return bad(checked.error);
+    if (!o.sealKey) return err(503, "mcp_not_available", "this runtime has no TONOMAN_SEAL_KEY, so it cannot keep the headers of MCP servers safely");
+    mcp = checked.servers;
+  }
   if (bytes(b.input) > LIMITS.input) return err(413, "too_large", "input is larger than 256 KiB");
   if (bytes(b.resultSchema) > LIMITS.resultSchema) return err(413, "too_large", "resultSchema is larger than 32 KiB");
   if (typeof b.instructions === "string" && Buffer.byteLength(b.instructions) > LIMITS.instructions) return err(413, "too_large", "instructions is larger than 16 KiB");
@@ -194,7 +207,7 @@ async function create(db: Pool, poolId: string, body: unknown, o: ViewOptions): 
     return bad(`resultSchema is not a valid JSON Schema: ${(e as Error).message}`);
   }
 
-  const hash = createHash("sha256").update(canonical({ agent: b.agent, input: b.input, resultSchema: b.resultSchema, instructions: b.instructions ?? null, timeoutSeconds: timeout, metadata: b.metadata ?? null })).digest("hex");
+  const hash = createHash("sha256").update(canonical({ agent: b.agent, input: b.input, resultSchema: b.resultSchema, instructions: b.instructions ?? null, timeoutSeconds: timeout, metadata: b.metadata ?? null, ...(mcp ? { mcpServers: mcpIdentity(mcp) } : {}) })).digest("hex");
 
   // The same key and the same request: the same job.
   const existing = await db.query("SELECT id, request_hash FROM job WHERE pool_id = $1 AND idempotency_key = $2", [poolId, key]);
@@ -202,7 +215,9 @@ async function create(db: Pool, poolId: string, body: unknown, o: ViewOptions): 
 
   const agentConfig = await agentConfigForJobs(db, poolId, b.agent);
   if (agentConfig === undefined) return err(404, "unknown_agent", `no agent "${b.agent}" in this pool`);
-  const cfg = agentConfig as { instructions?: string; model?: string | null };
+  const cfg = agentConfig as { instructions?: string; model?: string | null; tools?: boolean };
+  // The agent's own setting still decides whether it may use tools at all. The servers of a job are its only tools.
+  if (mcp && cfg.tools !== true) return err(403, "tools_not_allowed", `the agent "${b.agent}" does not allow tools, so a job cannot bring MCP servers to it`);
 
   const jobId = randomUUID();
   const workId = randomUUID();
@@ -211,6 +226,8 @@ async function create(db: Pool, poolId: string, body: unknown, o: ViewOptions): 
     resultSchema: b.resultSchema,
     model: cfg.model ?? undefined,
     timeoutSeconds: timeout,
+    // Names and addresses only: the headers are sealed apart, and join the item at the claim.
+    ...(mcp ? { mcpServers: mcp.map((s) => ({ name: s.name, url: s.url })) } : {}),
   };
   const c = await db.connect();
   try {
@@ -222,6 +239,7 @@ async function create(db: Pool, poolId: string, body: unknown, o: ViewOptions): 
     );
     if (ins.rowCount) {
       await c.query("INSERT INTO work (id, kind, pool_id, ref_id, payload) VALUES ($1,'job',$2,$3,$4)", [workId, poolId, jobId, JSON.stringify(payload)]);
+      if (mcp) await c.query("INSERT INTO job_secret (job_id, sealed) VALUES ($1,$2)", [jobId, seal(JSON.stringify(Object.fromEntries(mcp.map((s) => [s.name, s.headers]))), o.sealKey)]);
     }
     await c.query("COMMIT");
     if (!ins.rowCount) {
@@ -290,4 +308,12 @@ export async function purgeOldJobs(db: Pool, days = KEEP_DAYS): Promise<number> 
     [days],
   );
   return r.rows[0].n;
+}
+
+/** The sealed headers of a job that has ended (a worker lost 3 times, or a result that came some other way): they are not needed any more. Returns how many it dropped. */
+export async function dropEndedJobSecrets(db: Pool): Promise<number> {
+  const r = await db.query(
+    `DELETE FROM job_secret WHERE job_id IN (SELECT j.id FROM job j JOIN work w ON w.id = j.work_id WHERE w.state IN ('done','failed','cancelled')) RETURNING job_id`,
+  );
+  return r.rowCount ?? 0;
 }

@@ -5,6 +5,7 @@ import * as http from "node:http";
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { issueToken } from "../gateway/gateway";
+import { unseal } from "../cloud/seal";
 import { mintTurnToken, TURN_TIMEOUT_SECONDS, TURN_TOKEN_GRACE_SECONDS } from "../turntoken";
 import { claimNext, endTurn, enqueueMessage, ConversationIdTaken } from "../queue/conversation";
 import { startSkillRun } from "../queue/skillruns";
@@ -15,6 +16,17 @@ import { endSkillRun } from "../queue/schedules";
 import { releaseWork, heartbeatWork, finishWork, getWork } from "../queue/work";
 import { rosterAgents, rosterVersion } from "../db/agents";
 import { rosterTag } from "../worker/rosterrow";
+
+/** The servers of a job with their headers, unsealed. A job whose secret is gone (it ended) has no headers: the server then refuses the call. Never throws, never logs. */
+async function withHeaders(db: Pool, workId: string, servers: { name: string; url: string }[], sealKey: string): Promise<{ name: string; url: string; headers: Record<string, string> }[]> {
+  try {
+    const row = (await db.query("SELECT s.sealed FROM job_secret s JOIN work w ON w.ref_id = s.job_id WHERE w.id = $1", [workId])).rows[0];
+    const byName = row ? (JSON.parse(unseal(row.sealed as Buffer, sealKey)) as Record<string, Record<string, string>>) : {};
+    return servers.map((s) => ({ ...s, headers: byName[s.name] ?? {} }));
+  } catch {
+    return servers.map((s) => ({ ...s, headers: {} }));
+  }
+}
 
 /** The `wait` of a long poll: a whole number of seconds from 0 to 30, 0 when there is none. `null` for anything else. */
 export function parseWait(url: URL): number | null {
@@ -57,6 +69,8 @@ export interface ApiOptions {
   turnEnds?: { end(poolId: string, workId: string): Promise<void> };
   /** Resolves the `registry:` refs of the pool's Cloud agents, for the roster (cloud/refs.ts). Without it, the roster has no values. */
   registryRefs?: { resolve(poolId: string, rows: { id: string; source?: string; config: unknown }[]): Promise<Map<string, { botToken?: string; appToken?: string }>> };
+  /** The runtime's seal key. With it, a claimed job that brings MCP servers carries their headers (unsealed for that claim only). */
+  sealKey?: string;
   /** Signs the gateway token that a claimed work item carries. Without it, no token is added. */
   gatewaySecret?: string;
   /** The model the gateway forwards by default (TONOMAN_DEFAULT_MODEL). A turn item carries it: the agent's own model may be an alias. */
@@ -135,6 +149,10 @@ export function createApi(opts: ApiOptions): http.Server {
         if (w) {
           const forTurn = w.kind === "turn" && opts.defaultModel ? { model: opts.defaultModel } : {};
           let payload = opts.gatewaySecret ? { ...forTurn, ...(w.payload as object), gatewayToken: issueToken(opts.gatewaySecret, w.id) } : w.payload;
+          // A job that brings MCP servers: its headers were sealed apart. They join this claim only (never the work row, never a log), and a claim again gets them again.
+          if (w.kind === "job" && opts.sealKey && (w.payload as { mcpServers?: unknown[] }).mcpServers?.length) {
+            payload = { ...(payload as object), mcpServers: await withHeaders(db, w.id, (w.payload as { mcpServers: { name: string; url: string }[] }).mcpServers, opts.sealKey) };
+          }
           // A turn or a skill run shows Cloud's API a token for this one work item, this agent and this person (turntoken.ts). Nothing is stored for it.
           if (opts.turnKey && (w.kind === "turn" || w.kind === "skill_run")) {
             const p = w.payload as { agent?: string; agentId?: string; user?: string };
@@ -175,6 +193,7 @@ export function createApi(opts: ApiOptions): http.Server {
       if (b.state !== "done" && b.state !== "cancelled" && b.state !== "failed") return err(400, "bad_request", "state must be done, cancelled or failed");
       const ok = await finishWork(db, id, workerId, { state: b.state, result: b.result, usage: b.usage, error: b.error });
       if (ok && w.kind === "skill_run") await endSkillRun(db, id, b.state);
+      if (ok && w.kind === "job") await db.query("DELETE FROM job_secret WHERE job_id = $1", [w.refId]); // the job is over: its sealed headers go
       if (ok && w.kind === "turn") await endTurn(db, id, { state: b.state, partial: (b as { partial?: string }).partial, error: b.error });
       if (ok && (w.kind === "turn" || w.kind === "skill_run")) void opts.turnEnds?.end(poolId, id);
       return ok ? json(200, { ok: true }) : err(409, "lease_lost", "this worker no longer owns the item");

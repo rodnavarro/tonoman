@@ -316,6 +316,10 @@ export class Runner implements TurnRunner {
     // six times on one meeting. Connectors are already out (strict-mcp).
     if (req.lean) {
       args.push("--tools", "");
+    } else if (req.mcpOnly) {
+      // A job that brings its own MCP servers: those are its tools, and the CLI has none of its own (`--tools ""`). The servers come from the file
+      // (`--mcp-config` below) and no other (`--strict-mcp-config` above); the values it holds are never on this command line.
+      args.push("--tools", "");
     } else {
       // Drop tools this agent never uses, so their schemas leave the context floor (claude-code-only),
       // and ALWAYS keep the file tools out of brains, credentials and other people's histories —

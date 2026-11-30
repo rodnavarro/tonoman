@@ -173,13 +173,25 @@ An app in the same install starts a job and reads its result. Nothing calls the 
 - `input`: any JSON value. The model gets it as JSON. Required.
 - `resultSchema`: a JSON Schema (draft 2020-12). The result must match it. Required.
 - `idempotencyKey`: 1–200 characters, unique per pool. Required.
-- `instructions`, `timeoutSeconds` (default 300, maximum 900), `metadata`: optional.
+- `instructions`, `timeoutSeconds` (default 300, maximum 900), `metadata`, `mcpServers`: optional. See "MCP servers of a job" below.
 
 **Answers:**
 - `202 {"id": "<job id>", "state": "queued", "createdAt": "<ISO time>"}`: a new job.
 - `200`, with the same body as `GET /v1/jobs/:id`: a job with this key already exists, and the request is the same. It does not run again.
 - `409 {"error": {"code": "idempotency_conflict", ...}}`: the key exists with a different request.
-- `400` (bad request, or `resultSchema` is not a valid schema), `401` (no or bad credential), `404` (`unknown_agent`), `413` (`too_large`).
+- `400` (bad request, or `resultSchema` is not a valid schema), `401` (no or bad credential), `403` (`tools_not_allowed`), `404` (`unknown_agent`), `413` (`too_large`), `503` (`mcp_not_available`).
+
+#### MCP servers of a job
+A job may bring its own MCP servers (tool servers of the app) with `mcpServers`:
+```json
+"mcpServers": [{ "name": "crm", "url": "https://crm.example.com/mcp", "headers": { "Authorization": "Bearer ..." } }]
+```
+- At most 5 servers. `name`: 1–40 letters, digits, `_` or `-`, and unique in the list. `headers`: at most 5, each value 1–4096 characters on one line.
+- `url` must be `https`. `http` is allowed only for `localhost`, `127.0.0.1` and `host.containers.internal`. A url with a user name or password is refused. A url that points at a cloud metadata address (`169.254.169.254`, the whole `169.254.0.0/16` range, `metadata.google.internal`, and the same address in another notation) is refused with `400`.
+- **Tools.** The agent's config still decides. An agent that does not allow tools answers `403 tools_not_allowed`. For a job with `mcpServers`, the servers of the job are the **only** tools: the harness has no built-in tool. A job uses only the servers it brings.
+- **Harness.** The worker writes the servers into a per-run MCP config file (mode 600, in the run's own folder, never on a command line) and gives its path to Claude Code (`--mcp-config`). Codex has no equivalent: a job with `mcpServers` needs the `claude-code` harness. The worker deletes the file and its folder when the run ends (done, failed, cancelled or timed out). A worker that crashes leaves no file for long: at start it removes job folders older than one hour. A job with `mcpServers` does not run with turn users.
+- **Credentials.** The header values are stored **sealed** with `TONOMAN_SEAL_KEY`. A runtime without this key answers `503 mcp_not_available`. The values are never in `GET /v1/jobs`, the job input, the prompt, the trace, `run_events` or a log. Only the worker that claims the job gets them. The sealed value is deleted when the job ends (any end, also a cancel) and with the job.
+- **Idempotency.** The request hash covers `agent`, `input`, `resultSchema`, `instructions`, `timeoutSeconds`, `metadata`, and the **names and urls** of the servers. It does **not** cover the headers. A retry with the same key and a new token is the same request: it answers `200` with the first job, and the new token is **not** used. The first job wins. The same key with other servers (a name or a url) is `409`.
 
 ### `GET /v1/jobs/:id?wait=30`
 `wait` is 0–30 seconds. With `wait`, the answer comes when the job ends or when `wait` ends, whichever is first.
