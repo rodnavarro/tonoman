@@ -2,6 +2,7 @@
 // A fake podman (itself a PowerShell script) records what it is asked to do and keeps a little state. Needs PowerShell 7 (`pwsh`).
 import { spawn, spawnSync } from "node:child_process";
 import * as path from "node:path";
+import { describe, it, expect } from "vitest";
 import { defineTonomanctlSuite } from "./tonomanctl-v2.suite";
 
 const SCRIPT = path.resolve(__dirname, "../build/tonomanctl/tonomanctl-v2.ps1");
@@ -101,4 +102,17 @@ defineTonomanctlSuite({
       const timer = setTimeout(() => child.kill(), 90_000);
       child.on("close", (status) => (clearTimeout(timer), resolve({ status, stdout, stderr })));
     }),
+});
+
+// Windows PowerShell 5.1 is the one that comes with Windows, and a person may run the script with it. It must stop with a plain message, not a stack trace.
+const haveWindowsPowerShell = process.platform === "win32" && !spawnSync("powershell.exe", ["-NoProfile", "-Command", "exit 0"], { windowsHide: true }).error;
+describe.skipIf(!haveWindowsPowerShell)("an old PowerShell", () => {
+  it("Windows PowerShell 5.1 stops at once and says to install PowerShell 7 and how, with no stack trace and nothing run", () => {
+    const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", SCRIPT, "status"], { windowsHide: true, encoding: "utf8", env: { ...process.env, PODMAN: "podman-that-is-not-here" } });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("PowerShell 7");
+    expect(r.stderr).toContain("winget install Microsoft.PowerShell");
+    expect(r.stderr).not.toMatch(/at <ScriptBlock>|CategoryInfo|FullyQualifiedErrorId/);
+    expect(r.stderr).not.toContain("podman is not installed"); // it stopped before it did anything
+  });
 });

@@ -17,6 +17,12 @@ param(
   [switch] $NoUp,
   [switch] $PurgeData
 )
+# Windows PowerShell 5.1 comes with Windows and a person may run this file with it. It stops here with a plain message. (A "#Requires -Version 7.0" line would stop it too,
+# but with PowerShell's own text, which does not say how to get version 7.)
+if ($PSVersionTable.PSVersion.Major -lt 7) {
+  [Console]::Error.WriteLine("tonomanctl: this needs PowerShell 7 or newer (this is PowerShell $($PSVersionTable.PSVersion)). Install it with: winget install Microsoft.PowerShell - then run this again with 'pwsh', not 'powershell'.")
+  exit 1
+}
 $ErrorActionPreference = "Stop"
 $TonomanHome = if ($env:TONOMAN_HOME) { $env:TONOMAN_HOME } else { Join-Path $HOME ".tonoman" }
 $Dir = Join-Path $TonomanHome "runtime"
