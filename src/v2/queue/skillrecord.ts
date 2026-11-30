@@ -28,8 +28,9 @@ const SECRET_SHAPES = [
   /xox[abpr]-[A-Za-z0-9-]{8,}/,
   /xapp-[A-Za-z0-9-]{8,}/,
   /sk-ant-[A-Za-z0-9_-]{8,}/,
-  // A bearer token has a digit in it. The word "Bearer" in prose, followed by a long hyphenated word, is not one.
-  /\bBearer\s+(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{16,}/i,
+  // "Bearer" and a run of 20 or more token characters, digit or not. Prose has a hyphen or a space inside such a run
+  // ("Bearer credentials-token-format"), so a run that continues into a hyphen is not taken.
+  /\bBearer\s+[A-Za-z0-9._~+/=]{20,}(?![A-Za-z0-9._~+/=-])/i,
   /\btpc_[A-Za-z0-9]{16,}/,
   /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/,
   /aws_?secret_?access_?key["'\s:=]+[A-Za-z0-9/+=]{40}/i,
