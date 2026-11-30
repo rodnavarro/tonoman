@@ -7,6 +7,7 @@ import { makeTestDb, type TestDb } from "../db/testdb";
 import { createApi, hashToken } from "../api/server";
 import { seal } from "./seal";
 import { RegistryRefs } from "./refs";
+import { rosterTag } from "../worker/rosterrow";
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
@@ -209,14 +210,48 @@ describe("GET /v1/roster with values", () => {
     expect((await r.json()).agents[0].resolved).toBeUndefined();
   });
 
-  it("a request with the version it already has gets 304 and no values (nothing to hand over)", async () => {
+  it("a worker that has the version AND the values gets 304; a worker that sends no tag, or an old one, gets the full answer when there are values", async () => {
     await addAgent("p1", "g1");
-    const cloud = await fakeCloud({ "g1|registry:slack.bot-token:g1": BOT });
+    const cloud = await fakeCloud({ "g1|registry:slack.bot-token:g1": BOT, "g1|registry:slack.app-token:g1": APP });
     await start(cloud.url);
-    const v = (await (await roster()).json()).version;
-    const calls = cloud.calls.length;
-    const r = await fetch(base + `/v1/roster?since=${v}`, { headers: { authorization: "Bearer w1" } });
-    expect(r.status).toBe(304);
-    expect(cloud.calls.length).toBe(calls);
+    const first = await (await roster()).json();
+    const tag = rosterTag(first.agents);
+    expect(tag).toMatch(/^[0-9a-f]{16}$/);
+    const ask = (q: string) => fetch(base + `/v1/roster?${q}`, { headers: { authorization: "Bearer w1" } });
+    expect((await ask(`since=${first.version}&tag=${tag}`)).status).toBe(304);
+    expect((await ask(`since=${first.version}`)).status).toBe(200); // no tag: the worker may hold old values
+    expect((await ask(`since=${first.version}&tag=0000000000000000`)).status).toBe(200);
+  });
+
+  it("a rotated token is handed over: the version did not change, the values did, so the answer is 200 with the new values and a new tag (cloud#422)", async () => {
+    await addAgent("p1", "g1");
+    const values: Record<string, string | null> = { "g1|registry:slack.bot-token:g1": BOT, "g1|registry:slack.app-token:g1": APP };
+    const cloud = await fakeCloud(values);
+    let now = 1_000_000;
+    const registryRefs = new RegistryRefs(t.pool, { sealKey: SEAL, cloudUrl: cloud.url, now: () => now, ttlMs: 60_000 });
+    api = createApi({ db: t.pool, registryRefs });
+    await new Promise<void>((r) => api.listen(0, "127.0.0.1", r));
+    base = `http://127.0.0.1:${(api.address() as AddressInfo).port}`;
+    const first = await (await roster()).json();
+    const tag = rosterTag(first.agents);
+    values["g1|registry:slack.bot-token:g1"] = "xoxb-SECRET-ROTATED-0003"; // Cloud rotates the token
+    const ask = () => fetch(base + `/v1/roster?since=${first.version}&tag=${tag}`, { headers: { authorization: "Bearer w1" } });
+    expect((await ask()).status).toBe(304); // still inside the time a value is kept
+    now += 61_000;
+    const r = await ask();
+    expect(r.status).toBe(200);
+    const body = await r.json();
+    expect(body.version).toBe(first.version);
+    expect(body.agents[0].resolved.botToken).toBe("xoxb-SECRET-ROTATED-0003");
+    expect(rosterTag(body.agents)).not.toBe(tag);
+  });
+
+  it("a roster with no registry refs has an empty tag, and since alone gives 304 as before", async () => {
+    await addAgent("p1", "m1", { botTokenRef: "slack-a:BOT", appTokenRef: "slack-a:APP" });
+    const cloud = await fakeCloud({});
+    await start(cloud.url);
+    const first = await (await roster()).json();
+    expect(rosterTag(first.agents)).toBe("");
+    expect((await fetch(base + `/v1/roster?since=${first.version}`, { headers: { authorization: "Bearer w1" } })).status).toBe(304);
   });
 });
