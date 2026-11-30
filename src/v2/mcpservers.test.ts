@@ -87,10 +87,14 @@ describe("TONOMAN_JOB_MCP_ALLOWED_HOSTS: the operator widens http for exact host
 
 describe("connect time: what a name resolves to (cloud#429)", () => {
   it("isRefusedAddress: the metadata address and the whole link-local range, in every notation of the address a resolver gives", () => {
-    for (const a of ["169.254.169.254", "169.254.0.1", "169.254.255.255", "100.100.100.200", "::ffff:169.254.169.254", "::ffff:a9fe:a9fe", "::FFFF:A9FE:A9FE", "fd00:ec2::254", "FD00:EC2:0:0:0:0:0:254", "fe80::1", "febf::1", "[fe80::1]", "::ffff:100.100.100.200", "::ffff:6464:64c8"]) {
+    for (const a of ["169.254.169.254", "169.254.0.1", "169.254.255.255", "100.100.100.200", "::ffff:169.254.169.254", "::ffff:a9fe:a9fe", "::FFFF:A9FE:A9FE", "fd00:ec2::254", "FD00:EC2:0:0:0:0:0:254", "fe80::1", "febf::1", "[fe80::1]", "::ffff:100.100.100.200", "::ffff:6464:64c8",
+      // NAT64 (64:ff9b::/96) and the old IPv4-compatible form carry an IPv4 address in their last 32 bits; so does 6to4 (2002::/16) in the next 32
+      "64:ff9b::a9fe:a9fe", "64:FF9B::A9FE:A9FE", "64:ff9b:0:0:0:0:a9fe:a9fe", "64:ff9b::169.254.169.254", "64:ff9b::6464:64c8", "64:ff9b::a9fe:aa02", "64:ff9b::100.100.100.200",
+      "::a9fe:a9fe", "::A9FE:A9FE", "::169.254.169.254", "0:0:0:0:0:0:a9fe:a9fe", "0000:0000:0000:0000:0000:0000:a9fe:a9fe", "::6464:64c8", "2002:a9fe:a9fe::1", "2002:A9FE:AA02:0:0:0:0:1"]) {
       expect(isRefusedAddress(a), a).toBe(true);
     }
-    for (const a of ["93.184.216.34", "10.0.0.5", "127.0.0.1", "192.168.1.1", "169.253.1.1", "169.255.1.1", "::1", "2606:4700::1111", "fec0::1", "::ffff:10.0.0.5", "fd00:ec3::254", "not an address"]) {
+    for (const a of ["93.184.216.34", "10.0.0.5", "127.0.0.1", "192.168.1.1", "169.253.1.1", "169.255.1.1", "::1", "2606:4700::1111", "fec0::1", "::ffff:10.0.0.5", "fd00:ec3::254", "not an address", "64:ff9b::5db8:d822", "64:ff9b::a00:5", "::a00:5", "::", "2002:5db8:d822::1",
+      "64:ff9b:1::a9fe:a9fe" /* the local-use NAT64 prefix is a /48, not the /96 that a gateway uses for the public one: not the form of this rule */])  {
       expect(isRefusedAddress(a), a).toBe(false);
     }
   });
