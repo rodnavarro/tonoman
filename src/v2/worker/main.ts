@@ -23,7 +23,7 @@ export function makeHandler(deps: JobDeps, turns?: TurnRuntime & SkillRuntime): 
     if (item.kind === "skill_run" && turns) return runSkillItem(turns, item, ctx);
     if ((item.kind === "turn" || item.kind === "notice") && turns) {
       try {
-        return await runTurnItem(turns, item, ctx);
+        return await runTurnItem(turns, item, ctx, { inference: deps.inference, apiUrl: deps.apiUrl });
       } catch (e) {
         return { state: ctx.signal.aborted ? "cancelled" : "failed", error: `harness_error: ${(e as Error).message}` };
       }
@@ -69,7 +69,7 @@ export async function runWorkerV2(env: NodeJS.ProcessEnv = process.env): Promise
   const client = new ApiClient(apiUrl, token);
   // The turn runtime is made at the first turn, so a worker that only runs jobs never loads the v1 turn code.
   let made: Promise<TurnRuntime & SkillRuntime> | undefined;
-  const lazy = (): Promise<TurnRuntime & SkillRuntime> => (made ??= import("./runtime").then((m) => m.createTurnRuntime(client, ac.signal, (l) => process.stderr.write(`worker: ${l}\n`))));
+  const lazy = (): Promise<TurnRuntime & SkillRuntime> => (made ??= import("./runtime").then((m) => m.createTurnRuntime(client, ac.signal, (l) => process.stderr.write(`worker: ${l}\n`), { inference })));
   const turns: TurnRuntime & SkillRuntime = {
     admit: async (a, e) => (await lazy()).admit(a, e),
     runTurn: async (i, k) => (await lazy()).runTurn(i, k),

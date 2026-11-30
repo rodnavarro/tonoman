@@ -42,7 +42,7 @@ export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void
     gateway = createGateway({ secret, bedrock, anthropic });
   }
 
-  const srv = createApi({ db, gateway, gatewaySecret: secret, extraRoutes: [createJobRoutes(db), createRunRoutes(db)] });
+  const srv = createApi({ db, gateway, gatewaySecret: secret, defaultModel: env.TONOMAN_DEFAULT_MODEL || undefined, extraRoutes: [createJobRoutes(db), createRunRoutes(db)] });
   // Jobs and their results are kept for 7 days.
   const purge = () => void purgeOldJobs(db).catch((e) => process.stderr.write(`purge failed: ${e}\n`));
   purge();

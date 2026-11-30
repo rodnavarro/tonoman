@@ -2,6 +2,7 @@
 //   roster -> Config -> wire() -> buildTurnDeps() -> makeActivities()
 // `buildTurnDeps` is the same function v1's `run()` calls. Only the hooks that were Temporal's differ.
 import { AsyncLocalStorage } from "node:async_hooks";
+import { currentHarnessEnv } from "../../harness/turnharnessenv";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -52,7 +53,7 @@ export interface RosterRow {
  *  - "file": the standalone file. `config.config` is the AgentConfig, and the row id is the agent's name. A file agent with no
  *    `config.config` is job-only and is left out.
  */
-export function configFromRoster(agents: RosterRow[], o: { identityFile?: (name: string, text: string) => string | undefined; log?: (s: string) => void } = {}): Config {
+export function configFromRoster(agents: RosterRow[], o: { identityFile?: (name: string, text: string) => string | undefined; log?: (s: string) => void; gateway?: boolean } = {}): Config {
   const out: AgentConfig[] = [];
   for (const row of agents) {
     if ((row.source ?? "file") === "cloud") {
@@ -63,7 +64,10 @@ export function configFromRoster(agents: RosterRow[], o: { identityFile?: (name:
         continue;
       }
       const identityFile = entry.identity ? o.identityFile?.(agentLocalName(entry), entry.identity) : undefined;
-      out.push(agentConfigFromRegistry(entry, { botToken: "", appToken: entry.channel === "teams" ? (entry.externalAppId ?? "") : "", identityFile }));
+      const made = agentConfigFromRegistry(entry, { botToken: "", appToken: entry.channel === "teams" ? (entry.externalAppId ?? "") : "", identityFile });
+      // Through the gateway the credential is the gateway's, set by the operator (TONOMAN_INFERENCE). No person or agent
+      // login is needed, so the login gate has nothing to ask. A per-person agent then bills the platform's gateway credential.
+      out.push(o.gateway ? { ...made, inference_mode: "shared", auth_state: "ok" } : made);
     } else if (row.config && typeof row.config.config === "object" && row.config.config) {
       out.push({ ...(row.config.config as object), name: row.id } as AgentConfig);
     }
@@ -97,7 +101,9 @@ interface Built {
   plane?: Awaited<ReturnType<typeof startSkillPlane>>;
 }
 
-export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, log: (s: string) => void = () => {}): Promise<TurnRuntime & SkillRuntime> {
+export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, log: (s: string) => void = () => {}, how: { inference?: string } = {}): Promise<TurnRuntime & SkillRuntime> {
+  /** The operator chose the gateway (bedrock or anthropic) for this runtime. */
+  const gateway = !!how.inference && how.inference !== "subscription";
   /** What the queue says about the session of the turn that is running. */
   const sessions = new AsyncLocalStorage<{ key: string; resume: boolean }>();
   /** The trace of the turn that is running. */
@@ -109,7 +115,7 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     const roster = await client.roster();
     if (!roster) throw new Error("the roster did not answer");
     const identityDir = process.env.TONOMAN_IDENTITY_DIR ?? path.join(process.env.TONOMAN_STATE_ROOT ?? path.join(os.homedir(), ".tonoman"), "identity");
-    const cfg = configFromRoster(roster.agents, { identityFile: writeIdentityFile(identityDir, log), log });
+    const cfg = configFromRoster(roster.agents, { identityFile: writeIdentityFile(identityDir, log), log, gateway });
     const only = new Set<string>();
     // The Hub chat is a channel of the v2 runtime only. Its replies are events of the turn's recorder.
     const hub = new HubConnector();
@@ -169,6 +175,9 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       if (!a) return a;
       return { ...a, run: (...args: Parameters<typeof a.run>) => {
         const t = traces.getStore();
+        // Through the gateway the model is the one the gateway forwards (a Bedrock id), not the agent's alias ("sonnet").
+        const gw = currentHarnessEnv()?.ANTHROPIC_MODEL;
+        if (gw) args = [{ ...args[0], model: gw }, ...args.slice(1)] as typeof args;
         const run = a.run(...args);
         return t ? traced(run, t.rec, t.tools, t.state, args[0].prompt, args[0].model) : run;
       } };

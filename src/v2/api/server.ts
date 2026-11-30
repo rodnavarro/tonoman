@@ -48,6 +48,8 @@ export interface ApiOptions {
   gateway?: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<boolean>;
   /** Signs the gateway token that a claimed work item carries. Without it, no token is added. */
   gatewaySecret?: string;
+  /** The model the gateway forwards by default (TONOMAN_DEFAULT_MODEL). A turn item carries it: the agent's own model may be an alias. */
+  defaultModel?: string;
   /** How long a new claim holds an item before the first heartbeat (default `CLAIM_LEASE_SECONDS`). For tests. */
   claimLeaseSeconds?: number;
 }
@@ -120,7 +122,8 @@ export function createApi(opts: ApiOptions): http.Server {
           return json(204);
         }
         if (w) {
-          const payload = opts.gatewaySecret ? { ...(w.payload as object), gatewayToken: issueToken(opts.gatewaySecret, w.id) } : w.payload;
+          const forTurn = w.kind === "turn" && opts.defaultModel ? { model: opts.defaultModel } : {};
+          const payload = opts.gatewaySecret ? { ...forTurn, ...(w.payload as object), gatewayToken: issueToken(opts.gatewaySecret, w.id) } : w.payload;
           return json(200, { id: w.id, kind: w.kind, attempt: w.attempt, lease_until: w.leaseUntil, payload });
         }
         if (ac.signal.aborted || res.destroyed || Date.now() >= end) return json(204);
