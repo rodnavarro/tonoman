@@ -52,6 +52,7 @@ describe("a job with MCP servers", () => {
       expect(seen!.dirMode & 0o077).toBe(0); // only the worker's user can read the folder
     }
     expect(opts).toMatchObject({ mcpServers: true }); // the runner is made for an agentic loop, not one turn
+    expect(seen!.req.mcpServerNames).toEqual(["crm", "docs"]); // the harness is told which servers must be there
   });
 
   it("the file is written with mode 600 and \"wx\" (it must not exist yet): checked on the call, so it holds on every platform", async () => {

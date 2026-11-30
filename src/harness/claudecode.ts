@@ -170,22 +170,31 @@ async function moveMissing(from: string, to: string): Promise<void> {
  * turn-runner injects it via --append-system-prompt-file <identity>/AGENTS.md (A2). */
 export const IDENTITY_HOME = "/root/agent";
 
-/** A server that an MCP-only run needs and cannot use: not connected, or connected with no tool. Names only: never an address or a header. */
+/** A server that an MCP-only run needs and cannot use. Names only: never an address or a header. */
 export interface McpProblem {
   name: string;
-  why: "not_connected" | "no_tools";
+  /** not_connected: it did not connect. no_tools: it connected and listed no tool. missing: the harness did not report it at all. */
+  why: "not_connected" | "no_tools" | "missing";
 }
+
+const WHY: Record<McpProblem["why"], string> = {
+  not_connected: "could not be reached",
+  no_tools: "connected but listed no tools",
+  missing: "was not reported by the harness",
+};
 
 /** The failure of an MCP-only run whose servers are not all usable. The run was stopped before the model was asked. */
 export class McpServerUnavailable extends Error {
   constructor(readonly problems: McpProblem[]) {
-    super(problems.map((p) => (p.why === "not_connected" ? `the MCP server "${p.name}" could not be reached` : `the MCP server "${p.name}" connected but listed no tools`)).join("; "));
+    super(problems.map((p) => `the MCP server "${p.name}" ${WHY[p.why]}`).join("; "));
   }
 }
 
-/** PURE: what Claude Code's `system init` line says about its MCP servers. Null for any other line. [] when every server is connected and listed a tool.
- *  Each server is `connected` or not; a tool of a server is named `mcp__<server>__<tool>`. */
-export function mcpServerProblems(line: string): McpProblem[] | null {
+/** PURE: what Claude Code's `system init` line says about its MCP servers. Null for any other line. [] when every server is usable.
+ *  `expected` is the names of the servers the job brought: each must be in the list, so a harness that does not report one at all does not look fine.
+ *  A tool of a server is named `mcp__<server>__<tool>`; a name may hold `__` itself, so a tool belongs to the LONGEST listed server name it starts with
+ *  (the tools of `a__b` are not tools of `a`). */
+export function mcpServerProblems(line: string, expected?: string[]): McpProblem[] | null {
   let l: { type?: string; subtype?: string; tools?: unknown; mcp_servers?: unknown };
   try {
     l = JSON.parse(line);
@@ -193,12 +202,15 @@ export function mcpServerProblems(line: string): McpProblem[] | null {
     return null;
   }
   if (!l || l.type !== "system" || l.subtype !== "init") return null;
-  const tools = Array.isArray(l.tools) ? l.tools.filter((t): t is string => typeof t === "string") : [];
+  const listed = (Array.isArray(l.mcp_servers) ? (l.mcp_servers as { name?: unknown; status?: unknown }[]) : []).filter((s): s is { name: string; status?: unknown } => !!s && typeof s.name === "string");
+  const names = [...new Set([...listed.map((s) => s.name), ...(expected ?? [])])];
+  const owner = (tool: string): string | undefined => names.filter((n) => tool.startsWith(`mcp__${n}__`)).sort((x, y) => y.length - x.length)[0];
+  const withTools = new Set((Array.isArray(l.tools) ? l.tools : []).filter((t): t is string => typeof t === "string").map(owner));
   const out: McpProblem[] = [];
-  for (const s of Array.isArray(l.mcp_servers) ? (l.mcp_servers as { name?: unknown; status?: unknown }[]) : []) {
-    if (!s || typeof s.name !== "string") continue;
+  for (const name of expected ?? []) if (!listed.some((s) => s.name === name)) out.push({ name, why: "missing" });
+  for (const s of listed) {
     if (s.status !== "connected") out.push({ name: s.name, why: "not_connected" });
-    else if (!tools.some((t) => t.startsWith(`mcp__${s.name}__`))) out.push({ name: s.name, why: "no_tools" });
+    else if (!withTools.has(s.name)) out.push({ name: s.name, why: "no_tools" });
   }
   return out;
 }
@@ -538,7 +550,7 @@ export class Runner implements TurnRunner {
         observeLine(tap, line);
         // A run that is only its MCP servers (a job that brought them) without one of them would answer with no tools, and the answer would look right. Stop it here.
         if (req.mcpOnly) {
-          const bad = mcpServerProblems(line);
+          const bad = mcpServerProblems(line, req.mcpServerNames);
           if (bad?.length) {
             sawResult = true;
             stopAll(child, grouped);
