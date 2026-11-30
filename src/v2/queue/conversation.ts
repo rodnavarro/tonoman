@@ -86,7 +86,7 @@ export async function enqueueMessage(db: Pool, m: NewMessage): Promise<Enqueued>
     // or add to it. For another pool nothing is written, and nothing after this line runs: no message, no `/stop`.
     const up = await c.query(
       `INSERT INTO conversation (id, agent_id, pool_id, channel, channel_ref) VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (id) DO UPDATE SET agent_id = excluded.agent_id, channel = excluded.channel,
+       ON CONFLICT (id) DO UPDATE SET agent_id = excluded.agent_id, channel = COALESCE(conversation.channel, excluded.channel),
          channel_ref = COALESCE(excluded.channel_ref, conversation.channel_ref)
        WHERE conversation.pool_id = excluded.pool_id
        RETURNING id`,

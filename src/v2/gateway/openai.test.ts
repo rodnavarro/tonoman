@@ -442,3 +442,99 @@ describe("real request shapes, sent as raw bytes (a client library would clean t
     expect(await raw(gw, `${base}/chat/completions`)).toMatch(/ 200 /); // the plain path still works
   });
 });
+
+describe("the upstream key does not come back in any shape of answer", () => {
+  const KEY = "up-KEY-0123456789abcdef";
+  const b64 = Buffer.from(KEY).toString("base64");
+  /** An upstream that sends its answer in pieces, with a pause between them (so the pieces are separate chunks). */
+  async function pieces(parts: string[], type: string, status = 200) {
+    const s = createServer((req, res) => {
+      req.resume();
+      req.on("end", async () => {
+        res.writeHead(status, { "content-type": type });
+        for (const p of parts) {
+          res.write(p);
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        res.end();
+      });
+    });
+    servers.push(s);
+    await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+    return `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
+  }
+  const get = async (url: string, path = "chat/completions") => {
+    const gw = await gateway({ upstreams: { gemma: { url, key: KEY } } });
+    const r = await fetch(`${gw}/v1/llm/openai/gemma/${path}`, { method: "POST", headers: { ...json, ...tok() }, body: "{}" });
+    return { status: r.status, text: await r.text() };
+  };
+  const clean = (t: string) => {
+    for (const f of [KEY, encodeURIComponent(KEY), b64]) expect(t).not.toContain(f);
+  };
+
+  it("(a) a 200 text answer that echoes the key, plain or URL-encoded", async () => {
+    const r = await get(await pieces([`you sent Bearer ${KEY} and Bearer%20${encodeURIComponent(KEY)} and ${b64} ok`], "text/plain"));
+    expect(r.status).toBe(200);
+    clean(r.text);
+    expect(r.text).toContain("you sent Bearer [removed]");
+    expect(r.text).toContain(" ok");
+  });
+
+  it("(b) a stream with the key in the middle of a chunk, split across two chunks, split in three, and at the very end", async () => {
+    const cut = (n: number) => [KEY.slice(0, n), KEY.slice(n)];
+    const [a1, a2] = cut(9);
+    const r = await get(await pieces([`data: one\n\ndata: ${a1}`, `${a2}\n\ndata: two ${KEY.slice(0, 5)}`, KEY.slice(5, 14), `${KEY.slice(14)} three\n\ndata: ${KEY}`], "text/event-stream"));
+    clean(r.text);
+    expect(r.text).toBe("data: one\n\ndata: [removed]\n\ndata: two [removed] three\n\ndata: [removed]");
+  });
+
+  it("(b) a stream with no key passes through byte for byte, and the first piece is not held back for long", async () => {
+    const parts = ["data: a\n\n", "data: b\n\n", "data: [DONE]\n\n"];
+    const r = await get(await pieces(parts, "text/event-stream"));
+    expect(r.text).toBe(parts.join(""));
+  });
+
+  it("(b) ordinary text is not held back: a piece reaches the caller before the next one is sent", async () => {
+    const s = createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write("data: first"+String.fromCharCode(10,10));
+        setTimeout(() => res.end("data: second"+String.fromCharCode(10,10)), 600);
+      });
+    });
+    servers.push(s);
+    await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+    const gw = await gateway({ upstreams: { gemma: { url: `http://127.0.0.1:${(s.address() as AddressInfo).port}`, key: KEY } } });
+    const t0 = Date.now();
+    const r = await fetch(`${gw}/v1/llm/openai/gemma/chat/completions`, { method: "POST", headers: { ...json, ...tok() }, body: "{}" });
+    const reader = r.body!.getReader();
+    const first = new TextDecoder().decode((await reader.read()).value);
+    expect(first).toBe("data: first"+String.fromCharCode(10,10));
+    expect(Date.now() - t0).toBeLessThan(450);
+    while (!(await reader.read()).done);
+  });
+
+  it("(c) a JSON answer that writes the key with unicode escapes is scrubbed after the escapes are read", async () => {
+    const esc = [...KEY].map((c) => String.fromCharCode(92) + "u" + c.charCodeAt(0).toString(16).padStart(4, "0")).join("");
+    const r = await get(await pieces([`{"echo":"Bearer ${esc}","ok":true,"nested":{"k":["${esc}"]}}`], "application/json"));
+    clean(r.text);
+    const body = JSON.parse(r.text);
+    expect(body.ok).toBe(true);
+    expect(body.echo).toBe("Bearer [removed]");
+    expect(body.nested.k[0]).toBe("[removed]");
+  });
+
+  it("(c) a JSON answer that does not parse is scrubbed as text", async () => {
+    const r = await get(await pieces([`{"echo": "${KEY}", broken`], "application/json"));
+    clean(r.text);
+  });
+
+  it("(iii) an error status with a text body is replaced by a fixed text, with the status kept", async () => {
+    const r = await get(await pieces([`internal error near Bearer ${KEY}`], "text/plain", 500));
+    expect(r.status).toBe(500);
+    clean(r.text);
+    expect(JSON.parse(r.text).error.code).toBe("upstream_error");
+    expect(r.text).not.toContain("internal error");
+  });
+});

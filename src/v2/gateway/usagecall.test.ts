@@ -110,6 +110,41 @@ describe("a Bedrock stream through the gateway", () => {
   });
 });
 
+describe("a caller that goes away", () => {
+  it("is recorded as 499, with the tokens read until then, on the Bedrock route and on the Anthropic route", async () => {
+    // An upstream that sends the start of an answer and then waits for ever.
+    const hang = async (first: Buffer | string, type: string) => {
+      const s = createServer((req, res) => {
+        req.resume();
+        req.on("end", () => {
+          res.writeHead(200, { "content-type": type });
+          res.write(first);
+        });
+      });
+      servers.push(s);
+      await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+      return `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
+    };
+    const sse = "event: message_start" + String.fromCharCode(10) + "data: " + JSON.stringify({ type: "message_start", message: { usage: { input_tokens: 7, output_tokens: 1 } } }) + String.fromCharCode(10, 10);
+    for (const [route, url, body] of [
+      ["bedrock", await hang(start({ input_tokens: 7, output_tokens: 1 }), "application/vnd.amazon.eventstream"), "{}"],
+      ["anthropic", await hang(sse, "text/event-stream"), JSON.stringify({ model: "claude-haiku-4-5" })],
+    ] as const) {
+      const calls: CallRecord[] = [];
+      const gw = await gateway({ bedrock: { region: "r", credentials: creds, endpoint: url }, anthropic: { apiKey: "sk", endpoint: url }, record: async (c) => void calls.push(c) });
+      const ac = new AbortController();
+      const target = route === "bedrock" ? `${gw}/v1/llm/bedrock${PATH}` : `${gw}/v1/llm/anthropic/v1/messages`;
+      const r = await fetch(target, { method: "POST", headers: { ...tok("w"), "content-type": "application/json" }, body, signal: ac.signal });
+      await r.body!.getReader().read(); // the first piece arrived; the caller leaves
+      ac.abort();
+      await wait(() => calls.length > 0);
+      expect(calls, route).toHaveLength(1);
+      expect(calls[0].status, route).toBe(499);
+      expect(calls[0].inputTokens, route).toBe(7);
+    }
+  });
+});
+
 describe("an Anthropic stream through the gateway", () => {
   it("is recorded with its tokens and the model of the request, and the answer is the same bytes", async () => {
     const sse = (n: string, d: unknown) => `event: ${n}\ndata: ${JSON.stringify(d)}\n\n`;
