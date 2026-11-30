@@ -133,7 +133,11 @@ export function isRefusedAddress(address: string): boolean {
   if (!b) return false;
   if (b[0] === 0xfe && (b[1] & 0xc0) === 0x80) return true; // fe80::/10
   if (b[0] === 0xfd && b[1] === 0x00 && b[2] === 0x0e && b[3] === 0xc2 && b.slice(4, 14).every((x) => x === 0) && b[14] === 0x02 && b[15] === 0x54) return true; // fd00:ec2::254
-  if (b.slice(0, 10).every((x) => x === 0) && b[10] === 0xff && b[11] === 0xff) return v4(b.slice(12)); // ::ffff:a.b.c.d
+  const zero = (from: number, to: number) => b.slice(from, to).every((x) => x === 0);
+  if (zero(0, 10) && b[10] === 0xff && b[11] === 0xff) return v4(b.slice(12)); // ::ffff:a.b.c.d (IPv4-mapped)
+  if (zero(0, 12)) return v4(b.slice(12)); // ::a.b.c.d (the old IPv4-compatible form)
+  if (b[0] === 0x00 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b && zero(4, 12)) return v4(b.slice(12)); // 64:ff9b::/96 (NAT64): a gateway turns it into the IPv4 address
+  if (b[0] === 0x20 && b[1] === 0x02) return v4(b.slice(2, 6)); // 2002::/16 (6to4): the IPv4 address is in the next 32 bits
   return false;
 }
 
