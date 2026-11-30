@@ -194,11 +194,22 @@ An app in the same install starts a job and reads its result. Nothing calls the 
   "error": { "code": "schema_mismatch | timeout | model_error | harness_error | worker_lost | cancelled", "message": "text for a person" },
   "usage": { "inputTokens": 0, "outputTokens": 0, "cacheReadTokens": 0, "cacheWriteTokens": 0, "costUsd": 0 },
   "traceId": "<run id; GET /v1/runs/:traceId gives the trace>",
+  "traceUrl": "<a link to the run in the Hub, or null>",
   "metadata": {}
 }
 ```
+- `result` is kept 7 days after the job ended. After that it is `null` and the job has `"resultExpired": true`. The rest of the job is kept for 90 days (see "Retention").
+- `traceUrl` is the address of the run in the Hub. runtime-api builds it from `TONOMAN_TRACE_URL_TEMPLATE` (an https address with `{id}` where the trace id goes; Cloud gives it, an app never builds it). It is `null` when the runtime has no template, as a standalone runtime has none.
 - `error` is present only when `state` is `failed` or `cancelled`.
 - `worker_lost`: the job's worker stopped 3 times (the lease expired 3 times).
+
+A job that does not exist, or that is older than 90 days, answers `404 {"error": {"code": "unknown_or_expired", ...}}`. The app cannot tell the two apart.
+
+### `GET /v1/jobs?since=<time>&limit=<n>`
+The jobs of the caller's pool, **newest first** (then by id, descending). Each job has the fields of `GET /v1/jobs/:id` without `result` (it has `resultExpired` when that is true). The answer is `{"jobs": [...]}`.
+- `since`: an ISO time such as `2026-11-30T10:00:00Z`. Jobs created at that time or after it. Without it, the newest jobs.
+- `limit`: a whole number from 1. The default is 50. A number above 200 is 200.
+- `400` for a `since` or a `limit` that is not valid. Another pool's jobs are never in the list.
 
 ### `POST /v1/jobs/:id/cancel`
 Cancels a queued or running job. Answers the job, as `GET` does.
@@ -206,6 +217,9 @@ Cancels a queued or running job. Answers the job, as `GET` does.
 ### How a job runs
 - One harness run (Claude Code), with the agent's instructions, the request's `instructions`, the input and the schema. No tools, unless the agent's config allows them.
 - The worker checks the model's answer against `resultSchema`. An answer that is not JSON, or does not match, fails the job with `schema_mismatch`. It does not retry.
+
+### Retention
+Each hour, runtime-api first clears the result, the prompt (it holds the input) and the trace of every job that ended more than 7 days ago, and then deletes every job that ended more than 90 days ago. A job that has not ended is never cleared or deleted. `GET /v1/runs/:traceId` of a job older than 7 days has no events.
 
 ### Limits
 | What | Limit |
@@ -215,7 +229,8 @@ Cancels a queued or running job. Answers the job, as `GET` does.
 | `instructions` | 16 KiB |
 | `result` | 256 KiB |
 | `timeoutSeconds` | 300 by default, 900 at most |
-| A job and its result are kept | 7 days |
+| The result of a job, its prompt and its trace are kept | 7 days after it ended |
+| The metadata of a job (state, error, usage and cost, times, trace id, your `metadata`) is kept | 90 days after it ended; then the job is gone |
 
 ## The roster has two shapes of row
 A row of the `agent` table, and so of `GET /v1/roster`, is `{id, source, config}`. The worker reads `config` by `source` (`configFromRoster`, `src/v2/worker/runtime.ts`). This is the one place that says what each shape is.
@@ -263,6 +278,7 @@ A runtime that is not enrolled in Cloud reads its pools and agents from one JSON
 | `TONOMAN_BEDROCK_REGION` | turns on the Bedrock gateway. Credentials come from the default AWS chain (in a cluster, the pod identity). |
 | `TONOMAN_BEDROCK_MODELS` | comma-separated model or inference profile ids the gateway forwards; empty = any |
 | `TONOMAN_ANTHROPIC_API_KEY` | turns on the Anthropic gateway (for tests and API-key installs) |
+| `TONOMAN_TRACE_URL_TEMPLATE` | the address of a run in the Hub, with `{id}`; it gives a job its `traceUrl`. https (http only for localhost). Unset: `traceUrl` is `null` |
 | `TONOMAN_PRICES` | JSON of prices over the built-in ones, in dollars for a million tokens (see "Usage of a model call") |
 | `TONOMAN_BUDGET_DEFAULT` | the budget of every agent that has none of its own (see "Budgets"): JSON `{"unit": "usd", "perAgent": {"day": 5}, "perUser": {"day": 1}}` |
 | `TONOMAN_BUDGET_STATUS` | the HTTP status of a call over a budget; default 402 |
