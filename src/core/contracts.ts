@@ -122,8 +122,14 @@ export interface TurnRequest {
    *  its home, already made and proven by the worker. Absent on a self-hosted agent, which codes in a
    *  container of its own. */
   runAs?: { uid: number; home: string };
-  /** set by a runner: where it wrote those servers' configuration for this turn. */
+  /** set by a runner: where it wrote those servers' configuration for this turn. A caller may give a file it wrote itself (a job that brings its servers). */
   mcpConfigFile?: string;
+  /** The servers of `mcpConfigFile` are this run's ONLY tools: it has no built-in tool at all (no shell, no file tool, no web). It is not lean: it may take several turns. */
+  mcpOnly?: boolean;
+  /** A minimal run (a job): no settings file of the account (no CLAUDE.md, memory, skills or plugins), no skill list, no saved session, and a short fixed system prompt instead of Claude Code's own. Much smaller prompt, so a much smaller cache write (cloud#441). */
+  minimal?: boolean;
+  /** With `mcpOnly`: the names of the servers in `mcpConfigFile`. Each must be reported by the harness, connected, with a tool; if not, the run stops before the model is asked. */
+  mcpServerNames?: string[];
   /** optional: the turn's own working folder — its cwd, holding its attachments and nothing else. */
   cwd?: string;
 }

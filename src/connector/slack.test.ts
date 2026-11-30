@@ -602,3 +602,53 @@ describe("CONVO-LARGE-FILE-BY-REFERENCE — a video stays in Slack and the turn 
     expect(ref).toMatchObject({ kind: "slack-file", team: "T1", id: "FVID", name: "Clase 1.mp4", mimetype: "video/mp4" });
   });
 });
+
+describe("SlackConnector: an event of another workspace is dropped (expectedTeam)", () => {
+  const mention = (team: string | undefined, ts: string, text = "<@UBOT> hi") => ({ type: "events_api", envelope_id: "e-" + ts, payload: { ...(team ? { team_id: team } : {}), event: { type: "app_mention", channel: "C9", user: "U7", text, ts } } });
+  function withTeam(expectedTeam: string | undefined, foreign: string[]) {
+    const fetchImpl = (async (url: string) => {
+      const m = String(url).split("/").pop()!;
+      return { json: async () => (m === "apps.connections.open" ? { ok: true, url: "wss://x.invalid/l" } : m === "auth.test" ? { ok: true, user_id: "UBOT" } : { ok: true }) } as unknown as Response;
+    }) as unknown as typeof fetch;
+    return new SlackConnector({ appToken: "xapp-t", botToken: "xoxb-t", fetchImpl, socketImpl: FakeSocket as unknown as typeof WebSocket, expectedTeam, onForeignTeam: () => void foreign.push("dropped") });
+  }
+
+  it("an event of the agent's own team is delivered; one of another team is acked, dropped and counted, and the next good one still arrives", async () => {
+    const foreign: string[] = [];
+    const { envs, sock } = await collect(withTeam("T1", foreign), 1, (s) => {
+      s.push(mention("T-OTHER", "1.1", "<@UBOT> from another workspace"));
+      s.push(mention("T1", "2.2", "<@UBOT> from ours"));
+    });
+    expect(envs).toHaveLength(1);
+    expect((envs[0] as { text: string }).text).toBe("from ours");
+    expect(foreign).toEqual(["dropped"]);
+    expect(sock.sent.map((x) => JSON.parse(x).envelope_id)).toEqual(expect.arrayContaining(["e-1.1", "e-2.2"])); // the foreign one was acked: Slack does not send it again
+  });
+
+  it("with no team id for the agent the rule does not apply, and an event with no team id is not called foreign", async () => {
+    const foreign: string[] = [];
+    const a = await collect(withTeam(undefined, foreign), 1, (s) => s.push(mention("T-ANY", "3.3")));
+    expect(a.envs).toHaveLength(1);
+    const b = await collect(withTeam("T1", foreign), 1, (s) => s.push(mention(undefined, "4.4")));
+    expect(b.envs).toHaveLength(1);
+    expect(foreign).toEqual([]);
+  });
+
+  it("a slash command and an interaction of another team are dropped too, and do not reach their handlers", async () => {
+    const seen: string[] = [];
+    const fetchImpl = (async (url: string) => {
+      const m = String(url).split("/").pop()!;
+      return { json: async () => (m === "apps.connections.open" ? { ok: true, url: "wss://x.invalid/l" } : m === "auth.test" ? { ok: true, user_id: "UBOT" } : { ok: true }) } as unknown as Response;
+    }) as unknown as typeof fetch;
+    const foreign: string[] = [];
+    const conn = new SlackConnector({ appToken: "xapp-t", botToken: "xoxb-t", fetchImpl, socketImpl: FakeSocket as unknown as typeof WebSocket, expectedTeam: "T1", onForeignTeam: () => void foreign.push("x"), onSlash: async (s) => (seen.push("slash:" + s.text), "ok"), onInteraction: () => void seen.push("interaction") });
+    await collect(conn, 1, (s) => {
+      s.push({ type: "slash_commands", envelope_id: "s1", payload: { team_id: "T-OTHER", command: "/status", channel_id: "C1", user_id: "U1", trigger_id: "tr1", response_url: "https://x.invalid/r" } });
+      s.push({ type: "interactive", envelope_id: "i1", payload: { type: "block_actions", team: { id: "T-OTHER" }, user: { id: "U1" }, actions: [{ action_id: "a", value: "v" }] } });
+      s.push(mention("T1", "5.5"));
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(seen).toEqual([]);
+    expect(foreign).toEqual(["x", "x"]);
+  });
+});

@@ -5,13 +5,28 @@ import * as http from "node:http";
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { issueToken } from "../gateway/gateway";
+import { unseal } from "../cloud/seal";
+import { mintTurnToken, TURN_TIMEOUT_SECONDS, TURN_TOKEN_GRACE_SECONDS } from "../turntoken";
 import { claimNext, endTurn, enqueueMessage, ConversationIdTaken } from "../queue/conversation";
 import { startSkillRun } from "../queue/skillruns";
+import { openRecord, closeRecord, readRecord, RecordRejected, type RecordKey } from "../queue/skillrecord";
 import { replaceSchedules, ScheduleIdTaken } from "../queue/schedules";
 import { agentIsServed } from "../db/agents";
 import { endSkillRun } from "../queue/schedules";
 import { releaseWork, heartbeatWork, finishWork, getWork } from "../queue/work";
 import { rosterAgents, rosterVersion } from "../db/agents";
+import { rosterTag } from "../worker/rosterrow";
+
+/** The servers of a job with their headers, unsealed. A job whose secret is gone (it ended) has no headers: the server then refuses the call. Never throws, never logs. */
+async function withHeaders(db: Pool, workId: string, servers: { name: string; url: string }[], sealKey: string): Promise<{ name: string; url: string; headers: Record<string, string> }[]> {
+  try {
+    const row = (await db.query("SELECT s.sealed FROM job_secret s JOIN work w ON w.ref_id = s.job_id WHERE w.id = $1", [workId])).rows[0];
+    const byName = row ? (JSON.parse(unseal(row.sealed as Buffer, sealKey)) as Record<string, Record<string, string>>) : {};
+    return servers.map((s) => ({ ...s, headers: byName[s.name] ?? {} }));
+  } catch {
+    return servers.map((s) => ({ ...s, headers: {} }));
+  }
+}
 
 /** The `wait` of a long poll: a whole number of seconds from 0 to 30, 0 when there is none. `null` for anything else. */
 export function parseWait(url: URL): number | null {
@@ -46,8 +61,22 @@ export interface ApiOptions {
   extraRoutes?: Route[];
   /** The inference gateway handler (src/v2/gateway). It answers /v1/llm/* with its own token check. */
   gateway?: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<boolean>;
+  /** The pool's turn key (64 hex characters). With it, a claimed turn or skill run carries a turn token (turntoken.ts). Without it, none. */
+  turnKey?: string;
+  /** Cloud's API base, sent with a turn token so the harness knows where to call (`TONOMAN_API_URL`). */
+  cloudApiUrl?: string;
+  /** Tells Cloud that a turn or a skill run has ended (cloud/turnend.ts). */
+  turnEnds?: { end(poolId: string, workId: string): Promise<void> };
+  /** Resolves the `registry:` refs of the pool's Cloud agents, for the roster (cloud/refs.ts). Without it, the roster has no values. */
+  registryRefs?: { resolve(poolId: string, rows: { id: string; source?: string; config: unknown }[]): Promise<Map<string, { botToken?: string; appToken?: string }>> };
+  /** The runtime's seal key. With it, a claimed job that brings MCP servers carries their headers (unsealed for that claim only). */
+  sealKey?: string;
+  /** The operator's http host list for job MCP servers (`TONOMAN_JOB_MCP_ALLOWED_HOSTS`). A claimed job with servers carries it, so the worker applies the same rule. */
+  mcpAllowedHosts?: string[];
   /** Signs the gateway token that a claimed work item carries. Without it, no token is added. */
   gatewaySecret?: string;
+  /** The model the gateway forwards by default (TONOMAN_DEFAULT_MODEL). A turn item carries it: the agent's own model may be an alias. */
+  defaultModel?: string;
   /** How long a new claim holds an item before the first heartbeat (default `CLAIM_LEASE_SECONDS`). For tests. */
   claimLeaseSeconds?: number;
 }
@@ -120,7 +149,22 @@ export function createApi(opts: ApiOptions): http.Server {
           return json(204);
         }
         if (w) {
-          const payload = opts.gatewaySecret ? { ...(w.payload as object), gatewayToken: issueToken(opts.gatewaySecret, w.id) } : w.payload;
+          const forTurn = w.kind === "turn" && opts.defaultModel ? { model: opts.defaultModel } : {};
+          let payload = opts.gatewaySecret ? { ...forTurn, ...(w.payload as object), gatewayToken: issueToken(opts.gatewaySecret, w.id) } : w.payload;
+          // A job that brings MCP servers: its headers were sealed apart. They join this claim only (never the work row, never a log), and a claim again gets them again.
+          if (w.kind === "job" && opts.sealKey && (w.payload as { mcpServers?: unknown[] }).mcpServers?.length) {
+            payload = { ...(payload as object), ...(opts.mcpAllowedHosts?.length ? { mcpAllowedHosts: opts.mcpAllowedHosts } : {}), mcpServers: await withHeaders(db, w.id, (w.payload as { mcpServers: { name: string; url: string }[] }).mcpServers, opts.sealKey) };
+          }
+          // A turn or a skill run shows Cloud's API a token for this one work item, this agent and this person (turntoken.ts). Nothing is stored for it.
+          if (opts.turnKey && (w.kind === "turn" || w.kind === "skill_run")) {
+            const p = w.payload as { agent?: string; agentId?: string; user?: string };
+            const agent = p.agent ?? p.agentId;
+            if (agent) {
+              const iat = Math.floor(Date.now() / 1000);
+              const turnToken = mintTurnToken(opts.turnKey, { pool: poolId, agent, user: p.user || "-", turn: w.id, iat, exp: iat + TURN_TIMEOUT_SECONDS + TURN_TOKEN_GRACE_SECONDS });
+              payload = { ...(payload as object), turnToken, ...(opts.cloudApiUrl ? { cloudApiUrl: opts.cloudApiUrl } : {}) };
+            }
+          }
           return json(200, { id: w.id, kind: w.kind, attempt: w.attempt, lease_until: w.leaseUntil, payload });
         }
         if (ac.signal.aborted || res.destroyed || Date.now() >= end) return json(204);
@@ -151,7 +195,9 @@ export function createApi(opts: ApiOptions): http.Server {
       if (b.state !== "done" && b.state !== "cancelled" && b.state !== "failed") return err(400, "bad_request", "state must be done, cancelled or failed");
       const ok = await finishWork(db, id, workerId, { state: b.state, result: b.result, usage: b.usage, error: b.error });
       if (ok && w.kind === "skill_run") await endSkillRun(db, id, b.state);
+      if (ok && w.kind === "job") await db.query("DELETE FROM job_secret WHERE job_id = $1", [w.refId]); // the job is over: its sealed headers go
       if (ok && w.kind === "turn") await endTurn(db, id, { state: b.state, partial: (b as { partial?: string }).partial, error: b.error });
+      if (ok && (w.kind === "turn" || w.kind === "skill_run")) void opts.turnEnds?.end(poolId, id);
       return ok ? json(200, { ok: true }) : err(409, "lease_lost", "this worker no longer owns the item");
     }
 
@@ -182,6 +228,31 @@ export function createApi(opts: ApiOptions): http.Server {
       return started ? json(202, { started: true }) : err(409, "already_started", "a run with this id is already queued or running");
     }
 
+    // The record of one item of one Skill. The pool comes from the token; another pool's agent is "unknown".
+    if (p === "/v1/skill-records" && (method === "POST" || method === "PATCH" || method === "GET")) {
+      const b = (method === "GET" ? Object.fromEntries(url.searchParams) : (body ?? {})) as Record<string, unknown>;
+      const s = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
+      const agent = s(b.agent), skill = s(b.skill), itemKey = s(b.itemKey);
+      if (!agent || !skill || !itemKey) return err(400, "bad_request", "agent, skill and itemKey are required");
+      if (!(await agentIsServed(db, poolId, agent))) return err(404, "unknown_agent", `no agent "${agent}" in this pool`);
+      const key: RecordKey = { poolId, agentId: agent, skill, instance: s(b.instance) ?? "", itemKey };
+      if (method === "POST") {
+        await openRecord(db, key, { version: typeof b.version === "number" ? b.version : undefined, trigger: s(b.trigger), requestedBy: s(b.requestedBy), forUser: s(b.forUser) });
+        return json(200, { ok: true });
+      }
+      if (method === "GET") {
+        const r = await readRecord(db, key);
+        return r ? json(200, r) : err(404, "no_record", "no record for this item");
+      }
+      if (b.status !== "done" && b.status !== "failed") return err(400, "bad_request", "status must be done or failed");
+      try {
+        return (await closeRecord(db, key, b.status, { error: s(b.error), result: b.result })) ? json(200, { ok: true }) : err(404, "no_record", "no record for this item");
+      } catch (e) {
+        if (e instanceof RecordRejected) return err(400, "record_rejected", e.message);
+        throw e;
+      }
+    }
+
     const sched = /^\/v1\/schedules\/([^/]+)$/.exec(p);
     if (method === "PUT" && sched) {
       const agent = decodeURIComponent(sched[1]);
@@ -204,8 +275,12 @@ export function createApi(opts: ApiOptions): http.Server {
       const r = { rows: await rosterAgents(db, poolId) };
       const version = await rosterVersion(db, poolId);
       const since = url.searchParams.get("since");
-      if (since !== null && Number(since) === version) return json(304);
-      return json(200, { version, agents: r.rows.map((x) => ({ id: x.id, source: x.source, config: x.config })) });
+      // The values of the `registry:` refs ride with the answer, in memory only: nothing here stores or logs them.
+      const resolved = (await opts.registryRefs?.resolve(poolId, r.rows).catch(() => undefined)) ?? new Map<string, { botToken?: string; appToken?: string }>();
+      const agents = r.rows.map((x) => ({ id: x.id, source: x.source, config: x.config, ...(resolved.has(x.id) ? { resolved: resolved.get(x.id) } : {}) }));
+      // 304 only when the worker has this version AND these values: a rotated token changes the values and not the version (cloud#422).
+      if (since !== null && Number(since) === version && (url.searchParams.get("tag") ?? "") === rosterTag(agents)) return json(304);
+      return json(200, { version, agents });
     }
     return null;
   };
@@ -226,7 +301,7 @@ export function createApi(opts: ApiOptions): http.Server {
       if (opts.gateway && url.pathname.startsWith("/v1/llm/") && (await opts.gateway(req, res))) return;
       const who = await whoseToken(req);
       if (!who) return send(err(401, "unauthorized", "send a valid bearer token"));
-      const body = req.method === "POST" || req.method === "PUT" ? await readBody(req) : undefined;
+      const body = req.method === "POST" || req.method === "PUT" || req.method === "PATCH" ? await readBody(req) : undefined;
       const wid = req.headers["x-worker-id"];
       const ctx: Ctx = { db, poolId: who.poolId, credential: who.credential, workerId: typeof wid === "string" ? wid : null, url, body };
       for (const r of routes) {

@@ -194,6 +194,81 @@ DROP INDEX work_one_open_skill_run;
 CREATE UNIQUE INDEX work_one_open_skill_run ON work (pool_id, (payload->>'workflowId'))
   WHERE kind = 'skill_run' AND state IN ('queued','running') AND payload->>'workflowId' IS NOT NULL;`,
   },
+  {
+    id: "0012_skill_record",
+    sql: `
+-- The durable record of one item of one Skill (v1 kept it in Cloud's registry). \`run-skill\` reads it to skip an item
+-- that is done or given up, and the agent's file tool closes it. It belongs to a pool: every query names the pool.
+CREATE TABLE skill_record (
+  pool_id text NOT NULL REFERENCES pool(id) ON DELETE CASCADE,
+  agent_id text NOT NULL,
+  skill text NOT NULL,
+  instance text NOT NULL DEFAULT '',
+  item_key text NOT NULL,
+  status text NOT NULL CHECK (status IN ('running','done','failed')),
+  attempts int NOT NULL DEFAULT 1,
+  version int,
+  trigger text,
+  requested_by text,
+  for_user text,
+  error text,
+  result jsonb,
+  opened_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (pool_id, agent_id, skill, instance, item_key)
+);`,
+  },
+  {
+    id: "0013_gateway_call",
+    sql: `
+-- One row for each call through the model-server route of the gateway. Its shape only: no body, no prompt, no key.
+CREATE TABLE gateway_call (
+  id bigserial PRIMARY KEY,
+  at timestamptz NOT NULL,
+  work_id text,
+  key_name text,
+  upstream text NOT NULL,
+  model text,
+  path text NOT NULL,
+  status integer NOT NULL,
+  bytes_in bigint NOT NULL,
+  bytes_out bigint NOT NULL,
+  ms integer NOT NULL,
+  usage jsonb
+);
+CREATE INDEX gateway_call_work_idx ON gateway_call (work_id) WHERE work_id IS NOT NULL;
+CREATE INDEX gateway_call_at_idx ON gateway_call (at);`,
+  },
+  {
+    id: "0014_gateway_call_usage",
+    sql: `
+-- Who and how many tokens, for the calls of a model (Bedrock, Anthropic). A person is a name from the work item, not a credential.
+ALTER TABLE gateway_call
+  ADD COLUMN agent_id text,
+  ADD COLUMN user_id text,
+  ADD COLUMN input_tokens bigint,
+  ADD COLUMN output_tokens bigint,
+  ADD COLUMN cache_read_tokens bigint,
+  ADD COLUMN cache_write_tokens bigint;
+CREATE INDEX gateway_call_agent_idx ON gateway_call (agent_id, at) WHERE agent_id IS NOT NULL;`,
+  },
+  {
+    id: "0015_gateway_call_cost",
+    sql: `
+-- The cost of a call in US dollars, worked out when it was recorded (a later change of price does not change it). price_unknown: the model had no price, so the cost is 0.
+ALTER TABLE gateway_call ADD COLUMN cost_usd numeric(16,8), ADD COLUMN price_unknown boolean;`,
+  },
+  {
+    id: "0016_job_secret",
+    sql: `
+-- The headers of the MCP servers that a job brings (credentials of the app's own servers): sealed with the runtime's seal key, one row for each job that has servers.
+-- The row goes when the job ends, and with the job.
+CREATE TABLE job_secret (
+  job_id text PRIMARY KEY REFERENCES job(id) ON DELETE CASCADE,
+  sealed bytea NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);`,
+  },
 ];
 
 /** Runs the migrations that have not run yet. Safe to call from several processes. */

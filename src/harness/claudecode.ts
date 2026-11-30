@@ -12,7 +12,7 @@
 
 import { spawn } from "node:child_process";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { promises as fsp } from "node:fs";
+import { accessSync, constants as fsConstants, promises as fsp } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as readline from "node:readline";
@@ -20,6 +20,7 @@ import type { TurnEvent, TurnRequest, TurnRunner } from "../core/contracts";
 import type { Spec, RunnerParams, EphemeralParams } from "../harness";
 import { registerClaudeHook } from "../telemetry";
 import { FILE_DENY_RULES, runOnly, scrubEnv, withCli, writeMcpConfig } from "./turnenv";
+import { currentHarnessEnv, dropAwsCredentials, usesGateway } from "./turnharnessenv";
 import { commandFor, ownGroup, runBegan, stopAll } from "./launch";
 
 /** Lets a caller watch the raw stdout lines of the runs it starts (the v2 worker records them as a trace).
@@ -53,7 +54,29 @@ export const IMAGE = "localhost/tonoman/claudecode:latest";
  *  worker is not always in that pod: running it on a workstation to iterate (architecture.md §11)
  *  needs somewhere writable that is not the machine's own Claude login — mixing those would have a
  *  developer's personal subscription answering as a customer's agent. */
-export const CONFIG_HOME = process.env.CLAUDE_CONFIG_ROOT || "/root/.claude";
+export const CONFIG_HOME = defaultConfigHome();
+
+/** PURE (the environment, the user and the write check are given in): the default config home.
+ *  `CLAUDE_CONFIG_ROOT` when set. Else, for a process that is NOT root (the v2 worker, uid 1000), `$HOME/.claude` when HOME can be
+ *  written: Claude Code keeps its session files in the config home, and a folder under `/root` that the process cannot write means
+ *  no session is ever saved, so every follow-up turn fails its `--resume` and the agent forgets the conversation. Else `/root/.claude`.
+ *  As root nothing changes: v1's config volume is `/root/.claude`, whatever HOME says. */
+export function defaultConfigHome(
+  env: NodeJS.ProcessEnv = process.env,
+  uid: number | undefined = process.getuid?.(),
+  writable: (dir: string) => boolean = (dir) => {
+    try {
+      accessSync(dir, fsConstants.W_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+): string {
+  if (env.CLAUDE_CONFIG_ROOT) return env.CLAUDE_CONFIG_ROOT;
+  if (uid !== 0 && uid !== undefined && env.HOME && writable(env.HOME)) return `${env.HOME.replace(/\/+$/, "")}/.claude`;
+  return "/root/.claude";
+}
 
 /** One agent's Claude credential directory, under the shared config volume.
  *
@@ -147,10 +170,60 @@ async function moveMissing(from: string, to: string): Promise<void> {
  * turn-runner injects it via --append-system-prompt-file <identity>/AGENTS.md (A2). */
 export const IDENTITY_HOME = "/root/agent";
 
+/** The system prompt of a minimal run (a job). One fixed text: nothing of a job, a path or a date, so every job shares it. The request itself (the agent's instructions, the input, the schema) is the user message. */
+export const MINIMAL_SYSTEM_PROMPT =
+  "You complete one request and then stop. Use only the tools you are given, if any. Follow the instructions in the request exactly, and give the answer in exactly the form the request asks for.";
+
+/** A server that an MCP-only run needs and cannot use. Names only: never an address or a header. */
+export interface McpProblem {
+  name: string;
+  /** not_connected: it did not connect. no_tools: it connected and listed no tool. missing: the harness did not report it at all. */
+  why: "not_connected" | "no_tools" | "missing";
+}
+
+const WHY: Record<McpProblem["why"], string> = {
+  not_connected: "could not be reached",
+  no_tools: "connected but listed no tools",
+  missing: "was not reported by the harness",
+};
+
+/** The failure of an MCP-only run whose servers are not all usable. The run was stopped before the model was asked. */
+export class McpServerUnavailable extends Error {
+  constructor(readonly problems: McpProblem[]) {
+    super(problems.map((p) => `the MCP server "${p.name}" ${WHY[p.why]}`).join("; "));
+  }
+}
+
+/** PURE: what Claude Code's `system init` line says about its MCP servers. Null for any other line. [] when every server is usable.
+ *  `expected` is the names of the servers the job brought: each must be in the list, so a harness that does not report one at all does not look fine.
+ *  A tool of a server is named `mcp__<server>__<tool>`; a name may hold `__` itself, so a tool belongs to the LONGEST listed server name it starts with
+ *  (the tools of `a__b` are not tools of `a`). */
+export function mcpServerProblems(line: string, expected?: string[]): McpProblem[] | null {
+  let l: { type?: string; subtype?: string; tools?: unknown; mcp_servers?: unknown };
+  try {
+    l = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (!l || l.type !== "system" || l.subtype !== "init") return null;
+  const listed = (Array.isArray(l.mcp_servers) ? (l.mcp_servers as { name?: unknown; status?: unknown }[]) : []).filter((s): s is { name: string; status?: unknown } => !!s && typeof s.name === "string");
+  const names = [...new Set([...listed.map((s) => s.name), ...(expected ?? [])])];
+  const owner = (tool: string): string | undefined => names.filter((n) => tool.startsWith(`mcp__${n}__`)).sort((x, y) => y.length - x.length)[0];
+  const withTools = new Set((Array.isArray(l.tools) ? l.tools : []).filter((t): t is string => typeof t === "string").map(owner));
+  const out: McpProblem[] = [];
+  for (const name of expected ?? []) if (!listed.some((s) => s.name === name)) out.push({ name, why: "missing" });
+  for (const s of listed) {
+    if (s.status !== "connected") out.push({ name: s.name, why: "not_connected" });
+    else if (!withTools.has(s.name)) out.push({ name: s.name, why: "no_tools" });
+  }
+  return out;
+}
+
 export interface RunnerOptions {
   container?: string; // required for the podman-exec transport; omitted in local-exec mode
   model?: string;
   bin?: string; // claude binary; default "claude"
+  binArgs?: string[]; // arguments before Claude's own, for a bin that is an interpreter (tests run a stand-in script)
   podman?: string; // podman binary; default "podman"
   maxTurns?: number; // cap the internal agentic tool-loop (--max-turns); <=0/undefined = uncapped
   // Claude-Code-SPECIFIC tool names to drop from the turn (--disallowedTools), e.g.
@@ -261,7 +334,7 @@ export class Runner implements TurnRunner {
       "--include-partial-messages",
       "--verbose",
       "--setting-sources",
-      this.o.settingSources ?? "user",
+      req.minimal ? "" : this.o.settingSources ?? "user",
       // With `tonoman` the shell is on, and Claude Code itself refuses every command but `tonoman`
       // before it runs — compound commands and substitutions included (CLI-ONLY-THIS-COMMAND). That
       // needs permissions ON: headless, anything not allowed is refused, never asked. A turn that
@@ -293,6 +366,10 @@ export class Runner implements TurnRunner {
     // six times on one meeting. Connectors are already out (strict-mcp).
     if (req.lean) {
       args.push("--tools", "");
+    } else if (req.mcpOnly) {
+      // A job that brings its own MCP servers: those are its tools, and the CLI has none of its own (`--tools ""`). The servers come from the file
+      // (`--mcp-config` below) and no other (`--strict-mcp-config` above); the values it holds are never on this command line.
+      args.push("--tools", "");
     } else {
       // Drop tools this agent never uses, so their schemas leave the context floor (claude-code-only),
       // and ALWAYS keep the file tools out of brains, credentials and other people's histories —
@@ -312,6 +389,8 @@ export class Runner implements TurnRunner {
     // The turn's MCP servers (the brain tool), from a file in its own folder. `--strict-mcp-config`
     // above still keeps every server the account happens to have out.
     if (!req.lean && req.mcpConfigFile) args.push("--mcp-config", req.mcpConfigFile);
+    // A minimal run (a job): Claude Code's own long prompt is replaced by this short fixed one, and no skill list, no session file. Fixed for every job, so a provider's prompt cache can reuse it.
+    if (req.minimal) args.push("--system-prompt", MINIMAL_SYSTEM_PROMPT, "--disable-slash-commands", "--no-session-persistence");
     if (req.systemPromptFile) args.push("--append-system-prompt-file", req.systemPromptFile);
     // Per-TURN model first, then the process-wide knob. The knob is right for a single-agent
     // gateway and wrong for a worker serving many conversations at once.
@@ -395,8 +474,11 @@ export class Runner implements TurnRunner {
         this.o.backend,
         req.configHome ?? this.o.configHome ?? CONFIG_HOME,
       );
-      const given = this.o.harnessEnv ?? {};
+      // The runner's own settings, then the turn's (the v2 worker gives a gateway token per work item; v1 gives none).
+      const given = { ...(this.o.harnessEnv ?? {}), ...(currentHarnessEnv() ?? {}) };
       const env = { ...(req.cli && !req.lean ? withCli(base, req.cli) : base), ...given };
+      // Through the gateway the harness holds no cloud credential, whatever the worker's environment has now: the gateway signs.
+      if (usesGateway(given)) dropAwsCredentials(env);
       // History is no longer shared between people (D-THREAD-HISTORY): each person's login keeps
       // its own sessions, so `shareConversationHistory` is not called for a per-person turn.
       let turnReq = req;
@@ -412,7 +494,7 @@ export class Runner implements TurnRunner {
       // and what this run is given — its login's folder, the turn's own `tonoman` credential — is
       // handed over by name, not picked out of the worker's environment (TURNUSER-ONLY-WHAT-IT-NEEDS).
       // It goes to its folder itself, AFTER it has become the user: the worker does not go there first.
-      const start = commandFor(req.runAs, bin, this.localArgs(turnReq), env, { ...runOnly(env), ...given, ...(req.cli && !req.lean ? req.cli.env : {}) }, req.cwd);
+      const start = commandFor(req.runAs, bin, [...(this.o.binArgs ?? []), ...this.localArgs(turnReq)], env, { ...runOnly(env), ...given, ...(req.cli && !req.lean ? req.cli.env : {}) }, req.cwd);
       const hold = await runBegan(req.runAs);
       release = hold.release;
       try {
@@ -472,6 +554,16 @@ export class Runner implements TurnRunner {
       const tap = lineTap.getStore();
       for await (const line of rl) {
         observeLine(tap, line);
+        // A run that is only its MCP servers (a job that brought them) without one of them would answer with no tools, and the answer would look right. Stop it here.
+        if (req.mcpOnly) {
+          const bad = mcpServerProblems(line, req.mcpServerNames);
+          if (bad?.length) {
+            sawResult = true;
+            stopAll(child, grouped);
+            yield { kind: "error", err: new McpServerUnavailable(bad) };
+            break;
+          }
+        }
         if (trace !== "off") for (const t of decodeTrace(line, trace)) console.error(`gateway: [${label}] ${t}`);
         const ev = parseLine(line.trim());
         if (!ev) continue;

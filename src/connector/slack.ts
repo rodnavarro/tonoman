@@ -38,6 +38,11 @@ export interface SlackOptions {
   /** The path `mediaDir` appears at to the process that runs `claude`. Same as `mediaDir` when the
    *  runtime shares this pod's filesystem (the local-exec case); a mount path when it does not. */
   mediaMount?: string;
+  /** The Slack workspace (team id, `T…`) this agent belongs to. An event, a slash command or an interaction of another team is dropped (acked, so Slack does not send it again).
+   *  Absent = no check. A frame with no team id is not called foreign. */
+  expectedTeam?: string;
+  /** Called once for each frame dropped for its team. It gets no argument: the caller says which agent, never the team or a token. */
+  onForeignTeam?: () => void;
   /** injectable WebSocket ctor for tests; defaults to the global (Node >= 22). */
   socketImpl?: typeof WebSocket;
   /** Block Kit interactions: button clicks and modal submissions.
@@ -351,6 +356,16 @@ export class SlackConnector implements Connector {
             ws.send(JSON.stringify({ envelope_id: frame.envelope_id }));
           } catch {
             /* socket already gone; the reconnect below will pick the event up again */
+          }
+        }
+
+        // Another workspace's frame is dropped (the ack above already went out). Only a frame that names a team and names another one.
+        if (this.o.expectedTeam && (frame.type === "events_api" || frame.type === "slash_commands" || frame.type === "interactive")) {
+          const p = (frame.payload ?? {}) as { team_id?: string; team?: { id?: string } };
+          const team = p.team_id ?? p.team?.id;
+          if (typeof team === "string" && team && team !== this.o.expectedTeam) {
+            this.o.onForeignTeam?.();
+            return;
           }
         }
 

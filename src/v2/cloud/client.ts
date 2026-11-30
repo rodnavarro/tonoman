@@ -45,6 +45,14 @@ export class CloudClient {
   trace(requestId: string, trace: unknown): Promise<unknown> {
     return this.call("POST", `/v1/runtime/traces/${encodeURIComponent(requestId)}`, trace);
   }
+  /** A turn or a skill run has ended: Cloud refuses its turn token from now on. */
+  endTurn(workId: string): Promise<unknown> {
+    return this.call("POST", `/v1/runtime/turns/${encodeURIComponent(workId)}/end`, {});
+  }
+  /** The values of `registry:` refs of this pool's agents. A value is null when Cloud does not resolve it; it never says why. */
+  resolveSecrets(refs: Array<{ agent: string; ref: string }>): Promise<{ values: Array<{ agent: string; ref: string; value: string | null }> }> {
+    return this.call("POST", "/v1/runtime/secrets/resolve", { refs });
+  }
   heartbeat(h: { version: string; workers: number; queued: number; running: number; freeSlots: number }): Promise<unknown> {
     return this.call("PUT", "/v1/pool/heartbeat", h);
   }

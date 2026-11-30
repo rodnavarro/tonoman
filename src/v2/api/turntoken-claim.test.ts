@@ -1,0 +1,207 @@
+// A turn that is handed to a worker carries a turn token (docs/v2/contract.md, "The turn token"). Nothing is stored for it.
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
+import { makeTestDb, type TestDb } from "../db/testdb";
+import { createApi, hashToken } from "./server";
+import { createJobRoutes } from "../jobs/routes";
+import { verifyTurnToken, TURN_TIMEOUT_SECONDS, TURN_TOKEN_GRACE_SECONDS } from "../turntoken";
+import { enqueueWork } from "../queue/work";
+import { TurnEnds } from "../cloud/turnend";
+import { seal } from "../cloud/seal";
+
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
+
+const KEY = "0123456789abcdef".repeat(4);
+let t: TestDb;
+let srv: Server;
+let base: string;
+let noKey: Server;
+let noKeyBase: string;
+const W = { authorization: "Bearer worker-token", "content-type": "application/json" };
+
+const listen = async (s: Server) => {
+  await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+  return `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
+};
+beforeAll(async () => {
+  t = await makeTestDb("turntoken");
+  srv = createApi({ db: t.pool, turnKey: KEY, cloudApiUrl: "https://cloud.example.test", extraRoutes: [createJobRoutes(t.pool)] });
+  noKey = createApi({ db: t.pool, extraRoutes: [createJobRoutes(t.pool)] });
+  base = await listen(srv);
+  noKeyBase = await listen(noKey);
+});
+afterAll(async () => {
+  for (const s of [srv, noKey]) (s.closeAllConnections(), s.close());
+  await t.drop();
+});
+beforeEach(async () => {
+  for (const tb of ["sealed_credential", "run_event", "message", "turn", "work", "conversation", "worker", "agent", "pool"]) await t.pool.query(`DELETE FROM ${tb}`);
+  await t.pool.query("INSERT INTO pool (id, name, token_hash, app_token_hash) VALUES ('p1','one',$1,$2)", [hashToken("worker-token"), hashToken("app-token")]);
+  await t.pool.query(`INSERT INTO agent (id, pool_id, config) VALUES ('bot','p1','{"instructions":"x"}')`);
+});
+
+async function claim(b: string): Promise<{ id: string; kind: string; payload: Record<string, unknown> }> {
+  const { workerId } = await (await fetch(b + "/v1/workers/hello", { method: "POST", headers: W, body: JSON.stringify({ version: "t", slots: 1 }) })).json();
+  const r = await fetch(b + "/v1/work?wait=2", { headers: { ...W, "x-worker-id": workerId } });
+  expect(r.status).toBe(200);
+  return r.json();
+}
+const message = async (b: string, over: Record<string, unknown> = {}) => {
+  const r = await fetch(b + "/v1/messages", { method: "POST", headers: W, body: JSON.stringify({ agent: "bot", conversation: "C1", channel: "slack", user: "U1", text: "hi", ...over }) });
+  expect(r.status).toBe(202);
+  await t.pool.query("UPDATE conversation SET ready_at = now() - interval '1 second'");
+};
+
+describe("a turn that is claimed", () => {
+  it("carries a token for this turn, this agent and this person, and the address of Cloud's API", async () => {
+    await message(base);
+    const w = await claim(base);
+    expect(w.kind).toBe("turn");
+    const c = verifyTurnToken(KEY, String(w.payload.turnToken));
+    expect(c).toMatchObject({ v: 1, pool: "p1", agent: "bot", user: "U1", turn: w.id });
+    expect(c!.exp - c!.iat).toBe(TURN_TIMEOUT_SECONDS + TURN_TOKEN_GRACE_SECONDS);
+    expect(w.payload.cloudApiUrl).toBe("https://cloud.example.test");
+  });
+
+  it("is bound to its own work item: the token of one turn does not name another", async () => {
+    await message(base);
+    const a = await claim(base);
+    await t.pool.query("UPDATE work SET state = 'done' WHERE id = $1", [a.id]);
+    await t.pool.query("UPDATE conversation SET open_turn_id = NULL");
+    await message(base, { text: "again" });
+    const b = await claim(base);
+    expect(b.id).not.toBe(a.id);
+    const ca = verifyTurnToken(KEY, String(a.payload.turnToken))!;
+    const cb = verifyTurnToken(KEY, String(b.payload.turnToken))!;
+    expect([ca.turn, cb.turn]).toEqual([a.id, b.id]);
+    expect(String(a.payload.turnToken)).not.toBe(String(b.payload.turnToken));
+  });
+
+  it("a retry of the same turn after a worker is lost gets a new token, for the same work item", async () => {
+    await message(base);
+    const a = await claim(base);
+    await t.pool.query("UPDATE work SET lease_until = now() - interval '1 second' WHERE id = $1", [a.id]);
+    const b = await claim(base);
+    expect(b.id).toBe(a.id);
+    expect(verifyTurnToken(KEY, String(b.payload.turnToken))!.turn).toBe(a.id);
+  });
+
+  it("is stored nowhere: not in the work row, the turn row, an event or the message", async () => {
+    await message(base);
+    const w = await claim(base);
+    const token = String(w.payload.turnToken);
+    for (const tb of ["work", "turn", "message", "run_event", "conversation"]) expect(JSON.stringify((await t.pool.query(`SELECT * FROM ${tb}`)).rows), tb).not.toContain(token);
+  });
+
+  it("has no token when the runtime has no turn key", async () => {
+    await message(noKeyBase);
+    const w = await claim(noKeyBase);
+    expect(w.payload.turnToken).toBeUndefined();
+    expect(w.payload.cloudApiUrl).toBeUndefined();
+  });
+
+  it("a turn that no person is behind (the system started it) carries a token for the user `-`", async () => {
+    await message(base, { user: undefined, fromSystem: true });
+    const w = await claim(base);
+    expect(w.kind).toBe("turn");
+    expect(verifyTurnToken(KEY, String(w.payload.turnToken))).toMatchObject({ agent: "bot", user: "-", turn: w.id });
+  });
+});
+
+describe("a skill run that is claimed", () => {
+  it("carries a token for its own work item, its agent and its person (or `-`)", async () => {
+    await enqueueWork(t.pool, { kind: "skill_run", poolId: "p1", payload: { agent: "bot", skill: "recap", body: "run-skill", input: {} } });
+    const a = await claim(base);
+    expect(a.kind).toBe("skill_run");
+    expect(verifyTurnToken(KEY, String(a.payload.turnToken))).toMatchObject({ pool: "p1", agent: "bot", user: "-", turn: a.id });
+    expect(a.payload.cloudApiUrl).toBe("https://cloud.example.test");
+  });
+  it("a Cloud skill_run item that names the agent as agentId is covered, and one with no agent has no token", async () => {
+    await enqueueWork(t.pool, { kind: "skill_run", poolId: "p1", payload: { agentId: "bot", body: "run-skill" } });
+    const a = await claim(base);
+    expect(verifyTurnToken(KEY, String(a.payload.turnToken))?.agent).toBe("bot");
+    await enqueueWork(t.pool, { kind: "skill_run", poolId: "p1", payload: { body: "tick" } });
+    const b = await claim(base);
+    expect(b.payload.turnToken).toBeUndefined();
+  });
+});
+
+describe("other work items", () => {
+  it("a job has no turn token", async () => {
+    await enqueueWork(t.pool, { kind: "job", poolId: "p1", payload: { agent: "bot" } });
+    const w = await claim(base);
+    expect(w.kind).toBe("job");
+    expect(w.payload.turnToken).toBeUndefined();
+  });
+});
+
+describe("when a turn ends, runtime-api tells Cloud", () => {
+  let cloudSrv: Server;
+  let calls: { url: string; auth: string }[];
+  let api: Server;
+  let apiBase: string;
+  const WH = (id: string) => ({ ...W, "x-worker-id": id });
+  async function start(status = 200) {
+    calls = [];
+    cloudSrv = createServer((req, res) => {
+      req.resume();
+      calls.push({ url: String(req.url), auth: String(req.headers.authorization) });
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end("{}");
+    });
+    const cloudBase = await listen(cloudSrv);
+    await t.pool.query("INSERT INTO sealed_credential (pool_id, name, sealed) VALUES ('p1','cloud',$1)", [seal("cred-p1", "ab".repeat(32))]);
+    api = createApi({ db: t.pool, turnKey: KEY, cloudApiUrl: cloudBase, turnEnds: new TurnEnds(t.pool, { sealKey: "ab".repeat(32), cloudUrl: cloudBase }) });
+    apiBase = await listen(api);
+  }
+  afterEach(() => (cloudSrv?.close(), api?.closeAllConnections(), api?.close()));
+  const finish = async (w: { id: string }, workerId: string, state = "done") => (await fetch(`${apiBase}/v1/work/${w.id}/result`, { method: "POST", headers: WH(workerId), body: JSON.stringify({ state }) })).status;
+  const claimWith = async (b: string) => {
+    const { workerId } = await (await fetch(b + "/v1/workers/hello", { method: "POST", headers: W, body: JSON.stringify({ version: "t", slots: 1 }) })).json();
+    const r = await fetch(b + "/v1/work?wait=2", { headers: WH(workerId) });
+    return { w: (await r.json()) as { id: string; kind: string }, workerId: workerId as string };
+  };
+
+  it("a turn that is done, failed or cancelled is ended at Cloud with the pool credential, once", async () => {
+    await start();
+    for (const state of ["done", "failed", "cancelled"]) {
+      await message(apiBase, { text: state });
+      const { w, workerId } = await claimWith(apiBase);
+      expect(await finish(w, workerId, state)).toBe(200);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(calls.at(-1)).toEqual({ url: `/v1/runtime/turns/${encodeURIComponent(w.id)}/end`, auth: "Bearer cred-p1" });
+      await t.pool.query("UPDATE conversation SET open_turn_id = NULL");
+    }
+    expect(calls).toHaveLength(3);
+  });
+
+  it("a skill run is ended too, and a job is not (it had no token)", async () => {
+    await start();
+    await enqueueWork(t.pool, { kind: "skill_run", poolId: "p1", payload: { agent: "bot", body: "run-skill" } });
+    const a = await claimWith(apiBase);
+    await finish(a.w, a.workerId);
+    await enqueueWork(t.pool, { kind: "job", poolId: "p1", payload: { agent: "bot" } });
+    const b = await claimWith(apiBase);
+    await finish(b.w, b.workerId);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(calls.map((c) => c.url)).toEqual([`/v1/runtime/turns/${encodeURIComponent(a.w.id)}/end`]);
+  });
+
+  it("a result that is refused (a worker that lost the item) does not end the turn", async () => {
+    await start();
+    await message(apiBase);
+    const a = await claimWith(apiBase);
+    expect(await finish(a.w, "another-worker")).toBe(409);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(calls).toHaveLength(0);
+  });
+
+  it("a Cloud that is down does not change the answer to the worker", async () => {
+    await start(503);
+    await message(apiBase);
+    const a = await claimWith(apiBase);
+    expect(await finish(a.w, a.workerId)).toBe(200);
+  });
+});
