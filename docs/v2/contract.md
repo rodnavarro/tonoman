@@ -232,6 +232,7 @@ Cancels a queued or running job. Answers the job, as `GET` does.
 
 ### How a job runs
 - One harness run (Claude Code), with the agent's instructions, the request's `instructions`, the input and the schema. No tools, unless the agent's config allows them.
+- **Cost.** A job runs Claude Code in a minimal profile: none of the account's settings (no CLAUDE.md, memory, skills or plugins), no skill list, no saved session, and a short fixed system prompt of the runtime's own in place of Claude Code's. The agent's instructions, the input and the schema are the user message, so the system prompt and the tool list are the same for every job and a provider's prompt cache can reuse them. Measured with the same request and the same answer: a job with no tools had 8.6k tokens in its prompt before and 0.7k after; a job with one MCP tool, 20k before and 2.9k after. (The gateway's usage rows show the real cost per run.)
 - The worker checks the model's answer against `resultSchema`. An answer that is not JSON, or does not match, fails the job with `schema_mismatch`. It does not retry.
 
 ### Retention

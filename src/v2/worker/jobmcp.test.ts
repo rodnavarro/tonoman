@@ -39,6 +39,7 @@ describe("a job with MCP servers", () => {
     let opts: unknown;
     await runHarnessJob(deps(r, (o) => (opts = o)), "job1", payload, new AbortController().signal);
     expect(seen!.req.mcpOnly).toBe(true);
+    expect(seen!.req.minimal).toBe(true); // the minimal profile: no account settings, a short system prompt (cloud#441)
     expect(seen!.req.lean).toBeFalsy();
     expect(path.dirname(seen!.req.mcpConfigFile!)).toBe(seen!.req.cwd); // in the run's own folder
     expect(JSON.parse(seen!.file)).toEqual({
@@ -116,6 +117,7 @@ describe("a job with MCP servers", () => {
     const r = fake(async function* (q) { req = q; yield done(); });
     await runHarnessJob(deps(r, (o) => (opts = o)), "j", { prompt: "p", gatewayToken: "w1.sig" }, new AbortController().signal);
     expect(req!.lean).toBe(true);
+    expect(req!.minimal).toBe(true);
     expect(req!.mcpConfigFile).toBeUndefined();
     expect(req!.mcpOnly).toBeUndefined();
     expect(opts).not.toMatchObject({ mcpServers: true });
