@@ -21,6 +21,8 @@ let srv: Server;
 let noSeal: Server;
 let base: string;
 let noSealBase: string;
+let allow: Server;
+let allowBase: string;
 const APP = { authorization: "Bearer app-token", "content-type": "application/json" };
 const WORKER = { authorization: "Bearer worker-token", "content-type": "application/json" };
 const listen = async (s: Server) => (await new Promise<void>((r) => s.listen(0, "127.0.0.1", r)), `http://127.0.0.1:${(s.address() as AddressInfo).port}`);
@@ -31,9 +33,11 @@ beforeAll(async () => {
   noSeal = createApi({ db: t.pool, extraRoutes: [createJobRoutes(t.pool)] });
   base = await listen(srv);
   noSealBase = await listen(noSeal);
+  allow = createApi({ db: t.pool, sealKey: SEAL, mcpAllowedHosts: ["crm-svc"], extraRoutes: [createJobRoutes(t.pool, { sealKey: SEAL, mcpAllowedHosts: ["crm-svc"] })] });
+  allowBase = await listen(allow);
 });
 afterAll(async () => {
-  for (const s of [srv, noSeal]) (s.closeAllConnections(), s.close());
+  for (const s of [srv, noSeal, allow]) (s.closeAllConnections(), s.close());
   await t.drop();
 });
 afterEach(() => vi.restoreAllMocks());
@@ -207,5 +211,25 @@ describe("logs", () => {
     const c = await claim();
     await fetch(`${base}/v1/work/${c.item!.id}/result`, { method: "POST", headers: { ...WORKER, "x-worker-id": c.workerId }, body: JSON.stringify({ state: "failed", error: "harness_error: x" }) });
     expect(logs.join(" ")).not.toContain("SECRET");
+  });
+});
+
+describe("the hosts the operator allows for http (TONOMAN_JOB_MCP_ALLOWED_HOSTS)", () => {
+  const svc = (host: string) => [{ name: "svc", url: `http://${host}:8080/mcp`, headers: { Authorization: SECRET } }];
+  it("a runtime with no list refuses http to a service name; with the name in the list it takes it, and still refuses another name", async () => {
+    expect((await post(base, "/v1/jobs", req({ mcpServers: svc("crm-svc") }))).status).toBe(400);
+    expect((await post(allowBase, "/v1/jobs", req({ mcpServers: svc("other-svc") }))).status).toBe(400);
+    const ok = await post(allowBase, "/v1/jobs", req({ mcpServers: svc("crm-svc") }));
+    expect(ok.status).toBe(202);
+  });
+  it("a job cannot set the list: a field in the body, or in a server, does nothing", async () => {
+    expect((await post(base, "/v1/jobs", req({ mcpServers: svc("evil-svc"), mcpAllowedHosts: ["evil-svc"], allowedHosts: ["evil-svc"] }))).status).toBe(400);
+    const s = [{ ...svc("evil-svc")[0], allowedHosts: ["evil-svc"] }];
+    expect((await post(base, "/v1/jobs", req({ mcpServers: s }))).status).toBe(400);
+  });
+  it("the claim carries the list to the worker (it is the runtime's, never the job's), only for a job with servers", async () => {
+    await post(allowBase, "/v1/jobs", req({ mcpServers: svc("crm-svc") }));
+    const { item } = await claim(allowBase);
+    expect(item!.payload.mcpAllowedHosts).toEqual(["crm-svc"]);
   });
 });

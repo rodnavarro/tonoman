@@ -26,6 +26,8 @@ export interface ViewOptions {
   now?: () => Date;
   /** The runtime's seal key (`TONOMAN_SEAL_KEY`). Without it a job cannot bring MCP servers: their headers could not be kept safely. */
   sealKey?: string;
+  /** `TONOMAN_JOB_MCP_ALLOWED_HOSTS`, parsed at start: host names that an http `mcpServers` url may use. Only the operator sets it. */
+  mcpAllowedHosts?: string[];
 }
 
 /** Checks `TONOMAN_TRACE_URL_TEMPLATE`: https (http only for localhost), one `{id}`, and a valid address. Throws, so a bad value stops the start. */
@@ -193,7 +195,7 @@ async function create(db: Pool, poolId: string, body: unknown, o: ViewOptions): 
   // MCP servers the job brings: checked here (a plain message, never a value), and again by the worker.
   let mcp: McpHttpServer[] | undefined;
   if (b.mcpServers !== undefined) {
-    const checked = validateMcpServers(b.mcpServers);
+    const checked = validateMcpServers(b.mcpServers, { allowedHttpHosts: o.mcpAllowedHosts });
     if (!checked.ok) return bad(checked.error);
     if (!o.sealKey) return err(503, "mcp_not_available", "this runtime has no TONOMAN_SEAL_KEY, so it cannot keep the headers of MCP servers safely");
     mcp = checked.servers;

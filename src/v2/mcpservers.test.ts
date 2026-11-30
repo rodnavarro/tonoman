@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { validateMcpServers, mcpIdentity, MAX_MCP_SERVERS } from "./mcpservers";
+import { validateMcpServers, mcpIdentity, parseAllowedHosts, MAX_MCP_SERVERS } from "./mcpservers";
 
 const ok = (over: Record<string, unknown> = {}) => ({ name: "crm", url: "https://crm.example.test/mcp", headers: { Authorization: "Bearer abc" }, ...over });
 
@@ -52,5 +52,31 @@ describe("validateMcpServers", () => {
     if (!r.ok) throw new Error("not ok");
     expect(mcpIdentity(r.servers)).toEqual([{ name: "a", url: "https://crm.example.test/mcp" }, { name: "b", url: "https://crm.example.test/mcp" }]);
     expect(JSON.stringify(mcpIdentity(r.servers))).not.toContain("Authorization");
+  });
+});
+
+describe("TONOMAN_JOB_MCP_ALLOWED_HOSTS: the operator widens http for exact host names", () => {
+  const http = (host: string) => [{ name: "svc", url: `http://${host}:8080/mcp`, headers: {} }];
+  it("is off by default: http to a service name is refused; the same name in the list passes; another name stays refused", () => {
+    expect(validateMcpServers(http("crm-svc")).ok).toBe(false);
+    expect(validateMcpServers(http("crm-svc"), { allowedHttpHosts: ["crm-svc"] }).ok).toBe(true);
+    expect(validateMcpServers(http("other-svc"), { allowedHttpHosts: ["crm-svc"] }).ok).toBe(false);
+    expect(validateMcpServers(http("crm-svc.evil.example"), { allowedHttpHosts: ["crm-svc"] }).ok).toBe(false); // exact, never a suffix or a prefix
+    expect(validateMcpServers(http("CRM-SVC."), { allowedHttpHosts: ["crm-svc"] }).ok).toBe(true); // case and a dot at the end do not matter
+  });
+  it("only widens http: https is as before, and a metadata or link-local host is refused even when it is listed", () => {
+    expect(validateMcpServers([{ name: "a", url: "https://crm.example.test/mcp", headers: {} }], { allowedHttpHosts: ["crm-svc"] }).ok).toBe(true);
+    for (const host of ["metadata.google.internal", "169.254.169.254", "169.254.1.1", "metadata"]) {
+      expect(validateMcpServers(http(host), { allowedHttpHosts: [host] }).ok, host).toBe(false);
+    }
+  });
+  it("parses the setting: plain names, lower case, dots at the end dropped; a bad value names the setting and stops the start", () => {
+    expect(parseAllowedHosts(undefined)).toEqual([]);
+    expect(parseAllowedHosts("")).toEqual([]);
+    expect(parseAllowedHosts(" Crm-Svc. , docs.ns.svc.cluster.local ,crm-svc")).toEqual(["crm-svc", "docs.ns.svc.cluster.local"]);
+    for (const bad of ["*", "*.svc", "a,,b", "crm svc", "http://crm-svc", "crm-svc:8080", "crm-svc/x", "[::1]", "metadata.google.internal", "metadata", "169.254.169.254", "169.254.0.7", "-bad", "a..b", "x".repeat(300)]) {
+      expect(() => parseAllowedHosts(bad), bad).toThrow(/TONOMAN_JOB_MCP_ALLOWED_HOSTS/);
+    }
+    expect(() => parseAllowedHosts("10.0.0.5")).not.toThrow(); // a private address is the operator's call
   });
 });
