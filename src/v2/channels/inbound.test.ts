@@ -257,3 +257,44 @@ describe("startSlackInbound with registry refs (a Slack app made in the Hub)", (
     await inbound.stop();
   });
 });
+
+// The workspace of each frame: an agent whose Slack team id is known drops a frame of another team (the connector does it; the receiver gives it the id).
+describe("the Slack team id of an agent", () => {
+  it("slackAgentsOf carries it, from the entry of a Cloud agent and from the config of a file agent, and leaves it out when there is none", () => {
+    const cloud = (id: string, over: Record<string, unknown>) => ({ id, pool_id: "p1", source: "cloud", config: { ...fixture.config, guid: id, channel: "slack", botTokenRef: "x:B", appTokenRef: "x:A", ...over } });
+    const toks = new Map([["c1", { bot: "b", app: "a" }], ["c2", { bot: "b2", app: "a2" }]]);
+    const out = slackAgentsOf([cloud("c1", { teamId: "T-ONE" }), cloud("c2", { teamId: undefined, slack: undefined })], {}, toks);
+    expect(out.find((a) => a.id === "c1")?.teamId).toBe("T-ONE");
+    const file = slackAgentsOf([{ id: "f1", pool_id: "p1", config: { config: { channel: "slack", slack: { app_token: "xapp-1", bot_token: "xoxb-1", team_id: "T-FILE" } } } }], {});
+    expect(file[0].teamId).toBe("T-FILE");
+    const none = slackAgentsOf([{ id: "f2", pool_id: "p1", config: { config: { channel: "slack", slack: { app_token: "xapp-2", bot_token: "xoxb-2" } } } }], {});
+    expect(none[0].teamId).toBeUndefined();
+  });
+  it("connectorOptions gives the connector the team id, and a drop is said by agent, rate limited, with no team and no token in the line", async () => {
+    const { connectorOptions } = await import("./inbound");
+    const log: string[] = [];
+    let now = 1_000_000;
+    const o = connectorOptions({ id: "ga", poolId: "p1", appToken: "xapp-SECRET-1", botToken: "xoxb-SECRET-2", teamId: "T-ONE" }, (l) => log.push(l), () => now);
+    expect(o.expectedTeam).toBe("T-ONE");
+    o.onForeignTeam!();
+    o.onForeignTeam!();
+    now += 61_000;
+    o.onForeignTeam!();
+    expect(log).toHaveLength(2); // once for a minute
+    expect(log[0]).toContain("ga");
+    expect(log.join(" ")).not.toMatch(/SECRET|T-ONE/);
+    expect(connectorOptions({ id: "gb", poolId: "p1", appToken: "a", botToken: "b" }, () => {}).expectedTeam).toBeUndefined();
+  });
+  it("a changed team id restarts the receiver (it is part of the key)", async () => {
+    const reg = (team: string) => t.pool.query("UPDATE agent SET config = jsonb_set(config, '{teamId}', to_jsonb($1::text)) WHERE id = 'gt'", [team]);
+    await t.pool.query("INSERT INTO agent (id, pool_id, source, config) VALUES ('gt','p1','cloud',$1)", [JSON.stringify({ ...fixture.config, guid: "gt", channel: "slack", teamId: "T-A", botTokenRef: "registry:slack.bot-token:gt", appTokenRef: "registry:slack.app-token:gt" })]);
+    const refs = { resolve: async (_p: string, rows: { id: string }[]) => new Map(rows.map((r) => [r.id, { botToken: "xoxb-1", appToken: "xapp-1" }])) };
+    const made: (string | undefined)[] = [];
+    const inbound = startSlackInbound(t.pool, { env: {}, refs, scanMs: 50, retryMs: 50, makeConnector: (a) => (made.push(a.teamId), new SlackConnector({ appToken: a.appToken, botToken: a.botToken, fetchImpl, socketImpl: FakeSocket as unknown as typeof WebSocket })) });
+    await until(() => made.length >= 1);
+    await reg("T-B");
+    await until(() => made.length >= 2);
+    expect(made.slice(0, 2)).toEqual(["T-A", "T-B"]);
+    await inbound.stop();
+  });
+});
