@@ -100,7 +100,9 @@ export async function* traced(
         rec.emit("done", { text: ev.final ?? "", capped: ev.capped ?? false });
       } else if (ev.kind === "error") {
         tools.finish();
-        rec.emit("error", { message: ev.err?.message ?? "error" });
+        // The error of ONE attempt. The turn code may repair it and run again, so it stays in the trace and is not sent to the chat
+        // (link.ts). The turn's own failure is a separate `error` event (turns.ts).
+        rec.emit("error", { message: ev.err?.message ?? "error", attempt: true });
       }
       yield ev;
     }

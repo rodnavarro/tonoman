@@ -143,7 +143,7 @@ The skill catalogue is not part of this hop. The platform registers it, once, wi
 **One cloud-api process (until #380).** The waiting `sync` polls, the pending trace and schedule requests, and the Hub's SSE listeners live in the memory of one cloud-api process. With two or more replicas, a reply that reaches another replica never reaches an open stream, and a wake-up on another replica reaches a waiting poll only at its 5 s recheck. #380 solves this with Postgres LISTEN/NOTIFY. Until then, run one cloud-api replica.
 
 **What a runtime keeps at home, and what it sends.**
-- `events` carries only the answer of a Hub chat: events of kind `reply` and `error`, of a conversation whose channel is `hub`. The prompt, the tool calls and their output stay in the runtime and are asked for through a trace request. Events of a Slack or Teams turn, a job or a skill run are not sent. A run summary (`runs`) is sent for every run.
+- `events` carries only the answer of a Hub chat: events of kind `reply` and `error` (the failure of the turn, not the error of one attempt: `attempt: true`), of a conversation whose channel is `hub`. The prompt, the tool calls and their output stay in the runtime and are asked for through a trace request. Events of a Slack or Teams turn, a job or a skill run are not sent. A run summary (`runs`) is sent for every run.
 - One refusal does not stop the link. A call that Cloud answers with `404` (for example an agent that is not that pool's in Cloud) is skipped and the cursor moves past it. Any other failure keeps the cursor before the failed group and is tried again at the next round. The heartbeat has its own timer, every 30 s, and does not depend on a round succeeding.
 - The roster is the truth for agents that came from Cloud (`agent.source = 'cloud'`). An agent that is no longer in the roster is disabled (`enabled = false`, and the roster version goes up): it is not in the worker roster and takes no job. An agent that came from the standalone file (`source = 'file'`) is never changed or disabled by Cloud, and the file never changes an agent that came from Cloud. When an agent moves between two pools of one runtime, the pool that names it takes it, in either order.
 - A `skill_run` item from Cloud, `{id, kind: "skill_run", agentId, payload}`, becomes a `skill_run` work item whose payload is `{body: "run-skill", input: {...payload, agent: agentId}, agentId}`. The item id is the work id.
@@ -296,7 +296,7 @@ A run is one work item. Its trace is the `run_event` rows that the worker posted
 | `tool` | `{tool, text}`: a tool the harness used |
 | `usage` | tokens, cost and model: `{inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd, model, contextTokens, ...}` |
 | `done` | `{text, capped}`: the final answer |
-| `error` | `{message}` |
+| `error` | `{message}`: the turn failed for good. The trace also has `{message, attempt: true}`: the error of one harness attempt, which the turn code may repair and run again. It stays in the trace and is never sent to the Hub chat. |
 
 **Routes.** Auth: the pool's app token. A pool sees only its own runs (others answer `404`).
 - `GET /v1/runs?limit=50&before=<ISO time>&state=&kind=&agent=`: newest first. Answers `{runs: [...], next}`. `next` is the `before` value for the next page, or `null`. `limit` is 1-200.

@@ -104,6 +104,7 @@ describe("traced", () => {
     await drain(it);
     const e = await r.all();
     expect(e.map((x) => x.kind)).toEqual(["prompt", "tool", "error"]);
-    expect(e[2].body).toEqual({ message: "boom" });
+    // The error of one attempt: the turn may retry. Only the turn's own failure goes to the chat (turns.ts).
+    expect(e[2].body).toEqual({ message: "boom", attempt: true });
   });
 });
