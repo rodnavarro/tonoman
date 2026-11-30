@@ -19,6 +19,7 @@ import { Sha256 } from "@aws-crypto/sha256-js";
 import type { AwsCredentialIdentityProvider } from "@smithy/types";
 import { handleOpenAi, MODEL_NAME, OPENAI_PREFIX, type CallRecord, type OpenAiOptions } from "./openai";
 import { UsageTap, type TapMode } from "./usage";
+import { refusalBody, type Refusal } from "./budget";
 import { costOf, DEFAULT_PRICES, priceFor, type PriceTable } from "./prices";
 
 export const BEDROCK_PREFIX = "/v1/llm/bedrock";
@@ -51,6 +52,10 @@ export interface GatewayOptions {
   prices?: PriceTable;
   /** Says a thing worth reading once (a model that has no price). */
   log?: (line: string) => void;
+  /** Says whether a call is over a budget (budget.ts). Asked before the call goes upstream. Without it, there are no budgets. */
+  guard?: (who: { agent?: string; user?: string }) => Promise<Refusal | null>;
+  /** The HTTP status of a call that is over a budget. Default 402: Claude Code does not retry it and shows the message (see the contract). */
+  budgetStatus?: number;
   /** The agent and the person a work item is for. Asked when a call is recorded. */
   whoOf?: (workId: string) => Promise<{ agent?: string; user?: string }>;
   /** OpenAI-compatible model servers (whisper, Ollama), served at `/v1/llm/openai/<name>/...` (see openai.ts). */
@@ -122,6 +127,8 @@ export function createGateway(o: GatewayOptions): (req: IncomingMessage, res: Se
     }
 
     const started = Date.now();
+    // The agent and the person come from the work item that the gateway token names, never from the request. Asked once.
+    const whoP: Promise<{ agent?: string; user?: string }> = o.whoOf ? o.whoOf(workId).catch(() => ({})) : Promise.resolve({});
     const rec: CallRecord = { at: new Date(started).toISOString(), workId, upstream: isBedrock ? "bedrock" : "anthropic", path: "other", status: 0, bytesIn: body.length, bytesOut: 0, ms: 0 };
     let stored = false;
     const finish = (status: number, tap?: UsageTap): void => {
@@ -147,7 +154,7 @@ export function createGateway(o: GatewayOptions): (req: IncomingMessage, res: Se
       }
       void (async () => {
         try {
-          const who = (await o.whoOf?.(workId)) ?? {};
+          const who = await whoP;
           if (who.agent) rec.agentId = who.agent;
           if (who.user) rec.userId = who.user;
           await o.record?.(rec);
@@ -156,6 +163,18 @@ export function createGateway(o: GatewayOptions): (req: IncomingMessage, res: Se
         }
       })();
     };
+    // A call that is over a budget is refused here, before anything is sent upstream.
+    if (o.guard) {
+      const who = await whoP;
+      const refusal = await o.guard(who);
+      if (refusal) {
+        const status = o.budgetStatus ?? 402;
+        finish(status);
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(refusalBody(refusal)));
+        return true;
+      }
+    }
     let tapMode: TapMode = "json";
     let upstream: Response;
     if (isBedrock) {
