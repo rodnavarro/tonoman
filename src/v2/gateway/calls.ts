@@ -2,6 +2,7 @@
 // shape of a call and nothing of its content.
 import type { Pool } from "pg";
 import type { CallRecord } from "./openai";
+import type { Budget, Spent } from "./budget";
 
 export function recordCalls(db: Pool): (c: CallRecord) => Promise<void> {
   return async (c) => {
@@ -28,5 +29,25 @@ export function whoOfWork(db: Pool): (workId: string) => Promise<{ agent?: strin
     const r = await db.query("SELECT payload->>'agent' AS agent, payload->>'user' AS usr FROM work WHERE id = $1", [workId]);
     const row = r.rows[0];
     return { agent: row?.agent ?? undefined, user: row?.usr ?? undefined };
+  };
+}
+
+/** What an agent (and one person of it, when named) spent on model calls (Bedrock, Anthropic) since a time: dollars, and input plus output tokens. */
+export function spentSince(db: Pool): (q: { agent: string; user?: string; since: Date }) => Promise<Spent> {
+  return async ({ agent, user, since }) => {
+    const r = await db.query(
+      `SELECT COALESCE(sum(cost_usd), 0)::float8 AS usd, COALESCE(sum(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)), 0)::float8 AS tokens
+         FROM gateway_call WHERE agent_id = $1 AND at >= $2 AND upstream IN ('bedrock', 'anthropic') AND ($3::text IS NULL OR user_id = $3)`,
+      [agent, since, user ?? null],
+    );
+    return { usd: Number(r.rows[0].usd), tokens: Number(r.rows[0].tokens) };
+  };
+}
+
+/** The budget that the config of an agent names (`config.budget`), or undefined. The config is the runtime's own: a caller cannot write it. */
+export function budgetOfAgent(db: Pool): (agent: string) => Promise<Budget | undefined> {
+  return async (agent) => {
+    const r = await db.query("SELECT config->'budget' AS budget FROM agent WHERE id = $1", [agent]);
+    return (r.rows[0]?.budget as Budget | null | undefined) ?? undefined;
   };
 }

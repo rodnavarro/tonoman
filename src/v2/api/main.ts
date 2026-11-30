@@ -1,7 +1,8 @@
 // `tonoman api`: starts runtime-api. The variables are in docs/v2/contract.md,
 // "Configuration of a standalone runtime":
 //   DATABASE_URL (required), PORT (default 8080), TONOMAN_CONFIG (the pools and agents file),
-//   TONOMAN_GATEWAY_SECRET, TONOMAN_BEDROCK_REGION, TONOMAN_BEDROCK_MODELS, TONOMAN_ANTHROPIC_API_KEY, TONOMAN_OPENAI_UPSTREAMS, TONOMAN_OPENAI_KEYS, TONOMAN_PRICES,
+//   TONOMAN_GATEWAY_SECRET, TONOMAN_BEDROCK_REGION, TONOMAN_BEDROCK_MODELS, TONOMAN_ANTHROPIC_API_KEY, TONOMAN_OPENAI_UPSTREAMS, TONOMAN_OPENAI_KEYS, TONOMAN_PRICES, TONOMAN_BUDGET_DEFAULT,
+//   TONOMAN_BUDGET_STATUS,
 //   TONOMAN_DEFAULT_MODEL, and the token variables the config file names.
 // It runs the migrations, applies the config, then listens. It stops on SIGTERM or SIGINT.
 import { openPool } from "../db/pool";
@@ -9,7 +10,8 @@ import { migrate } from "../db/migrations";
 import { createGateway } from "../gateway/gateway";
 import { parseKeys, parseUpstreams } from "../gateway/openai";
 import { parsePrices } from "../gateway/prices";
-import { purgeOldCalls, recordCalls, whoOfWork } from "../gateway/calls";
+import { makeBudgetGuard, parseBudget } from "../gateway/budget";
+import { budgetOfAgent, purgeOldCalls, recordCalls, spentSince, whoOfWork } from "../gateway/calls";
 import { createApi } from "./server";
 import { applyConfig, readConfig } from "./config";
 import { createJobRoutes, purgeOldJobs } from "../jobs/routes";
@@ -52,7 +54,12 @@ export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void
           tokenUpstreams: env.TONOMAN_OPENAI_TOKEN_UPSTREAMS ? env.TONOMAN_OPENAI_TOKEN_UPSTREAMS.split(",").map((x) => x.trim()).filter(Boolean) : undefined,
         }
       : undefined;
-    gateway = createGateway({ secret, bedrock, anthropic, openai, record: recordCalls(db), whoOf: whoOfWork(db), prices: parsePrices(env.TONOMAN_PRICES), log: (l) => process.stderr.write(`${l}\n`) });
+    // Budgets: the limits are in the config of each agent and in TONOMAN_BUDGET_DEFAULT (JSON, the same shape). Soft limits (gateway/budget.ts).
+    const defaultBudget = env.TONOMAN_BUDGET_DEFAULT ? parseBudget(JSON.parse(env.TONOMAN_BUDGET_DEFAULT), "TONOMAN_BUDGET_DEFAULT") : undefined;
+    const guard = makeBudgetGuard({ budgetOf: budgetOfAgent(db), spent: spentSince(db), defaultBudget });
+    const budgetStatus = env.TONOMAN_BUDGET_STATUS ? Number(env.TONOMAN_BUDGET_STATUS) : undefined;
+    if (budgetStatus !== undefined && !(Number.isInteger(budgetStatus) && budgetStatus >= 400 && budgetStatus <= 599)) throw new Error("TONOMAN_BUDGET_STATUS must be an HTTP status from 400 to 599");
+    gateway = createGateway({ secret, bedrock, anthropic, openai, record: recordCalls(db), whoOf: whoOfWork(db), guard, budgetStatus, prices: parsePrices(env.TONOMAN_PRICES), log: (l) => process.stderr.write(`${l}\n`) });
   }
 
   const srv = createApi({ db, gateway, gatewaySecret: secret, defaultModel: env.TONOMAN_DEFAULT_MODEL || undefined, extraRoutes: [createJobRoutes(db), createRunRoutes(db)] });
