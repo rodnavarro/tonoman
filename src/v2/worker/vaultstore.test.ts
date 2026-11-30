@@ -146,6 +146,17 @@ describe("the checkout", () => {
     expect(await store().head(brain)).toBeNull();
     expect(await leftovers()).toEqual([]);
   });
+  it("a part that Windows treats in its own way is refused: a name ending in a dot or a space, a device name (with or without an extension), the short form of .git", () => {
+    const refused: Record<string, string[]> = {
+      "ends in a dot": ["a.", "notes/page.", "notes./a.md", "a..", "x/y.md."],
+      "ends in a space": ["a ", "notes/page.md ", "notes /a.md", "a  "],
+      "a device name": ["CON", "con", "Con.txt", "notes/NUL.md", "prn.md", "AUX", "aux.tar.gz", "COM1", "com9.md", "LPT1", "lpt9.txt", "dir/COM5.x/a.md", "con .txt", "nul  .md"],
+      "the short form of .git": ["GIT~1", "git~1", "a/Git~1/config", "GIT~2", "x/git~10"],
+    };
+    for (const [rule, paths] of Object.entries(refused)) for (const p of paths) expect(safeVaultPath(p), `${rule}: ${JSON.stringify(p)}`).toBe(false);
+    // names that only look like these stay: a part is refused by its name, not by a piece of it
+    for (const ok of ["console.md", "concat.md", "com10.md", "com0.md", "lpt.md", "auxiliary/a.md", "nullable.md", "gitignore.md", "git~x.md", "git-1/a.md", "a.b.c", "notes/con-tent.md", "prn1.md", ".con", "a b.md", "my.notes/a.md"]) expect(safeVaultPath(ok), ok).toBe(true);
+  });
   it("a path that could write outside the folder, or into .git, is never written", async () => {
     for (const bad of ["../x.md", "/etc/x", "a/../../x", ".git/config", "a/.GIT/x", "a\\b.md", "a//b.md", "C:/x.md", "c:x.md", "C:\\x.md", "//server/share/x.md", "a/b:c.md", "a/b\u0000c.md", "a\u001fb.md", "a\nb.md", "a/\u007fb.md", "x".repeat(600)]) expect(safeVaultPath(bad), JSON.stringify(bad)).toBe(false);
     for (const ok of ["a.md", "notes/a.md", ".tonoman/index.md", "notes/.order", ".github/x.md"]) expect(safeVaultPath(ok), ok).toBe(true);
