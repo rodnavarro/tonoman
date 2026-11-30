@@ -30,10 +30,13 @@ export function channelView(wired: Map<string, Wired>, extra: Record<string, Con
 export function makeChannelScope(itemScope: <R>(fn: () => Promise<R>) => Promise<R>): {
   view(own: Map<string, Wired>, extra: Record<string, Connector>): Map<string, Wired>;
   scope<R>(channel: string, fn: () => Promise<R>): Promise<R>;
+  /** The channel of the running item, or nothing outside an item. */
+  channel(): string | undefined;
 } {
   const store = new AsyncLocalStorage<string>();
   return {
     view: (own, extra) => channelView(own, extra, () => store.getStore()),
     scope: (channel, fn) => itemScope(() => store.run(channel, fn)),
+    channel: () => store.getStore(),
   };
 }
