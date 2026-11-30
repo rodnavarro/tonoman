@@ -53,6 +53,10 @@ export interface OpenAiOptions {
   keys?: Record<string, OpenAiKey>;
   /** The largest request body that is forwarded, in bytes. Default 200 MB (a long recording). */
   maxBody?: number;
+  /** The largest JSON request body, in bytes. Default 10 MB. A JSON body is read whole; only a stream (a recording) may be larger. */
+  maxJson?: number;
+  /** The upstream names a work item's token may call. Default: all of them. A named key has its own scope (`allow`). */
+  tokenUpstreams?: string[];
   /** How long to wait for the upstream to start its answer, in ms. Default 10 minutes. */
   timeoutMs?: number;
   /** Stores one call. A failure is ignored: counting never fails a call. */
@@ -60,6 +64,12 @@ export interface OpenAiOptions {
 }
 
 const DEFAULT_MAX_BODY = 200 * 1024 * 1024;
+const DEFAULT_MAX_JSON = 10 * 1024 * 1024;
+/** What a record may hold of what a caller wrote: a model name that looks like one, and the numbers that are counted. */
+const MODEL_NAME = /^[A-Za-z0-9._:/-]{1,100}$/;
+const COUNTED = ["prompt_tokens", "completion_tokens", "total_tokens", "input_tokens", "output_tokens", "duration"];
+/** An answer to a failed call is relayed after the upstream key is taken out of it (up to this size). */
+const MAX_ERROR_BODY = 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 /** A JSON answer is read whole to find its `usage`. A larger one is passed on as a stream. */
 const MAX_JSON_ANSWER = 10 * 1024 * 1024;
@@ -133,6 +143,30 @@ function keyNameOf(keys: Record<string, OpenAiKey> | undefined, header: string |
   return found;
 }
 
+/** Only the counted numbers of the upstream's `usage` (or its `duration`). Nothing else it said is kept. */
+function countedUsage(a: { usage?: unknown; duration?: unknown }): Record<string, number> | undefined {
+  const src = a.usage && typeof a.usage === "object" ? (a.usage as Record<string, unknown>) : typeof a.duration === "number" ? { duration: a.duration } : undefined;
+  if (!src) return undefined;
+  const out: Record<string, number> = {};
+  for (const k of COUNTED) {
+    const v = src[k];
+    if (typeof v === "number" && Number.isFinite(v) && v >= 0) out[k] = v;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** The forms in which an upstream key can come back in an answer: itself, and its base64 at the three alignments. */
+function keyForms(key: string): string[] {
+  const forms = new Set<string>([key, encodeURIComponent(key), Buffer.from(key).toString("base64"), Buffer.from(`Bearer ${key}`).toString("base64")]);
+  for (const pad of ["", "x", "xx"]) {
+    const b = Buffer.from(pad + key).toString("base64").replace(/=+$/, "");
+    const inner = b.slice(pad ? 4 : 0, Math.max(4, b.length - 4)); // the part that does not depend on the neighbours
+    if (inner.length >= 8) forms.add(inner);
+  }
+  return [...forms].filter((f) => f.length >= 8);
+}
+const scrubText = (text: string, forms: string[]): string => forms.reduce((t, f) => t.split(f).join("[removed]"), text);
+
 function answer(res: ServerResponse, status: number, code: string, message: string): void {
   if (res.headersSent) return void res.destroy();
   res.writeHead(status, { "content-type": "application/json" });
@@ -185,17 +219,21 @@ export async function handleOpenAi(req: IncomingMessage, res: ServerResponse, o:
   const keyName = tokenWorkId ? null : keyNameOf(o.keys, authz);
   if (!tokenWorkId && !keyName) return answer(res, 401, "bad_gateway_credential", "A gateway token or a gateway key is needed.");
 
-  const route = routeOf(url.pathname);
+  // The path is checked as the client sent it: `new URL` would first resolve dot segments and turn a backslash into a slash.
+  const route = routeOf((req.url ?? "").split("?")[0]);
   if (!route) return answer(res, 404, "not_found", "Not a path this route forwards.");
   const up = o.upstreams[route.name];
   if (!up) return answer(res, 404, "unknown_upstream", `There is no upstream "${route.name}".`);
   if (keyName && !o.keys![keyName].allow.includes(route.name)) return answer(res, 403, "not_allowed", "This key may not call this upstream.");
+  if (tokenWorkId && o.tokenUpstreams && !o.tokenUpstreams.includes(route.name)) return answer(res, 403, "not_allowed", "A work item may not call this upstream.");
   const want = route.path === "/models" ? "GET" : "POST";
   if (req.method !== want) return answer(res, 405, "method_not_allowed", `Only ${want} is forwarded for this path.`);
 
+  const isJson = /^application\/json/i.test(String(req.headers["content-type"] ?? ""));
   const maxBody = o.maxBody ?? DEFAULT_MAX_BODY;
+  const maxJson = Math.min(maxBody, o.maxJson ?? DEFAULT_MAX_JSON);
   const declared = Number(req.headers["content-length"] ?? 0);
-  if (declared > maxBody) return answer(res, 413, "too_large", "The request body is too large.");
+  if (declared > (isJson ? maxJson : maxBody)) return answer(res, 413, "too_large", "The request body is too large.");
 
   const rec: CallRecord = { at: new Date(started).toISOString(), upstream: route.name, path: route.path, status: 0, bytesIn: 0, bytesOut: 0, ms: 0 };
   if (tokenWorkId) rec.workId = tokenWorkId;
@@ -210,10 +248,9 @@ export async function handleOpenAi(req: IncomingMessage, res: ServerResponse, o:
   };
 
   // The body: a JSON body is read (it is small) so the model name can be mapped; anything else streams through.
-  const isJson = /^application\/json/i.test(String(req.headers["content-type"] ?? ""));
   let json: Buffer | undefined;
   if (isJson && req.method === "POST") {
-    const b = await readAll(req, maxBody);
+    const b = await readAll(req, maxJson);
     if (!b) return finish(413), answer(res, 413, "too_large", "The request body is too large.");
     let obj: Record<string, unknown> | undefined;
     try {
@@ -222,7 +259,7 @@ export async function handleOpenAi(req: IncomingMessage, res: ServerResponse, o:
       obj = undefined;
     }
     if (obj && typeof obj.model === "string") {
-      rec.model = obj.model;
+      if (MODEL_NAME.test(obj.model)) rec.model = obj.model; // a caller's text is not stored
       const mapped = up.models?.[obj.model];
       json = mapped ? Buffer.from(JSON.stringify({ ...obj, model: mapped })) : b;
     } else json = b;
@@ -245,7 +282,10 @@ export async function handleOpenAi(req: IncomingMessage, res: ServerResponse, o:
   const timer = setTimeout(() => upReq.destroy(Object.assign(new Error("timeout"), { code: "GATEWAY_TIMEOUT" })), timeoutMs);
   timer.unref();
   res.on("close", () => {
-    if (!res.writableEnded) upReq.destroy();
+    if (!res.writableEnded) {
+      finish(499); // the caller went away
+      upReq.destroy();
+    }
     clearTimeout(timer);
   });
 
@@ -258,27 +298,36 @@ export async function handleOpenAi(req: IncomingMessage, res: ServerResponse, o:
 
   upReq.on("response", async (ur) => {
     clearTimeout(timer);
+    const forms = up.key ? keyForms(up.key) : [];
     const out: Record<string, string> = {};
     for (const [k, v] of Object.entries(ur.headers)) {
-      if (v !== undefined && !["content-length", "content-encoding", "transfer-encoding", "connection", "set-cookie"].includes(k)) out[k] = Array.isArray(v) ? v.join(", ") : v;
+      if (v === undefined || ["content-length", "content-encoding", "transfer-encoding", "connection", "set-cookie", "location", "content-location"].includes(k)) continue;
+      const value = Array.isArray(v) ? v.join(", ") : v;
+      if (forms.some((f) => value.includes(f))) continue; // a header that holds the upstream key is not passed on
+      out[k] = value;
     }
     const status = ur.statusCode ?? 502;
-    if (/^application\/json/i.test(String(ur.headers["content-type"] ?? ""))) {
-      const body = await readAll(ur, MAX_JSON_ANSWER);
-      if (body) {
+    const isJsonAnswer = /^application\/json/i.test(String(ur.headers["content-type"] ?? ""));
+    if (isJsonAnswer || status >= 400) {
+      const body = await readAll(ur, isJsonAnswer ? MAX_JSON_ANSWER : MAX_ERROR_BODY);
+      if (!body) return finish(502), answer(res, 502, "answer_too_large", "The upstream answer is too large.");
+      rec.bytesOut = body.length;
+      if (isJsonAnswer) {
         try {
-          const a = JSON.parse(body.toString("utf8")) as { usage?: unknown; duration?: unknown };
-          if (a.usage && typeof a.usage === "object") rec.usage = a.usage as Record<string, unknown>;
-          else if (typeof a.duration === "number") rec.usage = { duration: a.duration };
+          const u = countedUsage(JSON.parse(body.toString("utf8")) as { usage?: unknown; duration?: unknown });
+          if (u) rec.usage = u;
         } catch {
           /* not JSON after all: nothing to count */
         }
-        rec.bytesOut = body.length;
-        finish(status);
-        res.writeHead(status, out);
-        return void res.end(body);
       }
-      return answer(res, 502, "answer_too_large", "The upstream answer is too large.");
+      finish(status);
+      // An upstream that refuses a credential may print the credential it got. The caller gets a fixed text, not the upstream's.
+      if (status === 401 || status === 403) {
+        res.writeHead(status, { "content-type": "application/json" });
+        return void res.end(JSON.stringify({ error: { code: "upstream_rejected", message: "The upstream refused the credential of the gateway." } }));
+      }
+      res.writeHead(status, out);
+      return void res.end(forms.length ? scrubText(body.toString("utf8"), forms) : body);
     }
     res.writeHead(status, out);
     ur.on("data", (c: Buffer) => (rec.bytesOut += c.length));

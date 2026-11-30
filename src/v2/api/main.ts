@@ -47,6 +47,8 @@ export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void
           upstreams: parseUpstreams(env.TONOMAN_OPENAI_UPSTREAMS),
           keys: env.TONOMAN_OPENAI_KEYS ? parseKeys(env.TONOMAN_OPENAI_KEYS) : undefined,
           maxBody: env.TONOMAN_OPENAI_MAX_BODY ? Number(env.TONOMAN_OPENAI_MAX_BODY) : undefined,
+          maxJson: env.TONOMAN_OPENAI_MAX_JSON ? Number(env.TONOMAN_OPENAI_MAX_JSON) : undefined,
+          tokenUpstreams: env.TONOMAN_OPENAI_TOKEN_UPSTREAMS ? env.TONOMAN_OPENAI_TOKEN_UPSTREAMS.split(",").map((x) => x.trim()).filter(Boolean) : undefined,
           record: recordCalls(db),
         }
       : undefined;
