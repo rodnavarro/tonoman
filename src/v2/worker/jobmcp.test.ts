@@ -8,6 +8,8 @@ import * as path from "node:path";
 import type { TurnEvent, TurnRequest, TurnRunner } from "../../core/contracts";
 import { EventRecorder } from "./events";
 import { runHarnessJob, HarnessFailure, sweepJobDirs, type JobPayload } from "./job";
+import { McpServerUnavailable } from "../../harness/claudecode";
+import { errorOf } from "../jobs/routes";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -123,6 +125,23 @@ describe("a job with MCP servers", () => {
     const svc = [{ name: "svc", url: "http://crm-svc:8080/mcp", headers: { Authorization: SECRET } }];
     await expect(runHarnessJob(deps(r), "j", { ...payload, mcpServers: svc }, new AbortController().signal)).rejects.toBeInstanceOf(HarnessFailure);
     await expect(runHarnessJob(deps(r), "j", { ...payload, mcpServers: svc, mcpAllowedHosts: ["crm-svc"] }, new AbortController().signal)).resolves.toBeDefined();
+  });
+
+  it("a server that cannot be reached fails the job with mcp_server_unreachable, naming the server and never its url or header; the file is still removed", async () => {
+    let file = "";
+    const r = fake(async function* (req) {
+      file = req.mcpConfigFile!;
+      yield { kind: "error", err: new McpServerUnavailable([{ name: "crm", why: "not_connected" }, { name: "docs", why: "no_tools" }]) } as TurnEvent;
+    });
+    const e = await runHarnessJob(deps(r), "j", payload, new AbortController().signal).catch((x) => x);
+    expect(e).toBeInstanceOf(HarnessFailure);
+    expect(e.code).toBe("mcp_server_unreachable");
+    expect(e.message).toContain('"crm"');
+    expect(e.message).toContain('"docs"');
+    for (const secret of ["SECRET", "example.test", "localhost:9000"]) expect(e.message).not.toContain(secret);
+    await expect(fs.stat(file)).rejects.toThrow();
+    // and the app sees that code, with that message
+    expect(errorOf("failed", `${e.code}: ${e.message}`)).toEqual({ code: "mcp_server_unreachable", message: e.message });
   });
 
   it("a job whose servers cannot be put safely is refused, with a plain message and no value in it", async () => {
