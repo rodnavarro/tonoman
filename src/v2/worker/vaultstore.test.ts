@@ -1,0 +1,180 @@
+// A vault through Cloud's turn routes, for the refresh job: files are read into a temporary git folder that is deleted after, and a write is ONE commit, each
+// file based on the revision it was read at. The fake Cloud answers the shapes of the hub's V4 routes (files list, file by path, commit).
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { promises as fs } from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { createApiVaultStore, safeVaultPath, vaultRevision, VAULT_TMP_PREFIX } from "./vaultstore";
+
+const TOKEN = "tt1.eyJ2IjoxfQ.c2lnbmF0dXJl";
+let cloud: Server;
+let api = "";
+let files: Record<string, { text: string; revision: string }> = {};
+let seen: { method: string; url: string; auth: string; body: string }[] = [];
+let commitAnswer: { status: number; body: unknown } | null = null;
+let tmp: string;
+
+beforeAll(async () => {
+  tmp = await fs.mkdtemp(path.join(os.tmpdir(), "vstore-"));
+  cloud = createServer((req, res) => {
+    let b = "";
+    req.on("data", (c) => (b += c));
+    req.on("end", () => {
+      seen.push({ method: req.method ?? "", url: req.url ?? "", auth: String(req.headers.authorization), body: b });
+      const send = (status: number, body: unknown) => (res.writeHead(status, { "content-type": "application/json" }), res.end(JSON.stringify(body)));
+      const u = req.url ?? "";
+      if (req.method === "GET" && u === "/v1/turn/vaults/v1/files") return send(200, { files: Object.entries(files).map(([p, f]) => ({ path: p, size: f.text.length, revision: f.revision })) });
+      const m = /^\/v1\/turn\/vaults\/v1\/files\/(.+)$/.exec(u);
+      if (req.method === "GET" && m) {
+        const p = m[1].split("/").map(decodeURIComponent).join("/");
+        return files[p] ? send(200, { path: p, size: files[p].text.length, base64: Buffer.from(files[p].text).toString("base64"), revision: files[p].revision }) : send(404, { error: "not_found" });
+      }
+      if (req.method === "POST" && u === "/v1/turn/vaults/v1/commit") {
+        if (commitAnswer) return send(commitAnswer.status, commitAnswer.body);
+        const body = JSON.parse(b) as { files: { path: string; text: string }[] };
+        for (const f of body.files) files[f.path] = { text: f.text, revision: "c-new" };
+        return send(200, { revision: "c-new", files: body.files.map((f) => ({ path: f.path, revision: "c-new" })) });
+      }
+      send(404, { error: "not_found" });
+    });
+  });
+  await new Promise<void>((r) => cloud.listen(0, "127.0.0.1", r));
+  api = `http://127.0.0.1:${(cloud.address() as AddressInfo).port}`;
+});
+afterAll(async () => {
+  cloud.closeAllConnections();
+  cloud.close();
+  await fs.rm(tmp, { recursive: true, force: true });
+});
+beforeEach(() => {
+  seen = [];
+  commitAnswer = null;
+  files = {
+    "index.md": { text: "# Home\n[a](a.md)\n", revision: "r1" },
+    "notes/a.md": { text: "# A\n", revision: "r2" },
+    "notes/.order": { text: "a\n", revision: "r3" },
+    ".tonoman/pages.json": { text: "{}", revision: "r4" },
+  };
+});
+const brain = { id: "v1", tenant: "t", repoUrl: "" };
+const store = () => createApiVaultStore({ apiUrl: api, token: TOKEN, tmpRoot: tmp });
+const leftovers = async () => (await fs.readdir(tmp)).filter((n) => n.startsWith(VAULT_TMP_PREFIX));
+
+describe("the checkout", () => {
+  it("builds a git folder of ALL the vault's files (.order and .tonoman too), hands its path and the vault's revision to the refresh, and deletes it after", async () => {
+    let dirSeen = "";
+    const r = await store().withCheckout(brain, async (dir, revision) => {
+      dirSeen = dir;
+      expect(await fs.readFile(path.join(dir, "notes/a.md"), "utf8")).toBe("# A\n");
+      expect(await fs.readFile(path.join(dir, "notes/.order"), "utf8")).toBe("a\n");
+      expect(await fs.readFile(path.join(dir, ".tonoman/pages.json"), "utf8")).toBe("{}");
+      const { execFileSync } = await import("node:child_process");
+      expect(execFileSync("git", ["ls-tree", "-r", "--name-only", "HEAD"], { cwd: dir, encoding: "utf8" }).split("\n").filter(Boolean).sort()).toEqual([".tonoman/pages.json", "index.md", "notes/.order", "notes/a.md"]);
+      return revision;
+    });
+    expect(r).toMatch(/^[0-9a-f]{40}$/);
+    await expect(fs.stat(dirSeen)).rejects.toThrow();
+    expect(await leftovers()).toEqual([]);
+    // the token is only in the header
+    expect(seen.every((s) => s.auth === `Bearer ${TOKEN}`)).toBe(true);
+    expect(seen.map((s) => s.url + s.body).join(" ")).not.toContain(TOKEN);
+  });
+  it("the folder is deleted also when the refresh throws, and when a file cannot be read", async () => {
+    await expect(store().withCheckout(brain, async () => { throw new Error("boom"); })).rejects.toThrow("boom");
+    expect(await leftovers()).toEqual([]);
+    delete files["notes/a.md"]; // listed, then gone: the read answers 404 (the list is made first, so put it back in the list)
+    files["gone.md"] = { text: "x", revision: "r9" };
+    const s = store();
+    const orig = files["gone.md"];
+    // a file that is listed and cannot be read: make the list say so by removing it after listing
+    let first = true;
+    const f = (async (url: string, init?: RequestInit) => {
+      if (first && String(url).endsWith("/files")) { first = false; const r = await fetch(url, init); setTimeout(() => delete files["gone.md"], 0); return r; }
+      await new Promise((r) => setTimeout(r, 20));
+      return fetch(url, init);
+    }) as typeof fetch;
+    void orig;
+    await expect(createApiVaultStore({ apiUrl: api, token: TOKEN, tmpRoot: tmp, fetchFn: f }).withCheckout(brain, async () => 1)).rejects.toThrow(/could not be read/);
+    void s;
+    expect(await leftovers()).toEqual([]);
+  });
+  it("the revision of the vault is the same until a file changes, then it changes", async () => {
+    const a = await store().withCheckout(brain, async (_d, r) => r);
+    const b = await store().withCheckout(brain, async (_d, r) => r);
+    expect(a).toBe(b);
+    files["notes/a.md"].revision = "r7";
+    expect(await store().withCheckout(brain, async (_d, r) => r)).not.toBe(a);
+    expect(vaultRevision([{ path: "a", revision: "1" }, { path: "b", revision: "2" }])).toBe(vaultRevision([{ path: "b", revision: "2" }, { path: "a", revision: "1" }]));
+  });
+  it("a path that could write outside the folder, or into .git, is never written", async () => {
+    for (const bad of ["../x.md", "/etc/x", "a/../../x", ".git/config", "a/.GIT/x", "a\\b.md", "a//b.md"]) expect(safeVaultPath(bad), bad).toBe(false);
+    for (const ok of ["a.md", "notes/a.md", ".tonoman/index.md", "notes/.order", ".github/x.md"]) expect(safeVaultPath(ok), ok).toBe(true);
+    files["../evil.md"] = { text: "x", revision: "r8" };
+    files[".git/config"] = { text: "x", revision: "r8" };
+    await store().withCheckout(brain, async (dir) => {
+      expect(await fs.readdir(dir)).not.toContain("evil.md");
+      await expect(fs.stat(path.join(dir, "..", "evil.md"))).rejects.toThrow();
+    });
+    expect(seen.some((s) => s.url.includes("evil") || s.url.includes(".git"))).toBe(false); // not even asked for
+  });
+});
+
+describe("the write", () => {
+  it("is ONE commit with every file, each existing file based on the revision it was read at, a new file based on nothing, and the note as the message", async () => {
+    const s = store();
+    await s.withCheckout(brain, async () => 1);
+    seen = [];
+    const w = await s.writeFiles({ brain, files: [{ path: ".tonoman/pages.json", content: "{\"a\":1}" }, { path: ".tonoman/index.md", content: "# map" }], note: "Refresh: map", who: "Tonoman", system: true, basedOn: "x" });
+    expect(w.ok).toBe(true);
+    const posts = seen.filter((x) => x.method === "POST");
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(posts[0].body)).toEqual({ message: "Refresh: map", files: [{ path: ".tonoman/pages.json", text: "{\"a\":1}", basedOn: "r4" }, { path: ".tonoman/index.md", text: "# map" }] });
+  });
+  it("a file that changed since it was read (409 revision_changed) is 'superseded': the refresh goes again, it is not a failure", async () => {
+    const s = store();
+    await s.withCheckout(brain, async () => 1);
+    commitAnswer = { status: 409, body: { error: "revision_changed", revisions: { ".tonoman/pages.json": "r99" } } };
+    const w = await s.writeFiles({ brain, files: [{ path: ".tonoman/pages.json", content: "{}" }], note: "n", who: "Tonoman", system: true });
+    expect(w).toMatchObject({ ok: false, reason: "superseded" });
+  });
+  it("another refusal or a fault is a failure with a short plain detail, and no token in it", async () => {
+    const s = store();
+    await s.withCheckout(brain, async () => 1);
+    for (const [status, reason] of [[403, "not-allowed"], [500, "push-failed"], [413, "push-failed"]] as const) {
+      commitAnswer = { status, body: { error: "x", message: "Not saved: the vault could not be opened" } };
+      const w = await s.writeFiles({ brain, files: [{ path: ".tonoman/pages.json", content: "{}" }], note: "n", who: "Tonoman", system: true });
+      expect(w, String(status)).toMatchObject({ ok: false, reason });
+      expect(JSON.stringify(w)).not.toContain(TOKEN);
+    }
+  });
+  it("head() is the revision that the write returned when nobody else wrote, and another when somebody did", async () => {
+    const s = store();
+    await s.withCheckout(brain, async () => 1);
+    const w = await s.writeFiles({ brain, files: [{ path: ".tonoman/pages.json", content: "{\"n\":1}" }], note: "n", who: "Tonoman", system: true });
+    expect(w.ok && w.sha).toBe(await s.head(brain));
+    files["index.md"].revision = "someone-else";
+    expect(await s.head(brain)).not.toBe(w.ok && w.sha);
+  });
+});
+
+describe("the start-up sweep", () => {
+  it("removes an old vault folder that a stopped worker left (it holds a vault's files), with the job folders, and nothing else", async () => {
+    const { sweepJobDirs } = await import("./job");
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "sweepv-"));
+    const oldVault = path.join(root, `${VAULT_TMP_PREFIX}abc`);
+    const freshVault = path.join(root, `${VAULT_TMP_PREFIX}def`);
+    const other = path.join(root, "something-else");
+    for (const d of [oldVault, freshVault, other]) await fs.mkdir(d);
+    await fs.writeFile(path.join(oldVault, "page.md"), "secret page");
+    const past = new Date(Date.now() - 3 * 3600_000);
+    await fs.utimes(oldVault, past, past);
+    await fs.utimes(other, past, past);
+    expect(await sweepJobDirs(root, 3600_000)).toBe(1);
+    await expect(fs.stat(oldVault)).rejects.toThrow();
+    expect((await fs.stat(freshVault)).isDirectory()).toBe(true);
+    expect((await fs.stat(other)).isDirectory()).toBe(true);
+    await fs.rm(root, { recursive: true, force: true });
+  });
+});

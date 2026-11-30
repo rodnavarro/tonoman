@@ -6,6 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { issueToken } from "../gateway/gateway";
 import { unseal } from "../cloud/seal";
+import { indexFromResult, MAX_REFRESH_ROUNDS, type IndexBody } from "../cloud/vaultindex";
 import { mintTurnToken, TURN_TIMEOUT_SECONDS, TURN_TOKEN_GRACE_SECONDS } from "../turntoken";
 import { claimNext, endTurn, enqueueMessage, ConversationIdTaken } from "../queue/conversation";
 import { startSkillRun } from "../queue/skillruns";
@@ -16,6 +17,25 @@ import { endSkillRun } from "../queue/schedules";
 import { releaseWork, heartbeatWork, finishWork, getWork } from "../queue/work";
 import { rosterAgents, rosterVersion } from "../db/agents";
 import { rosterTag } from "../worker/rosterrow";
+
+/** A vault refresh ended: publish its index (checked: the vault of the item, small, the index's own fields), and queue the vault again when the refresh got only part of the way. */
+async function finishVaultRefresh(db: Pool, opts: ApiOptions, poolId: string, w: { id: string; payload: unknown }, b: { state?: string; result?: unknown }): Promise<void> {
+  if (b.state !== "done") return;
+  const claimed = w.payload as { vault?: string; agent?: string; round?: number };
+  if (!claimed.vault) return;
+  const { body, again } = indexFromResult(claimed.vault, b.result);
+  if (body && opts.vaultIndex) await opts.vaultIndex.publish(poolId, claimed.vault, body);
+  const round = (claimed.round ?? 0) + 1;
+  if (again && claimed.agent && round <= MAX_REFRESH_ROUNDS) {
+    await db.query(
+      `INSERT INTO work (id, kind, pool_id, payload)
+       SELECT $1, 'vault_refresh', $2, $3
+        WHERE NOT EXISTS (SELECT 1 FROM work WHERE pool_id = $2 AND kind = 'vault_refresh' AND state = 'queued' AND payload->>'vault' = $4)
+       ON CONFLICT (id) DO NOTHING`,
+      [`vr-${w.id}-again`, poolId, JSON.stringify({ vault: claimed.vault, agent: claimed.agent, round }), claimed.vault],
+    );
+  }
+}
 
 /** The servers of a job with their headers, unsealed. A job whose secret is gone (it ended) has no headers: the server then refuses the call. Never throws, never logs. */
 async function withHeaders(db: Pool, workId: string, servers: { name: string; url: string }[], sealKey: string): Promise<{ name: string; url: string; headers: Record<string, string> }[]> {
@@ -67,6 +87,8 @@ export interface ApiOptions {
   cloudApiUrl?: string;
   /** Tells Cloud that a turn or a skill run has ended (cloud/turnend.ts). */
   turnEnds?: { end(poolId: string, workId: string): Promise<void> };
+  /** Sends the index of a vault that a refresh worked out to Cloud, with the pool credential (cloud/vaultindex.ts). */
+  vaultIndex?: { publish(poolId: string, vault: string, body: IndexBody): Promise<void> };
   /** Resolves the `registry:` refs of the pool's Cloud agents, for the roster (cloud/refs.ts). Without it, the roster has no values. */
   registryRefs?: { resolve(poolId: string, rows: { id: string; source?: string; config: unknown }[]): Promise<Map<string, { botToken?: string; appToken?: string }>> };
   /** The runtime's seal key. With it, a claimed job that brings MCP servers carries their headers (unsealed for that claim only). */
@@ -156,7 +178,7 @@ export function createApi(opts: ApiOptions): http.Server {
             payload = { ...(payload as object), ...(opts.mcpAllowedHosts?.length ? { mcpAllowedHosts: opts.mcpAllowedHosts } : {}), mcpServers: await withHeaders(db, w.id, (w.payload as { mcpServers: { name: string; url: string }[] }).mcpServers, opts.sealKey) };
           }
           // A turn or a skill run shows Cloud's API a token for this one work item, this agent and this person (turntoken.ts). Nothing is stored for it.
-          if (opts.turnKey && (w.kind === "turn" || w.kind === "skill_run")) {
+          if (opts.turnKey && (w.kind === "turn" || w.kind === "skill_run" || w.kind === "vault_refresh")) {
             const p = w.payload as { agent?: string; agentId?: string; user?: string };
             const agent = p.agent ?? p.agentId;
             if (agent) {
@@ -197,7 +219,8 @@ export function createApi(opts: ApiOptions): http.Server {
       if (ok && w.kind === "skill_run") await endSkillRun(db, id, b.state);
       if (ok && w.kind === "job") await db.query("DELETE FROM job_secret WHERE job_id = $1", [w.refId]); // the job is over: its sealed headers go
       if (ok && w.kind === "turn") await endTurn(db, id, { state: b.state, partial: (b as { partial?: string }).partial, error: b.error });
-      if (ok && (w.kind === "turn" || w.kind === "skill_run")) void opts.turnEnds?.end(poolId, id);
+      if (ok && w.kind === "vault_refresh") await finishVaultRefresh(db, opts, poolId, w, b);
+      if (ok && (w.kind === "turn" || w.kind === "skill_run" || w.kind === "vault_refresh")) void opts.turnEnds?.end(poolId, id);
       return ok ? json(200, { ok: true }) : err(409, "lease_lost", "this worker no longer owns the item");
     }
 
