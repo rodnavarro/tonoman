@@ -14,7 +14,7 @@ import { makeBudgetGuard, parseBudget } from "../gateway/budget";
 import { budgetOfAgent, purgeOldCalls, recordCalls, spentSince, whoOfWork } from "../gateway/calls";
 import { createApi } from "./server";
 import { applyConfig, readConfig } from "./config";
-import { createJobRoutes, expireJobContent, parseTraceUrlTemplate, purgeOldJobs } from "../jobs/routes";
+import { createJobRoutes, dropEndedJobSecrets, expireJobContent, parseTraceUrlTemplate, purgeOldJobs } from "../jobs/routes";
 import { createRunRoutes } from "../runs/routes";
 import { startScheduleTick } from "../queue/schedules";
 import { startSlackInbound } from "../channels/inbound";
@@ -73,9 +73,9 @@ export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void
   if (turnKey && !/^[0-9a-f]{64}$/.test(turnKey)) throw new Error("TONOMAN_TURN_KEY must be 64 lowercase hex characters");
   const turnEnds = env.TONOMAN_CLOUD_URL && turnKey ? new TurnEnds(db, { sealKey: env.TONOMAN_SEAL_KEY, cloudUrl: env.TONOMAN_CLOUD_URL, log: (l) => process.stderr.write(`${l}
 `) }) : undefined;
-  const srv = createApi({ db, gateway, gatewaySecret: secret, turnKey, cloudApiUrl: env.TONOMAN_CLOUD_URL || undefined, turnEnds, registryRefs, defaultModel: env.TONOMAN_DEFAULT_MODEL || undefined, extraRoutes: [createJobRoutes(db, { traceUrlTemplate: parseTraceUrlTemplate(env.TONOMAN_TRACE_URL_TEMPLATE) }), createRunRoutes(db)] });
+  const srv = createApi({ db, gateway, gatewaySecret: secret, sealKey: env.TONOMAN_SEAL_KEY, turnKey, cloudApiUrl: env.TONOMAN_CLOUD_URL || undefined, turnEnds, registryRefs, defaultModel: env.TONOMAN_DEFAULT_MODEL || undefined, extraRoutes: [createJobRoutes(db, { traceUrlTemplate: parseTraceUrlTemplate(env.TONOMAN_TRACE_URL_TEMPLATE), sealKey: env.TONOMAN_SEAL_KEY }), createRunRoutes(db)] });
   // Jobs and their results are kept for 7 days.
-  const purge = () => void Promise.all([expireJobContent(db), purgeOldJobs(db), purgeOldCalls(db)]).catch((e) => process.stderr.write(`purge failed: ${e}\n`));
+  const purge = () => void Promise.all([dropEndedJobSecrets(db), expireJobContent(db), purgeOldJobs(db), purgeOldCalls(db)]).catch((e) => process.stderr.write(`purge failed: ${e}\n`));
   purge();
   const purgeTimer = setInterval(purge, 3600_000);
   purgeTimer.unref();

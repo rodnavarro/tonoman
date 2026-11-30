@@ -258,6 +258,17 @@ CREATE INDEX gateway_call_agent_idx ON gateway_call (agent_id, at) WHERE agent_i
 -- The cost of a call in US dollars, worked out when it was recorded (a later change of price does not change it). price_unknown: the model had no price, so the cost is 0.
 ALTER TABLE gateway_call ADD COLUMN cost_usd numeric(16,8), ADD COLUMN price_unknown boolean;`,
   },
+  {
+    id: "0016_job_secret",
+    sql: `
+-- The headers of the MCP servers that a job brings (credentials of the app's own servers): sealed with the runtime's seal key, one row for each job that has servers.
+-- The row goes when the job ends, and with the job.
+CREATE TABLE job_secret (
+  job_id text PRIMARY KEY REFERENCES job(id) ON DELETE CASCADE,
+  sealed bytea NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);`,
+  },
 ];
 
 /** Runs the migrations that have not run yet. Safe to call from several processes. */

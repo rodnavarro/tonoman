@@ -7,7 +7,7 @@ import type { WorkItem, WorkResult } from "./client";
 import { ApiClient } from "./client";
 import { runWorkerLoop, type Handler } from "./loop";
 import { dropAwsCredentials, gatewayServesLogins, type Inference } from "./harnessenv";
-import { HarnessFailure, runHarnessJob, type JobDeps, type JobPayload } from "./job";
+import { HarnessFailure, runHarnessJob, sweepJobDirs, type JobDeps, type JobPayload } from "./job";
 import { checkJobResult } from "./jobresult";
 import { EventRecorder, toRunUsage } from "./events";
 import { alivePath, touchAlive } from "./alive";
@@ -67,6 +67,8 @@ export async function runWorkerV2(env: NodeJS.ProcessEnv = process.env): Promise
   process.once("SIGINT", () => ac.abort());
 
   process.stdout.write(`worker: ${slots} slots, inference ${inference}, api ${apiUrl}\n`);
+  // A run that was cut short by a stop of this worker may have left its folder (it may hold a job's MCP file): the old ones go.
+  void sweepJobDirs().catch(() => {});
   const client = new ApiClient(apiUrl, token);
   // The turn runtime is made at the first turn, so a worker that only runs jobs never loads the v1 turn code.
   let made: Promise<TurnRuntime & SkillRuntime> | undefined;
