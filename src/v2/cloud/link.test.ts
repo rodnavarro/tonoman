@@ -388,6 +388,15 @@ describe("a Hub chat item for a disabled agent is answered, not dropped in silen
     expect((await t.pool.query("SELECT 1 FROM run_event")).rowCount).toBe(0);
   });
 
+  it("an agent of ANOTHER pool, which is switched off there, gets no reply here: the answer would tell this person that the agent exists", async () => {
+    await t.pool.query("INSERT INTO pool (id, name) VALUES ('p9','nine') ON CONFLICT DO NOTHING");
+    await t.pool.query("INSERT INTO agent (id, pool_id, config, enabled) VALUES ('elsewhere','p9','{}',false)");
+    expect(await applyItem(t.pool, "p1", chat(7, { agentId: "elsewhere" }), noTrace)).toBe(true); // still acked and dropped
+    expect((await t.pool.query("SELECT 1 FROM run_event")).rowCount).toBe(0);
+    expect((await t.pool.query("SELECT 1 FROM work WHERE pool_id = 'p1'")).rowCount).toBe(0);
+    expect(await pushed()).toHaveLength(0);
+  });
+
   it("an agent that is enabled gets its turn, and no 'switched off' reply", async () => {
     await t.pool.query("UPDATE agent SET enabled = true WHERE id = 'nova'");
     await applyItem(t.pool, "p1", chat(7), noTrace);
