@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import { promises as fs } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { createApiVaultStore, safeVaultPath, vaultRevision, VAULT_TMP_PREFIX } from "./vaultstore";
+import { createApiVaultStore, safeVaultPath, VAULT_TMP_PREFIX } from "./vaultstore";
 
 const TOKEN = "tt1.eyJ2IjoxfQ.c2lnbmF0dXJl";
 let cloud: Server;
@@ -14,6 +14,8 @@ let api = "";
 let files: Record<string, { text: string; revision: string }> = {};
 let seen: { method: string; url: string; auth: string; body: string }[] = [];
 let commitAnswer: { status: number; body: unknown } | null = null;
+let head = "h0";
+let withRevision = true;
 let tmp: string;
 
 beforeAll(async () => {
@@ -25,7 +27,7 @@ beforeAll(async () => {
       seen.push({ method: req.method ?? "", url: req.url ?? "", auth: String(req.headers.authorization), body: b });
       const send = (status: number, body: unknown) => (res.writeHead(status, { "content-type": "application/json" }), res.end(JSON.stringify(body)));
       const u = req.url ?? "";
-      if (req.method === "GET" && u === "/v1/turn/vaults/v1/files") return send(200, { files: Object.entries(files).map(([p, f]) => ({ path: p, size: f.text.length, revision: f.revision })) });
+      if (req.method === "GET" && u === "/v1/turn/vaults/v1/files") return send(200, { ...(withRevision ? { revision: head } : {}), files: Object.entries(files).map(([p, f]) => ({ path: p, size: f.text.length, revision: f.revision })) });
       const m = /^\/v1\/turn\/vaults\/v1\/files\/(.+)$/.exec(u);
       if (req.method === "GET" && m) {
         const p = m[1].split("/").map(decodeURIComponent).join("/");
@@ -34,8 +36,9 @@ beforeAll(async () => {
       if (req.method === "POST" && u === "/v1/turn/vaults/v1/commit") {
         if (commitAnswer) return send(commitAnswer.status, commitAnswer.body);
         const body = JSON.parse(b) as { files: { path: string; text: string }[] };
+        head = "h-after-commit";
         for (const f of body.files) files[f.path] = { text: f.text, revision: "c-new" };
-        return send(200, { revision: "c-new", files: body.files.map((f) => ({ path: f.path, revision: "c-new" })) });
+        return send(200, { revision: head, files: body.files.map((f) => ({ path: f.path, revision: "c-new" })) });
       }
       send(404, { error: "not_found" });
     });
@@ -51,6 +54,8 @@ afterAll(async () => {
 beforeEach(() => {
   seen = [];
   commitAnswer = null;
+  head = "h0";
+  withRevision = true;
   files = {
     "index.md": { text: "# Home\n[a](a.md)\n", revision: "r1" },
     "notes/a.md": { text: "# A\n", revision: "r2" },
@@ -74,7 +79,7 @@ describe("the checkout", () => {
       expect(execFileSync("git", ["ls-tree", "-r", "--name-only", "HEAD"], { cwd: dir, encoding: "utf8" }).split("\n").filter(Boolean).sort()).toEqual([".tonoman/pages.json", "index.md", "notes/.order", "notes/a.md"]);
       return revision;
     });
-    expect(r).toMatch(/^[0-9a-f]{40}$/);
+    expect(r).toBe("h0"); // Cloud's revision of the vault
     await expect(fs.stat(dirSeen)).rejects.toThrow();
     expect(await leftovers()).toEqual([]);
     // the token is only in the header
@@ -122,20 +127,24 @@ describe("the checkout", () => {
     const f = (async (url: string, init?: RequestInit) => {
       const r = await fetch(url, init);
       if (!String(url).endsWith("/files")) return r;
-      const j = (await r.json()) as { files: unknown[] };
-      return new Response(JSON.stringify({ files: [...j.files, j.files[0]] }), { status: 200 });
+      const j = (await r.json()) as { revision: string; files: unknown[] };
+      return new Response(JSON.stringify({ revision: j.revision, files: [...j.files, j.files[0]] }), { status: 200 });
     }) as typeof fetch;
     const e = await createApiVaultStore({ apiUrl: api, token: TOKEN, tmpRoot: tmp, fetchFn: f }).withCheckout(brain, async () => 1).catch((x) => x as Error);
     expect(String(e.message)).toMatch(/twice/);
     expect(await leftovers()).toEqual([]);
   });
-  it("the revision of the vault is the same until a file changes, then it changes", async () => {
-    const a = await store().withCheckout(brain, async (_d, r) => r);
-    const b = await store().withCheckout(brain, async (_d, r) => r);
-    expect(a).toBe(b);
-    files["notes/a.md"].revision = "r7";
-    expect(await store().withCheckout(brain, async (_d, r) => r)).not.toBe(a);
-    expect(vaultRevision([{ path: "a", revision: "1" }, { path: "b", revision: "2" }])).toBe(vaultRevision([{ path: "b", revision: "2" }, { path: "a", revision: "1" }]));
+  it("the revision of the vault is Cloud's own: the one that the list answers, the same until Cloud says another; a list with no revision is refused in plain words", async () => {
+    expect(await store().withCheckout(brain, async (_d, r) => r)).toBe("h0");
+    head = "h7";
+    expect(await store().withCheckout(brain, async (_d, r) => r)).toBe("h7");
+    files["notes/a.md"].revision = "r-other"; // a file's own revision does not make the vault's
+    expect(await store().withCheckout(brain, async (_d, r) => r)).toBe("h7");
+    withRevision = false;
+    const e = await store().withCheckout(brain, async () => 1).catch((x) => x as Error);
+    expect(String(e.message)).toMatch(/revision/);
+    expect(await store().head(brain)).toBeNull();
+    expect(await leftovers()).toEqual([]);
   });
   it("a path that could write outside the folder, or into .git, is never written", async () => {
     for (const bad of ["../x.md", "/etc/x", "a/../../x", ".git/config", "a/.GIT/x", "a\\b.md", "a//b.md", "C:/x.md", "c:x.md", "C:\\x.md", "//server/share/x.md", "a/b:c.md", "a/b\u0000c.md", "a\u001fb.md", "a\nb.md", "a/\u007fb.md", "x".repeat(600)]) expect(safeVaultPath(bad), JSON.stringify(bad)).toBe(false);
@@ -182,8 +191,9 @@ describe("the write", () => {
     const s = store();
     await s.withCheckout(brain, async () => 1);
     const w = await s.writeFiles({ brain, files: [{ path: ".tonoman/pages.json", content: "{\"n\":1}" }], note: "n", who: "Tonoman", system: true });
+    expect(w.ok && w.sha).toBe("h-after-commit"); // the commit's own revision: Cloud's
     expect(w.ok && w.sha).toBe(await s.head(brain));
-    files["index.md"].revision = "someone-else";
+    head = "someone-else";
     expect(await s.head(brain)).not.toBe(w.ok && w.sha);
   });
 });

@@ -2,9 +2,8 @@
 // builds a temporary git folder from the vault's files, lets the refresh read it, and deletes it, also when the refresh fails. `refreshBrain`
 // (src/brains/refresh.ts) is the same code as v1's; it only needs a folder it can run `git` in, and a way to write files back.
 //
-// The vault's own state has no single head revision here: Cloud gives each FILE the revision of the commit that last changed it. So the revision of a
-// whole vault is a hash of every path and its revision. It is the same until any file changes, which is all the refresh asks of it.
-import { createHash } from "node:crypto";
+// The revision of the vault is Cloud's: `GET .../files` answers it with the list, and a commit answers the new one. The refresh only compares it with
+// itself (is the vault still as it was read?), so Cloud owns it and nothing here works it out.
 import { execFile } from "node:child_process";
 import { promises as fs } from "node:fs";
 import * as os from "node:os";
@@ -44,13 +43,6 @@ export function safeVaultPath(p: string): boolean {
   return !p.split("/").some((x) => x === "" || x === "." || x === ".." || x.toLowerCase() === ".git");
 }
 
-/** PURE: the revision of a whole vault from the revision of each file. */
-export function vaultRevision(files: Pick<VaultFile, "path" | "revision">[]): string {
-  const h = createHash("sha256");
-  for (const f of [...files].sort((a, b) => (a.path < b.path ? -1 : 1))) h.update(`${f.path}\0${f.revision}\n`);
-  return h.digest("hex").slice(0, 40);
-}
-
 export function createApiVaultStore(o: ApiVaultStoreOptions) {
   const f = o.fetchFn ?? fetch;
   const base = o.apiUrl.replace(/\/+$/, "");
@@ -74,14 +66,16 @@ export function createApiVaultStore(o: ApiVaultStoreOptions) {
     return { status: r.status, json };
   };
   const vaultPath = (id: string) => `/v1/turn/vaults/${encodeURIComponent(id)}`;
-  const list = async (id: string): Promise<VaultFile[]> => {
+  const list = async (id: string): Promise<{ revision: string; files: VaultFile[] }> => {
     const r = await call("GET", `${vaultPath(id)}/files`);
     if (r.status !== 200 || !Array.isArray(r.json?.files)) throw new Error(`the vault's files could not be listed (${r.status})`);
-    return (r.json.files as VaultFile[]).filter((x) => x && typeof x.path === "string" && typeof x.revision === "string" && safeVaultPath(x.path));
+    if (typeof r.json.revision !== "string" || !r.json.revision) throw new Error("Cloud did not say which revision of the vault this is");
+    const files = (r.json.files as VaultFile[]).filter((x) => x && typeof x.path === "string" && typeof x.revision === "string" && safeVaultPath(x.path));
+    return { revision: r.json.revision, files };
   };
 
   async function withCheckout<T>(b: BrainRef, fn: (dir: string, revision: string) => Promise<T>): Promise<T> {
-    const files = await list(b.id);
+    const { revision, files } = await list(b.id);
     const dir = await fs.mkdtemp(path.join(o.tmpRoot ?? os.tmpdir(), VAULT_TMP_PREFIX));
     try {
       const mine = new Map<string, string>();
@@ -106,7 +100,7 @@ export function createApiVaultStore(o: ApiVaultStoreOptions) {
       await git(dir, ["init", "-q"]);
       await git(dir, ["add", "-A", "-f"]);
       await git(dir, ["commit", "-q", "--allow-empty", "-m", "snapshot"]);
-      return await fn(dir, vaultRevision(files));
+      return await fn(dir, revision);
     } finally {
       await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
     }
@@ -127,17 +121,17 @@ export function createApiVaultStore(o: ApiVaultStoreOptions) {
     }
     if (r.status === 409 && r.json?.error === "revision_changed") return { ok: false, reason: "superseded", detail: "the vault changed since it was read" };
     if (r.status !== 200 || !Array.isArray(r.json?.files)) return { ok: false, reason: r.status === 403 ? "not-allowed" : "push-failed", detail: typeof r.json?.message === "string" ? String(r.json.message).slice(0, 200) : `Cloud answered ${r.status}` };
-    // What the vault holds now, if nobody else writes: the files as they were, with ours at their new revision.
+    // What the vault holds now, if nobody else writes: the files as they were, with ours at their new revision. The vault's revision is the commit's.
     const after = new Map(was);
     for (const x of r.json.files as { path: string; revision: string }[]) after.set(x.path, x.revision);
     known.set(req.brain.id, after);
-    return { ok: true, paths: req.files.map((x) => x.path), sha: vaultRevision([...after].map(([p, revision]) => ({ path: p, revision }))) };
+    return { ok: true, paths: req.files.map((x) => x.path), sha: typeof r.json.revision === "string" ? r.json.revision : null };
   }
 
   /** The vault's revision now. */
   async function head(b: BrainRef): Promise<string | null> {
     try {
-      return vaultRevision(await list(b.id));
+      return (await list(b.id)).revision;
     } catch {
       return null;
     }
