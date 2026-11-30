@@ -45,6 +45,10 @@ export class CloudClient {
   trace(requestId: string, trace: unknown): Promise<unknown> {
     return this.call("POST", `/v1/runtime/traces/${encodeURIComponent(requestId)}`, trace);
   }
+  /** A turn or a skill run has ended: Cloud refuses its turn token from now on. */
+  endTurn(workId: string): Promise<unknown> {
+    return this.call("POST", `/v1/runtime/turns/${encodeURIComponent(workId)}/end`, {});
+  }
   heartbeat(h: { version: string; workers: number; queued: number; running: number; freeSlots: number }): Promise<unknown> {
     return this.call("PUT", "/v1/pool/heartbeat", h);
   }

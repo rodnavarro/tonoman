@@ -5,6 +5,7 @@ import * as http from "node:http";
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { issueToken } from "../gateway/gateway";
+import { mintTurnToken, TURN_TIMEOUT_SECONDS, TURN_TOKEN_GRACE_SECONDS } from "../turntoken";
 import { claimNext, endTurn, enqueueMessage, ConversationIdTaken } from "../queue/conversation";
 import { startSkillRun } from "../queue/skillruns";
 import { openRecord, closeRecord, readRecord, RecordRejected, type RecordKey } from "../queue/skillrecord";
@@ -47,6 +48,12 @@ export interface ApiOptions {
   extraRoutes?: Route[];
   /** The inference gateway handler (src/v2/gateway). It answers /v1/llm/* with its own token check. */
   gateway?: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<boolean>;
+  /** The pool's turn key (64 hex characters). With it, a claimed turn or skill run carries a turn token (turntoken.ts). Without it, none. */
+  turnKey?: string;
+  /** Cloud's API base, sent with a turn token so the harness knows where to call (`TONOMAN_API_URL`). */
+  cloudApiUrl?: string;
+  /** Tells Cloud that a turn or a skill run has ended (cloud/turnend.ts). */
+  turnEnds?: { end(poolId: string, workId: string): Promise<void> };
   /** Signs the gateway token that a claimed work item carries. Without it, no token is added. */
   gatewaySecret?: string;
   /** The model the gateway forwards by default (TONOMAN_DEFAULT_MODEL). A turn item carries it: the agent's own model may be an alias. */
@@ -124,7 +131,17 @@ export function createApi(opts: ApiOptions): http.Server {
         }
         if (w) {
           const forTurn = w.kind === "turn" && opts.defaultModel ? { model: opts.defaultModel } : {};
-          const payload = opts.gatewaySecret ? { ...forTurn, ...(w.payload as object), gatewayToken: issueToken(opts.gatewaySecret, w.id) } : w.payload;
+          let payload = opts.gatewaySecret ? { ...forTurn, ...(w.payload as object), gatewayToken: issueToken(opts.gatewaySecret, w.id) } : w.payload;
+          // A turn or a skill run shows Cloud's API a token for this one work item, this agent and this person (turntoken.ts). Nothing is stored for it.
+          if (opts.turnKey && (w.kind === "turn" || w.kind === "skill_run")) {
+            const p = w.payload as { agent?: string; agentId?: string; user?: string };
+            const agent = p.agent ?? p.agentId;
+            if (agent) {
+              const iat = Math.floor(Date.now() / 1000);
+              const turnToken = mintTurnToken(opts.turnKey, { pool: poolId, agent, user: p.user || "-", turn: w.id, iat, exp: iat + TURN_TIMEOUT_SECONDS + TURN_TOKEN_GRACE_SECONDS });
+              payload = { ...(payload as object), turnToken, ...(opts.cloudApiUrl ? { cloudApiUrl: opts.cloudApiUrl } : {}) };
+            }
+          }
           return json(200, { id: w.id, kind: w.kind, attempt: w.attempt, lease_until: w.leaseUntil, payload });
         }
         if (ac.signal.aborted || res.destroyed || Date.now() >= end) return json(204);
@@ -156,6 +173,7 @@ export function createApi(opts: ApiOptions): http.Server {
       const ok = await finishWork(db, id, workerId, { state: b.state, result: b.result, usage: b.usage, error: b.error });
       if (ok && w.kind === "skill_run") await endSkillRun(db, id, b.state);
       if (ok && w.kind === "turn") await endTurn(db, id, { state: b.state, partial: (b as { partial?: string }).partial, error: b.error });
+      if (ok && (w.kind === "turn" || w.kind === "skill_run")) void opts.turnEnds?.end(poolId, id);
       return ok ? json(200, { ok: true }) : err(409, "lease_lost", "this worker no longer owns the item");
     }
 

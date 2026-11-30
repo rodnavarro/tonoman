@@ -4,14 +4,14 @@ import { createHmac } from "node:crypto";
 import { describe, it, expect } from "vitest";
 import { MAX_TURN_TOKEN_SECONDS, TURN_TOKEN_GRACE_SECONDS, mintTurnToken, turnKeyFor, verifyTurnToken, type TurnClaims } from "./turntoken";
 
-const KEY = "turn-key-for-tests-0123456789abcdef";
+const KEY = "0123456789abcdef".repeat(4); // a turn key: 64 hex characters, the signing key is the 32 bytes they stand for
 const b64 = (s: string | Buffer) => Buffer.from(s).toString("base64url");
 const claims = { pool: "p1", agent: "00000000-0000-4000-8000-000000000001", user: "U123", turn: "w-1", iat: 1_000_000, exp: 1_000_000 + 1500 };
 
 describe("the format, with vectors that do not use the module's own code", () => {
   it("is `tt1.` + base64url of the claims JSON + `.` + base64url of the HMAC-SHA256 of `tt1.<claims>`", () => {
     const body = b64(JSON.stringify({ v: 1, ...claims }));
-    const sig = createHmac("sha256", KEY).update(`tt1.${body}`).digest("base64url");
+    const sig = createHmac("sha256", Buffer.from(KEY, "hex")).update(`tt1.${body}`).digest("base64url");
     expect(mintTurnToken(KEY, claims)).toBe(`tt1.${body}.${sig}`);
   });
   it("the claims have a fixed order and no spaces, so another implementation makes the same bytes", () => {
@@ -19,11 +19,19 @@ describe("the format, with vectors that do not use the module's own code", () =>
     expect(Buffer.from(body, "base64url").toString()).toBe('{"v":1,"pool":"p1","agent":"00000000-0000-4000-8000-000000000001","user":"U123","turn":"w-1","iat":1000000,"exp":1001500}');
   });
   it("a frozen vector (a change of the format shows here)", () => {
-    expect(mintTurnToken(KEY, claims)).toBe("tt1.eyJ2IjoxLCJwb29sIjoicDEiLCJhZ2VudCI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInVzZXIiOiJVMTIzIiwidHVybiI6InctMSIsImlhdCI6MTAwMDAwMCwiZXhwIjoxMDAxNTAwfQ.7k9F0vpDKybyNAMU_sKn3Xmh9ss1DT0IrbfeGvHqYSM");
+    expect(mintTurnToken(KEY, claims)).toBe("tt1.eyJ2IjoxLCJwb29sIjoicDEiLCJhZ2VudCI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInVzZXIiOiJVMTIzIiwidHVybiI6InctMSIsImlhdCI6MTAwMDAwMCwiZXhwIjoxMDAxNTAwfQ.ns-X6hG8U-bvsyejvY9LSnmAZ8MceL22O2AOQOLcnpE");
   });
   it("the turn key is HMAC-SHA256(cloud secret, `turn-key:` + pool id), hex", () => {
     expect(turnKeyFor("cloud-secret", "p1")).toBe(createHmac("sha256", "cloud-secret").update("turn-key:p1").digest("hex"));
     expect(turnKeyFor("cloud-secret", "p1")).not.toBe(turnKeyFor("cloud-secret", "p2"));
+  });
+});
+
+describe("the signing key is the decoded bytes of the hex turn key", () => {
+  it("a token signed with the hex text as the key is refused", () => {
+    const body = b64(JSON.stringify({ v: 1, ...claims }));
+    const wrong = createHmac("sha256", KEY).update(`tt1.${body}`).digest("base64url");
+    expect(verifyTurnToken(KEY, `tt1.${body}.${wrong}`, 1_000_100)).toBeNull();
   });
 });
 
@@ -34,7 +42,7 @@ describe("verifyTurnToken", () => {
     expect(verifyTurnToken(KEY, ok(), now)).toEqual({ v: 1, ...claims } satisfies TurnClaims);
   });
   it("refuses a wrong key, a changed claim, a changed signature, and a token made of other parts", () => {
-    expect(verifyTurnToken("another-key", ok(), now)).toBeNull();
+    expect(verifyTurnToken("fedcba9876543210".repeat(4), ok(), now)).toBeNull();
     const [p, body, sig] = ok().split(".");
     const other = b64(JSON.stringify({ v: 1, ...claims, agent: "someone-else" }));
     expect(verifyTurnToken(KEY, `${p}.${other}.${sig}`, now)).toBeNull();
@@ -63,7 +71,7 @@ describe("verifyTurnToken", () => {
   it("refuses a claim of the wrong type, even when it is signed", () => {
     for (const bad of [{ ...claims, exp: "x" }, { ...claims, agent: 5 }, { ...claims, user: null }, { ...claims, pool: "" }, { ...claims, turn: "" }]) {
       const body = b64(JSON.stringify({ v: 1, ...bad }));
-      const sig = createHmac("sha256", KEY).update(`tt1.${body}`).digest("base64url");
+      const sig = createHmac("sha256", Buffer.from(KEY, "hex")).update(`tt1.${body}`).digest("base64url");
       expect(verifyTurnToken(KEY, `tt1.${body}.${sig}`, now), JSON.stringify(bad)).toBeNull();
     }
   });
@@ -76,7 +84,7 @@ describe("mintTurnToken", () => {
     expect(verifyTurnToken(KEY, t, 5001)?.exp).toBe(5000 + 1500);
   });
   it("refuses to mint without a key, or for a person or an agent that is empty", () => {
-    expect(() => mintTurnToken("", claims)).toThrow();
+    for (const bad of ["", "not-hex", KEY.toUpperCase(), KEY.slice(2)]) expect(() => mintTurnToken(bad, claims), bad).toThrow();
     expect(() => mintTurnToken(KEY, { ...claims, agent: "" })).toThrow();
     expect(() => mintTurnToken(KEY, { ...claims, exp: claims.iat })).toThrow(); // already over
   });

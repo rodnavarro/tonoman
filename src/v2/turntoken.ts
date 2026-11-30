@@ -31,7 +31,9 @@ const CLOCK_SKEW_SECONDS = 60;
 
 const PREFIX = "tt1";
 
-const sign = (key: string, text: string): string => createHmac("sha256", key).update(text).digest("base64url");
+/** The turn key is 64 hex characters; the signing key is the 32 bytes they stand for. */
+const HEX_KEY = /^[0-9a-f]{64}$/;
+const sign = (key: string, text: string): string => createHmac("sha256", Buffer.from(key, "hex")).update(text).digest("base64url");
 
 /** PURE: the key of a pool's turn tokens. Cloud derives it; the runtime gets it when it enrols. */
 export function turnKeyFor(cloudSecret: string, poolId: string): string {
@@ -40,7 +42,7 @@ export function turnKeyFor(cloudSecret: string, poolId: string): string {
 
 /** PURE: the token for a turn. Throws on a key or a claim that cannot make a token. */
 export function mintTurnToken(key: string, c: NewClaims): string {
-  if (!key) throw new Error("a turn token needs a key");
+  if (!HEX_KEY.test(key)) throw new Error("the turn key must be 64 lowercase hex characters");
   for (const f of ["pool", "agent", "user", "turn"] as const) if (typeof c[f] !== "string" || !c[f]) throw new Error(`a turn token needs the claim "${f}"`);
   if (!Number.isInteger(c.iat) || !Number.isInteger(c.exp) || c.exp <= c.iat) throw new Error("a turn token must expire after it is made");
   // The field order is part of the format.
@@ -51,7 +53,7 @@ export function mintTurnToken(key: string, c: NewClaims): string {
 /** PURE: the claims of a token that is good now, or null. Never throws. The signature is compared in constant time. */
 export function verifyTurnToken(key: string, token: string, nowSeconds: number = Math.floor(Date.now() / 1000)): TurnClaims | null {
   try {
-    if (!key || typeof token !== "string" || token.length > 4096) return null;
+    if (!HEX_KEY.test(key) || typeof token !== "string" || token.length > 4096) return null;
     const parts = token.split(".");
     if (parts.length !== 3 || parts[0] !== PREFIX) return null;
     const want = Buffer.from(sign(key, `${parts[0]}.${parts[1]}`));
