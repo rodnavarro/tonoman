@@ -265,7 +265,9 @@ A runtime that is not enrolled in Cloud reads its pools and agents from one JSON
 | `TONOMAN_ANTHROPIC_API_KEY` | turns on the Anthropic gateway (for tests and API-key installs) |
 | `TONOMAN_OPENAI_UPSTREAMS` | turns on the model-server route (see "Model servers through the gateway"): JSON `{"<name>": {"url": "http(s)://...", "key": "...", "models": {"<friendly>": "<server name>"}, "proxy": "http://..."}}` |
 | `TONOMAN_OPENAI_KEYS` | JSON `{"<name>": {"key": "...", "allow": ["<upstream name>"]}}`: named keys for callers that are not a work item |
-| `TONOMAN_OPENAI_MAX_BODY` | the largest request body of that route, in bytes; default 200 MB |
+| `TONOMAN_OPENAI_MAX_BODY` | the largest streamed request body of that route (a recording), in bytes; default 200 MB |
+| `TONOMAN_OPENAI_MAX_JSON` | the largest JSON request body of that route, in bytes; default 10 MB |
+| `TONOMAN_OPENAI_TOKEN_UPSTREAMS` | comma-separated upstream names that a work item's token may call. Default: all. A work item's token has no scope of its own unless this is set; only a named key has one (`allow`) |
 | `TONOMAN_DEFAULT_MODEL` | the model of an agent that names none |
 | the variables the config file names | the pool tokens |
 
@@ -342,6 +344,7 @@ The bodies of v1's Skill workflows are plain functions in `src/worker/skillbody.
 - **Upstream key and proxy:** the upstream's own key is added by the gateway and never sent to the caller; the credentials of the caller are not sent on. An upstream may have an `http` `proxy` (for example a tailnet egress): its requests, and only its, go through it with CONNECT.
 - **Bodies:** a JSON request body is read, and `model` is mapped with the `models` of the upstream. Any other body (a multipart recording) streams through, up to `TONOMAN_OPENAI_MAX_BODY` (`413` over it). A JSON answer is read to find its `usage` (or `duration` for audio); other answers stream. `502` when the upstream cannot be reached, `504` when it does not start to answer in 10 minutes.
 - **Moving a caller needs no code.** Both callers already take an OpenAI-style provider row (`url`, `model`, `key`; the key is sent as `Authorization: Bearer`). Plaud transcription: set the provider `url` to `$TONOMAN_API_URL/v1/llm/openai/<name>` and its `key` to a named key. The wiki reindex: set `SECONDBRAIN_LLM_URL` to `$TONOMAN_API_URL/v1/llm/openai/<name>` and `SECONDBRAIN_LLM_KEY` to a named key. The model names stay the same, because the upstream's `models` map turns them into the server's names.
+- **What a caller cannot do:** the path is checked as the client sent it, before any URL clean-up. The upstream's key never goes back: an answer to a failed call is relayed after the key (plain, URL-encoded and base64) is taken out of it, a `401` or `403` of the upstream becomes a fixed text, and a header that holds the key or a `Location` is dropped. A record keeps a model name only if it matches `^[A-Za-z0-9._:/-]{1,100}$`, and of the usage only the numbers that are counted. A caller that goes away is recorded as `499`.
 - **Counting:** each call is a row of `gateway_call`: time, work id or key name, upstream, model, path, status, bytes in and out, milliseconds, the usage the upstream reported. No request body, answer body, prompt or key is stored or logged. Rows are kept 30 days. A call is not added to the trace of the work item: the `seq` of a trace belongs to the worker. The row has the work id.
 
 ## A claim is confirmed by a heartbeat
