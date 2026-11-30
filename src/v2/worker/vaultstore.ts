@@ -40,7 +40,20 @@ export function safeVaultPath(p: string): boolean {
   // No drive or stream (`C:`, `a:b`), no backslash, no control character, no more than 512 characters.
   // eslint-disable-next-line no-control-regex
   if (!p || p.length > 512 || p.startsWith("/") || p.includes("\\") || p.includes(":") || /[\u0000-\u001f\u007f]/.test(p)) return false;
-  return !p.split("/").some((x) => x === "" || x === "." || x === ".." || x.toLowerCase() === ".git");
+  return p.split("/").every(safePart);
+}
+
+/** The names that Windows reserves for devices. A file of this name (with any extension) cannot be made there, or is a device. */
+const WINDOWS_DEVICES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+/** One part of a path. Refused: an empty part, `.`, `..`, `.git`; and the parts that a Windows worker would read as something else: a name that ends in a dot or a space
+ *  (Windows drops it, so `a.` is `a`), a device name before the first dot (`con`, `NUL.txt`, `com1`), and the 8.3 short form of `.git` (`git~1`). */
+function safePart(x: string): boolean {
+  if (x === "" || x === "." || x === ".." || x.toLowerCase() === ".git") return false;
+  if (x.endsWith(".") || x.endsWith(" ")) return false;
+  if (WINDOWS_DEVICES.test(x.split(".")[0].trimEnd())) return false;
+  if (/^git~\d+$/i.test(x)) return false;
+  return true;
 }
 
 export function createApiVaultStore(o: ApiVaultStoreOptions) {
