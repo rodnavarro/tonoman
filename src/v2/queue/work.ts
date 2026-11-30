@@ -80,24 +80,44 @@ export async function failExhausted(db: Pool, poolId?: string): Promise<number> 
  */
 export async function claimWork(db: Pool, o: { poolId: string; workerId: string; kinds?: string[]; claimLeaseSeconds?: number }): Promise<Claimed | null> {
   await failExhausted(db, o.poolId);
-  const r = await db.query(
-    `UPDATE work SET state = 'running', started_at = COALESCE(started_at, now()), lease_owner = $2, lease_until = now() + make_interval(secs => $3), attempts = attempts + 1
-     WHERE id = (
-       SELECT id FROM work
-       WHERE pool_id = $1 AND attempts < $4 AND cancel_requested = false
-         AND ($5::text[] IS NULL OR kind = ANY($5))
-         AND (state = 'queued' OR (state = 'running' AND lease_until < now()))
-         AND (kind <> 'turn' OR (
-           (state <> 'queued' OR EXISTS (SELECT 1 FROM conversation c WHERE c.id = work.ref_id AND (c.ready_at IS NULL OR c.ready_at <= now())))
-           AND NOT EXISTS (SELECT 1 FROM work o WHERE o.kind = 'turn' AND o.ref_id = work.ref_id AND o.id <> work.id AND o.state = 'running' AND o.lease_until >= now())))
-       ORDER BY created_at, id
-       FOR UPDATE SKIP LOCKED LIMIT 1)
-     RETURNING id, kind, attempts, lease_until, payload, ref_id`,
-    [o.poolId, o.workerId, o.claimLeaseSeconds ?? CLAIM_LEASE_SECONDS, MAX_ATTEMPTS, o.kinds ?? null],
-  );
-  const row = r.rows[0];
-  if (!row) return null;
-  return { id: row.id, kind: row.kind, attempt: row.attempts, leaseUntil: row.lease_until, payload: row.payload, refId: row.ref_id };
+  // A pool holds at most `slots_cap` items that are running (a live lease). The pool's row is locked while the claim counts and takes, so claims that
+  // come at the same moment pass one by one. At the cap the claim gets nothing: the worker's long poll waits and asks again. It is never an error.
+  const c = await db.connect();
+  try {
+    await c.query("BEGIN");
+    const cap = (await c.query("SELECT slots_cap FROM pool WHERE id = $1 FOR UPDATE", [o.poolId])).rows[0]?.slots_cap as number | undefined;
+    if (cap !== undefined) {
+      const live = (await c.query("SELECT count(*)::int AS n FROM work WHERE pool_id = $1 AND state = 'running' AND lease_until >= now()", [o.poolId])).rows[0].n as number;
+      if (live >= cap) {
+        await c.query("COMMIT");
+        return null;
+      }
+    }
+    const r = await c.query(
+      `UPDATE work SET state = 'running', started_at = COALESCE(started_at, now()), lease_owner = $2, lease_until = now() + make_interval(secs => $3), attempts = attempts + 1
+       WHERE id = (
+         SELECT id FROM work
+         WHERE pool_id = $1 AND attempts < $4 AND cancel_requested = false
+           AND ($5::text[] IS NULL OR kind = ANY($5))
+           AND (state = 'queued' OR (state = 'running' AND lease_until < now()))
+           AND (kind <> 'turn' OR (
+             (state <> 'queued' OR EXISTS (SELECT 1 FROM conversation c WHERE c.id = work.ref_id AND (c.ready_at IS NULL OR c.ready_at <= now())))
+             AND NOT EXISTS (SELECT 1 FROM work o WHERE o.kind = 'turn' AND o.ref_id = work.ref_id AND o.id <> work.id AND o.state = 'running' AND o.lease_until >= now())))
+         ORDER BY created_at, id
+         FOR UPDATE SKIP LOCKED LIMIT 1)
+       RETURNING id, kind, attempts, lease_until, payload, ref_id`,
+      [o.poolId, o.workerId, o.claimLeaseSeconds ?? CLAIM_LEASE_SECONDS, MAX_ATTEMPTS, o.kinds ?? null],
+    );
+    await c.query("COMMIT");
+    const row = r.rows[0];
+    if (!row) return null;
+    return { id: row.id, kind: row.kind, attempt: row.attempts, leaseUntil: row.lease_until, payload: row.payload, refId: row.ref_id };
+  } catch (e) {
+    await c.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    c.release();
+  }
 }
 
 /** Extends the lease of the owner. Returns null when the worker no longer owns the item. */

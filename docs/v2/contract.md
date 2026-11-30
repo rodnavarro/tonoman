@@ -62,7 +62,7 @@ Today `src/worker/worker.ts` runs these steps between a received message and `si
 
 ## The runtime database (`tonoman_runtime`), owned by lane A
 All ids are text (UUID or the channel's own key). All times are `timestamptz`.
-- `pool (id, name, slots_cap, token_hash, created_at)`: `token_hash` is the sha256 (hex) of the pool's worker token.
+- `pool (id, name, slots_cap, token_hash, created_at)`: `token_hash` is the sha256 (hex) of the pool's worker token. `slots_cap` is the most items the POOL runs at once, all its workers together (the `slots` of the pool config; 4 when not set). An item runs when its lease is live. A claim that would pass the cap gets nothing: the long poll waits and asks again, and it is never an error. A dead worker's item counts until its lease ends. So with more than one worker, raise the pool's `slots` to the sum of the workers' slots.
 - `worker (id, pool_id, version, slots, last_seen_at)`
 - `agent (id, pool_id, config jsonb, config_version)`: the roster, as runtime-api last pulled it from Cloud.
 - `conversation (id, agent_id, pool_id, channel, ready_at, session_epoch, open_turn_id)`: `id` is the v1 conversation key. One row per conversation. The lease of a running turn is on its `work` row, not here. `session_epoch` goes up with `/new`.
