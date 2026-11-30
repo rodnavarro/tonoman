@@ -295,6 +295,9 @@ describe("the Slack team id of an agent", () => {
     await reg("T-B");
     await until(() => made.length >= 2);
     expect(made.slice(0, 2)).toEqual(["T-A", "T-B"]);
+    await inbound.stop();
+  });
+});
 
 // Two sockets on one Slack app lose messages (Slack splits the events between them). The first agent of an app keeps its socket, the others do not get one.
 describe("two agents of one Slack app", () => {
