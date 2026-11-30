@@ -49,9 +49,11 @@ export function validateMcpServers(v: unknown): McpCheck {
     } catch {
       return { ok: false, error: `${at} (${s.name}): url is not a valid address` };
     }
+    // A name with a dot at its end is the same name (`metadata.google.internal.`).
+    const host = u.hostname.replace(/\.+$/, "");
     if (u.username || u.password) return { ok: false, error: `${at} (${s.name}): url must not hold a user name or a password; use headers` };
-    if (u.protocol !== "https:" && !(u.protocol === "http:" && LOCAL_HTTP.has(u.hostname))) return { ok: false, error: `${at} (${s.name}): url must be https (http only for localhost or host.containers.internal)` };
-    if (isMetadataHost(u.hostname)) return { ok: false, error: `${at} (${s.name}): url points at a cloud metadata address, which is refused` };
+    if (u.protocol !== "https:" && !(u.protocol === "http:" && LOCAL_HTTP.has(host))) return { ok: false, error: `${at} (${s.name}): url must be https (http only for localhost or host.containers.internal)` };
+    if (isMetadataHost(host)) return { ok: false, error: `${at} (${s.name}): url points at a cloud metadata address, which is refused` };
     const headers: Record<string, string> = {};
     if (s.headers !== undefined) {
       if (!s.headers || typeof s.headers !== "object" || Array.isArray(s.headers)) return { ok: false, error: `${at} (${s.name}): headers must be an object` };

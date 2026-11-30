@@ -52,6 +52,16 @@ describe("a job with MCP servers", () => {
     expect(opts).toMatchObject({ mcpServers: true }); // the runner is made for an agentic loop, not one turn
   });
 
+  it("the file is written with mode 600 and \"wx\" (it must not exist yet): checked on the call, so it holds on every platform", async () => {
+    const calls: { file: string; opts: unknown }[] = [];
+    const real = fs.writeFile.bind(fs);
+    vi.spyOn(fs, "writeFile").mockImplementation(((f: string, d: string, o: unknown) => (calls.push({ file: String(f), opts: o }), real(f, d, o as never))) as never);
+    await runHarnessJob(deps(fake(async function* () { yield done(); })), "job1", payload, new AbortController().signal);
+    const c = calls.filter((x) => x.file.endsWith("mcp.json"));
+    expect(c).toHaveLength(1);
+    expect(c[0].opts).toEqual({ mode: 0o600, flag: "wx" });
+  });
+
   it("the file is gone when the run ends, when the harness fails, when the job is cancelled, and when it runs past its limit", async () => {
     const files: string[] = [];
     const ok = fake(async function* (req) { files.push(req.mcpConfigFile!); yield done(); });

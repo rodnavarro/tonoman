@@ -23,10 +23,14 @@ describe("validateMcpServers", () => {
     const bad = [
       "http://crm.example.test/mcp", "ftp://x.example/mcp", "file:///etc/passwd", "javascript:1", "not a url", "https://user:pw@crm.example.test/mcp", "https://:pw@crm.example.test/mcp",
       "http://169.254.169.254/latest/meta-data", "https://169.254.169.254/", "https://169.254.1.1/", "http://2852039166/", "http://0xa9fea9fe/", "http://0251.0376.0251.0376/",
-      "https://[fd00:ec2::254]/", "https://[::ffff:169.254.169.254]/", "https://[::ffff:a9fe:a9fe]/", "https://metadata.google.internal/computeMetadata/v1/", "https://100.100.100.200/", "https://metadata/",
+      "https://[fd00:ec2::254]/", "https://[::ffff:169.254.169.254]/", "https://[::ffff:a9fe:a9fe]/", "https://metadata.google.internal/computeMetadata/v1/", "https://100.100.100.200/", "https://metadata/", "https://metadata.google.internal./", "https://metadata./", "https://169.254.169.254./", "https://metadata.google.internal.../",
       "http://localhost.evil.example/mcp", "http://127.0.0.1.evil.example/mcp", "https://x.example/" + "a".repeat(3000),
     ];
     for (const url of bad) expect(validateMcpServers([ok({ url })]).ok, url.slice(0, 60)).toBe(false);
+  });
+  it("a name with a dot at its end is the same name: localhost. is local, and metadata names with a dot are still refused", () => {
+    expect(validateMcpServers([ok({ url: "http://localhost./mcp" })]).ok).toBe(true);
+    expect(validateMcpServers([ok({ url: "http://crm.example.test./mcp" })]).ok).toBe(false);
   });
   it("headers: at most 5, a plain name that is not a transport header, a one-line value", () => {
     expect(validateMcpServers([ok({ headers: { "X-Api-Key": "k" } })]).ok).toBe(true);
