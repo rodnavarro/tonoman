@@ -2,6 +2,7 @@
 // agent in the database (docs/v2/contract.md, Seam 3). A scan runs every few seconds, so an agent that
 // Cloud or the config adds starts a receiver, and one that leaves stops it. Each receiver runs under
 // an advisory lock (`slacklock.ts`), so only one runtime-api instance reads each agent's socket.
+import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import { SlackConnector } from "../../connector/slack";
 import type { Connector } from "../../core/contracts";
@@ -70,6 +71,25 @@ export function slackAgentsOf(rows: Row[], env: NodeJS.ProcessEnv, tokens: Map<s
   return out;
 }
 
+/**
+ * PURE: one socket for each Slack app. Two sockets on one app lose messages (Slack splits the events between them), so of the agents of one pool that
+ * have the same app token the FIRST in the order given keeps its socket and the others get none. `say` is told who was skipped and who keeps the app,
+ * never a token (the tokens are compared by a hash, in memory only).
+ */
+export function dedupeByApp(agents: SlackAgent[], say: (line: string) => void): SlackAgent[] {
+  const owner = new Map<string, string>();
+  const kept: SlackAgent[] = [];
+  for (const a of agents) {
+    const key = createHash("sha256").update(JSON.stringify([a.poolId, a.appToken])).digest("hex");
+    const first = owner.get(key);
+    if (first === undefined) {
+      owner.set(key, a.id);
+      kept.push(a);
+    } else say(`channels: agent ${a.id} has the same Slack app as agent ${first}: it gets no socket (two sockets on one app lose messages)`);
+  }
+  return kept;
+}
+
 function groupByPool<T extends { pool_id: string }>(rows: T[]): Map<string, T[]> {
   const m = new Map<string, T[]>();
   for (const r of rows) (m.get(r.pool_id) ?? m.set(r.pool_id, []).get(r.pool_id)!).push(r);
@@ -130,7 +150,7 @@ export function startSlackInbound(db: Pool, o: SlackInboundOptions): SlackInboun
   let stopped = false;
 
   const scan = async (): Promise<void> => {
-    const rows = (await db.query("SELECT id, pool_id, source, config FROM agent WHERE enabled")).rows as Row[];
+    const rows = (await db.query("SELECT id, pool_id, source, config FROM agent WHERE enabled ORDER BY id")).rows as Row[];
     // Only the Slack agents of the runtime's own pools that are Cloud rows have refs to read; the values stay in this process's memory.
     const cloudSlack = rows.filter((r) => r.source === "cloud" && (r.config as unknown as RegistryAgent).channel === "slack");
     // The values of the registry refs, asked for each pool with that pool's own rows. A failure leaves those agents out and stops no other.
@@ -141,9 +161,11 @@ export function startSlackInbound(db: Pool, o: SlackInboundOptions): SlackInboun
     }
     const lines: string[] = [];
     const tokens = await resolveCloudTokens(withValues, { dir: o.secretsDir ?? secretsDir(o.env), log: (l) => lines.push(l) });
-    said = new Set([...said].filter((l) => lines.includes(l)));
     for (const l of lines) sayOnce(l);
-    const want = new Map(slackAgentsOf(rows, o.env, tokens).map((a) => [a.id, a]));
+    const skipped: string[] = [];
+    const want = new Map(dedupeByApp(slackAgentsOf(rows, o.env, tokens), (l) => skipped.push(l)).map((a) => [a.id, a]));
+    said = new Set([...said].filter((l) => lines.includes(l) || skipped.includes(l)));
+    for (const l of skipped) sayOnce(l);
     for (const [id, cur] of receivers) {
       const a = want.get(id);
       // A changed token restarts the receiver.
