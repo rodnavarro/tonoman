@@ -81,7 +81,7 @@ import { serialReload } from "./reloadgate";
 import { serveWake } from "./wake";
 import { promises as fsp } from "node:fs";
 import { defaultHarnesses } from "../gateway";
-import { parseMountRef, parseRef, registrySecretPath } from "../core/secretref";
+import { parseRef, readMountedSecret, registrySecretPath } from "../core/secretref";
 import { harnessForProvider, providerAccountLabel, providerLabel, type HarnessKind, type InferenceProvider } from "../harness";
 import { accountsFromUsers, accountsOf, makeActivities, type TurnRunReq, type VoiceAccount, type VoiceConfig, type TurnBrains } from "./activities";
 import { publishRecap, startCapabilityPlane, type CapabilityPlane } from "./capability-plane";
@@ -148,14 +148,7 @@ export async function resolveRef(
   if (!p) return "";
   if (p.kind === "registry") return registrySecret(guid, p.ref, fetchImpl);
 
-  const m = parseMountRef(p.ref);
-  if (!m) return ""; // refuses anything that could climb out of the mount
-  const dir = process.env.TONOMAN_SECRETS_DIR ?? "/etc/tonoman/secrets";
-  try {
-    return (await fsp.readFile(path.join(dir, m.secret, m.key), "utf8")).trim();
-  } catch {
-    return "";
-  }
+  return readMountedSecret(p.ref, process.env.TONOMAN_SECRETS_DIR ?? "/etc/tonoman/secrets"); // refuses anything that could climb out of the mount
 }
 
 const GROQ_V1 = "https://api.groq.com/openai/v1";
