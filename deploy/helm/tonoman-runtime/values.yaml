@@ -74,6 +74,12 @@ worker:
   resources:
     requests: { cpu: 250m, memory: 1Gi }
     limits: { memory: 2Gi }
+  # Secrets the worker reads by reference (the roster names a ref like "<secret>:<key>" for a channel token).
+  # Each name is an existing Kubernetes Secret. It is mounted read-only at <mountPath>/<name>, so the ref
+  # "<name>:<key>" reads the file <mountPath>/<name>/<key>. TONOMAN_SECRETS_DIR is set to mountPath.
+  secretMounts:
+    mountPath: /etc/tonoman-secrets
+    names: []
   # The harness homes (sessions). One worker: an emptyDir is enough. More workers that must
   # resume each other's turns: an existing ReadWriteMany claim.
   homes:
