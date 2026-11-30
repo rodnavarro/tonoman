@@ -1,8 +1,9 @@
 // How a run of one Skill on one item is started: the workflow id and the run input. `!skill`, the Hub's
 // Run it now and a poll start the same run, so they dedupe against each other.
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { skillRunStart } from "./skillstart";
 import { recordingKey } from "./recordingkey";
+import { agendaBrief } from "./skills/agenda-brief";
 
 describe("skillRunStart", () => {
   it("names the run by agent, person and item, and pins the Skill's version", () => {
@@ -18,5 +19,30 @@ describe("skillRunStart", () => {
   });
   it("a Skill that is not here starts nothing", () => {
     expect(skillRunStart({ agent: "nova", skill: "no-such-skill", item: "x", trigger: "hub" })).toBeUndefined();
+  });
+});
+
+describe("skillRunStart: a brief is about now, not about an item", () => {
+  afterEach(() => vi.useRealTimers());
+  const ask = (item: string) => skillRunStart({ agent: "nova", skill: agendaBrief.name, item, user: "U1", trigger: "hub" })!;
+
+  it("two asks for the agenda brief are two runs, whatever item they name", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-30T09:00:00Z"));
+    const first = ask("today");
+    vi.setSystemTime(new Date("2026-11-30T09:00:05Z"));
+    const second = ask("today");
+    expect(first.workflowId).not.toBe(second.workflowId);
+    expect(first.run.itemKey).toBe(recordingKey(`now-${new Date("2026-11-30T09:00:00Z").getTime()}`));
+    expect(first.run.recordingId).toBe(`now-${new Date("2026-11-30T09:00:00Z").getTime()}`);
+  });
+
+  it("another Skill keeps the item it was given: the same ask is the same run", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-30T09:00:00Z"));
+    const first = skillRunStart({ agent: "nova", skill: "meeting-recap", item: "rec-1", user: "U1", trigger: "hub" })!;
+    vi.setSystemTime(new Date("2026-11-30T09:00:05Z"));
+    const second = skillRunStart({ agent: "nova", skill: "meeting-recap", item: "rec-1", user: "U1", trigger: "hub" })!;
+    expect(first.workflowId).toBe(second.workflowId);
   });
 });
