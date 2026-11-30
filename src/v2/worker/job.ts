@@ -106,8 +106,8 @@ export async function runHarnessJob(deps: JobDeps, id: string, p: JobPayload, si
       await fs.writeFile(mcpFile, JSON.stringify(config), { mode: 0o600, flag: "wx" });
     }
     const request = mcpFile
-      ? { prompt: p.prompt, model: p.model, cwd: ws.dir, mcpOnly: true, mcpConfigFile: mcpFile }
-      : { prompt: p.prompt, lean: true, model: p.model, cwd: ws.dir, ...(user ? { runAs: user } : {}) };
+      ? { prompt: p.prompt, model: p.model, cwd: ws.dir, minimal: true, mcpOnly: true, mcpConfigFile: mcpFile }
+      : { prompt: p.prompt, lean: true, minimal: true, model: p.model, cwd: ws.dir, ...(user ? { runAs: user } : {}) };
     for await (const ev of runner.run(request, stop)) {
       if (ev.kind === "text" && ev.text) rec?.text(ev.text);
       else if (ev.kind === "tool") rec?.emit("tool", { tool: ev.tool ?? "", text: ev.text ?? "" });

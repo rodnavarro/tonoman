@@ -170,6 +170,10 @@ async function moveMissing(from: string, to: string): Promise<void> {
  * turn-runner injects it via --append-system-prompt-file <identity>/AGENTS.md (A2). */
 export const IDENTITY_HOME = "/root/agent";
 
+/** The system prompt of a minimal run (a job). One fixed text: nothing of a job, a path or a date, so every job shares it. The request itself (the agent's instructions, the input, the schema) is the user message. */
+export const MINIMAL_SYSTEM_PROMPT =
+  "You complete one request and then stop. Use only the tools you are given, if any. Follow the instructions in the request exactly, and give the answer in exactly the form the request asks for.";
+
 /** A server that an MCP-only run needs and cannot use: not connected, or connected with no tool. Names only: never an address or a header. */
 export interface McpProblem {
   name: string;
@@ -318,7 +322,7 @@ export class Runner implements TurnRunner {
       "--include-partial-messages",
       "--verbose",
       "--setting-sources",
-      this.o.settingSources ?? "user",
+      req.minimal ? "" : this.o.settingSources ?? "user",
       // With `tonoman` the shell is on, and Claude Code itself refuses every command but `tonoman`
       // before it runs — compound commands and substitutions included (CLI-ONLY-THIS-COMMAND). That
       // needs permissions ON: headless, anything not allowed is refused, never asked. A turn that
@@ -373,6 +377,8 @@ export class Runner implements TurnRunner {
     // The turn's MCP servers (the brain tool), from a file in its own folder. `--strict-mcp-config`
     // above still keeps every server the account happens to have out.
     if (!req.lean && req.mcpConfigFile) args.push("--mcp-config", req.mcpConfigFile);
+    // A minimal run (a job): Claude Code's own long prompt is replaced by this short fixed one, and no skill list, no session file. Fixed for every job, so a provider's prompt cache can reuse it.
+    if (req.minimal) args.push("--system-prompt", MINIMAL_SYSTEM_PROMPT, "--disable-slash-commands", "--no-session-persistence");
     if (req.systemPromptFile) args.push("--append-system-prompt-file", req.systemPromptFile);
     // Per-TURN model first, then the process-wide knob. The knob is right for a single-agent
     // gateway and wrong for a worker serving many conversations at once.
