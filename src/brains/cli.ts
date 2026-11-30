@@ -184,20 +184,33 @@ const CLOUD = !!(API && TT);
 const API_OK = /^https?:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?(\/[A-Za-z0-9._~\/-]*)?$/;
 const TT_OK = /^tt1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 
-async function cloudGet(pathAndQuery) {
+// One short-lived command: "connection: close", so no socket is still open when it exits. On Windows an open one ends the process with a libuv
+// assertion (exit code 3221226505) instead of the command's own exit code.
+async function cloudCall(method, pathAndQuery, payload) {
   let r;
   try {
-    r = await fetch(API.replace(/\/+$/, "") + pathAndQuery, { headers: { authorization: "Bearer " + TT } });
+    r = await fetch(API.replace(/\/+$/, "") + pathAndQuery, { method, headers: { authorization: "Bearer " + TT, connection: "close", ...(payload === undefined ? {} : { "content-type": "application/json" }) }, body: payload === undefined ? undefined : JSON.stringify(payload) });
   } catch {
     fail("Tonoman could not be reached just now.", 5);
   }
   const text = await r.text();
   let j = null;
   try { j = JSON.parse(text); } catch { j = null; }
-  if (!r.ok) {
-    out(j && typeof j.message === "string" && j.message ? j.message : "Tonoman answered " + r.status + ".");
-    process.exit(r.status === 401 ? 4 : 1);
-  }
+  return { r, j };
+}
+
+// Cloud's refusal, said in its own words. 401 is exit 4 (the turn's access ended); the token is never printed.
+function refused(r, j) {
+  let m = j && typeof j.message === "string" && j.message ? j.message : "Tonoman answered " + r.status + ".";
+  // A write that lost to a newer change: say what to read again, so the page is not saved over it.
+  if (j && j.error === "revision_changed" && typeof j.revision === "string") m += "\nThe page is now at revision: " + j.revision + ". Read it again, redo your change on it, and do not say it was saved.";
+  out(m);
+  process.exit(r.status === 401 ? 4 : 1);
+}
+
+async function cloudGet(pathAndQuery) {
+  const { r, j } = await cloudCall("GET", pathAndQuery);
+  if (!r.ok) refused(r, j);
   if (!j || typeof j !== "object") { out("Tonoman answered in a way this command does not understand."); process.exit(1); }
   return j;
 }
@@ -207,8 +220,54 @@ const pickVault = (vaults, ref) => {
   return q ? vaults.find((v) => v.id === q) || vaults.find((v) => String(v.name).toLowerCase() === q.toLowerCase()) : undefined;
 };
 
+// A page is named by a path inside the vault. Checked here, before any call.
+function pagePath(body, base) {
+  const pg = typeof body.path === "string" ? body.path : "";
+  const parts = pg.split("/");
+  if (!pg || pg.startsWith("/") || pg.includes("\\") || parts.some((x) => x === "" || x === "." || x === "..")) fail("Say which page, as a path inside the vault: --path notes/page.md.", 2);
+  return { pg, url: base + "/" + parts.map(encodeURIComponent).join("/") };
+}
+
+// write and edit on Cloud's PUT of a page: the whole page and the revision it was read at. Cloud decides who may write and keeps the history.
+async function cloudWrite(cmd, v, base, body) {
+  if (v.mode !== "write") { out(v.name + " is read only for this person. Nothing was changed."); process.exit(1); }
+  const { pg, url } = pagePath(body, base);
+  const note = typeof body.note === "string" ? body.note.split("\n")[0].trim().slice(0, 200) : "";
+  const put = (markdown, basedOn) => cloudCall("PUT", url, { markdown, ...(basedOn ? { basedOn } : {}), ...(note ? { message: note } : {}) });
+  if (cmd === "write") {
+    let md = "";
+    if (typeof body.contentFile === "string") {
+      try { md = require("node:fs").readFileSync(body.contentFile, "utf8"); }
+      catch (e) { fail("Could not read " + body.contentFile + ": " + e.message, 2); }
+    } else md = typeof body.content === "string" ? body.content : await stdin();
+    if (!md.trim()) fail("Nothing to write: give the page with --content, --content-file, or on standard input.", 2);
+    const { r, j } = await put(md, typeof body.revision === "string" ? body.revision : "");
+    if (!r.ok) return refused(r, j);
+    return out("Saved " + pg + ".\nrevision: " + (j && j.revision));
+  }
+  // edit: change the ONE place that --find names, on the page as it is now.
+  const find = typeof body.find === "string" ? body.find : "";
+  const replace = typeof body.replace === "string" ? body.replace : undefined;
+  const after = typeof body.after === "string" ? body.after : undefined;
+  if (!find) fail("Say which words to find (--find): enough of the line that it is found only once.", 2);
+  if ((replace === undefined) === (after === undefined)) fail("Give --replace (what to put there instead) or --after (what to add after it): one of them.", 2);
+  const into = replace !== undefined ? replace : find + after;
+  if (into === find) fail("That would change nothing.", 2);
+  // If the page changed between the read and the write, read it again once and apply the same change to the new text.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const page = await cloudGet(url);
+    if (typeof page.markdown !== "string") { out("Tonoman answered in a way this command does not understand."); process.exit(1); }
+    const n = page.markdown.split(find).length - 1;
+    if (n === 0) { out("That text is not in " + pg + ". Nothing was changed. Read the page and copy the exact words."); process.exit(1); }
+    if (n > 1) { out("That text is found " + n + " times in " + pg + "; use more of the line so it is found once. Nothing was changed."); process.exit(1); }
+    const at = page.markdown.indexOf(find);
+    const { r, j } = await put(page.markdown.slice(0, at) + into + page.markdown.slice(at + find.length), page.revision);
+    if (r.ok) return out("Edited " + pg + ".\nrevision: " + (j && j.revision));
+    if (!(r.status === 409 && j && j.error === "revision_changed") || attempt === 1) return refused(r, j);
+  }
+}
+
 async function cloudVault(cmd, body) {
-  if (cmd === "edit" || cmd === "write") fail("Writing to a vault from this turn is not available yet.", 1);
   const list = await cloudGet("/v1/turn/vaults");
   if (!Array.isArray(list.vaults)) { out("Tonoman answered in a way this command does not understand."); process.exit(1); }
   const vaults = list.vaults;
@@ -248,6 +307,7 @@ async function cloudVault(cmd, body) {
     process.exit(1);
   }
   const base = "/v1/turn/vaults/" + encodeURIComponent(v.id) + "/pages";
+  if (cmd === "edit" || cmd === "write") return cloudWrite(cmd, v, base, body);
   if (cmd === "pages") {
     const folder = typeof body.folder === "string" ? body.folder.trim() : "";
     const j = await cloudGet(base + (folder ? "?folder=" + encodeURIComponent(folder) : ""));
@@ -262,10 +322,8 @@ async function cloudVault(cmd, body) {
     return out("## " + where + " (" + total + " pages, newest change first)\n" + pages.map((p) => (p.changedAt ? String(p.changedAt).slice(0, 10) + " " : "") + p.path).join("\n") + more);
   }
   // read
-  const pg = typeof body.path === "string" ? body.path : "";
-  const parts = pg.split("/");
-  if (!pg || pg.startsWith("/") || pg.includes("\\") || parts.some((x) => x === "" || x === "." || x === "..")) fail("Say which page, as a path inside the vault: --path notes/page.md.", 2);
-  const j = await cloudGet(base + "/" + parts.map(encodeURIComponent).join("/"));
+  const { url } = pagePath(body, base);
+  const j = await cloudGet(url);
   if (typeof j.markdown !== "string") { out("Tonoman answered in a way this command does not understand."); process.exit(1); }
   return out("revision: " + j.revision + "\n\n" + j.markdown);
 }
