@@ -5,6 +5,8 @@ export interface RosterRow {
   /** Where the agent came from: "cloud" (the roster the Cloud link pulled) or "file" (the standalone config file). Absent is "file". */
   source?: string;
   config: Record<string, unknown>;
+  /** The values of the row's `registry:` refs, which runtime-api asked Cloud for and sends with the roster (cloud/refs.ts). In memory only; never logged. */
+  resolved?: { botToken?: string; appToken?: string };
 }
 
 /** The channels the worker can wire for a Cloud entry (the ones v1's `RegistryControlPlane.roster` wires). */

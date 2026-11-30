@@ -5,6 +5,8 @@
 import type { Pool } from "pg";
 import { SlackConnector } from "../../connector/slack";
 import type { Connector } from "../../core/contracts";
+import { agentConfigFromRegistry, type RegistryAgent } from "../../core/controlplane";
+import { resolveCloudTokens, secretsDir, type CloudTokens } from "../worker/secrets";
 import { startInboundReceiver, type InboundReceiver } from "./slacklock";
 
 export interface SlackAgent {
@@ -17,36 +19,67 @@ export interface SlackAgent {
 
 interface Row {
   id: string;
+  /** The values of the row's registry refs, from runtime-api's own call to Cloud. */
+  resolved?: { botToken?: string; appToken?: string };
   pool_id: string;
+  /** "cloud": `config` is the raw entry Cloud serves, and its tokens are refs. "file" (or absent): `config.config` is the AgentConfig. */
+  source?: string;
   config: { config?: { channel?: string; slack?: { app_token?: string; bot_token?: string; allowed_users?: string[] } } };
 }
 
 /**
- * PURE: the agents that take Slack messages and have both tokens. The tokens come from the agent's config.
- * The environment tokens (v1's `SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN`) go to ONE agent that has none. Given to
+ * PURE: the agents that take Slack messages and have both tokens.
+ *  - A file agent has its tokens in its config.
+ *  - A Cloud agent has refs. Its tokens are `tokens` (read from the mount by `resolveCloudTokens`). If a ref could not be read,
+ *    the agent is left out. It never gets the environment tokens, which belong to another agent.
+ * The environment tokens (v1's `SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN`) go to ONE agent that has no tokens and no refs. Given to
  * two, they would open the same Socket Mode app twice, and Slack splits the events between the sockets.
  */
-export function slackAgentsOf(rows: Row[], env: NodeJS.ProcessEnv): SlackAgent[] {
-  const slack = rows.filter((r) => {
+export function slackAgentsOf(rows: Row[], env: NodeJS.ProcessEnv, tokens: Map<string, CloudTokens> = new Map()): SlackAgent[] {
+  type Candidate = { id: string; poolId: string; allowedUsers?: string[]; app?: string; bot?: string; bare: boolean };
+  const found: Candidate[] = [];
+  for (const r of rows) {
+    if ((r.source ?? "file") === "cloud") {
+      const entry = r.config as unknown as RegistryAgent;
+      if (entry.channel !== "slack") continue;
+      const t = tokens.get(r.id);
+      // Only `slack.allowed_users` is read from the mapped config; the tokens given here are not used for anything else.
+      const allowedUsers = agentConfigFromRegistry(entry, { botToken: t?.bot ?? "", appToken: t?.app ?? "" }).slack?.allowed_users;
+      if (!t) found.push({ id: r.id, poolId: r.pool_id, allowedUsers, bare: true });
+      else if (t.bot && t.app) found.push({ id: r.id, poolId: r.pool_id, allowedUsers, app: t.app, bot: t.bot, bare: false });
+      // else: a ref that cannot be read. Left out, and not bare.
+      continue;
+    }
     const c = r.config?.config;
-    return c && (c.channel ?? (c.slack ? "slack" : undefined)) === "slack";
-  });
-  const own = (r: Row) => !!(r.config.config!.slack?.app_token && r.config.config!.slack?.bot_token);
-  const bare = slack.filter((r) => !own(r));
+    if (!c || (c.channel ?? (c.slack ? "slack" : undefined)) !== "slack") continue;
+    const s = c.slack;
+    if (s?.app_token && s?.bot_token) found.push({ id: r.id, poolId: r.pool_id, allowedUsers: s.allowed_users, app: s.app_token, bot: s.bot_token, bare: false });
+    else found.push({ id: r.id, poolId: r.pool_id, allowedUsers: s?.allowed_users, bare: true });
+  }
+  const bare = found.filter((f) => f.bare);
   const useEnv = bare.length === 1 && !!env.SLACK_APP_TOKEN && !!env.SLACK_BOT_TOKEN;
   const out: SlackAgent[] = [];
-  for (const r of slack) {
-    const s = r.config.config!.slack;
-    if (own(r)) out.push({ id: r.id, poolId: r.pool_id, appToken: s!.app_token!, botToken: s!.bot_token!, allowedUsers: s?.allowed_users });
-    else if (useEnv) out.push({ id: r.id, poolId: r.pool_id, appToken: env.SLACK_APP_TOKEN!, botToken: env.SLACK_BOT_TOKEN!, allowedUsers: s?.allowed_users });
+  for (const f of found) {
+    if (!f.bare) out.push({ id: f.id, poolId: f.poolId, appToken: f.app!, botToken: f.bot!, allowedUsers: f.allowedUsers });
+    else if (useEnv) out.push({ id: f.id, poolId: f.poolId, appToken: env.SLACK_APP_TOKEN!, botToken: env.SLACK_BOT_TOKEN!, allowedUsers: f.allowedUsers });
   }
   return out;
+}
+
+function groupByPool<T extends { pool_id: string }>(rows: T[]): Map<string, T[]> {
+  const m = new Map<string, T[]>();
+  for (const r of rows) (m.get(r.pool_id) ?? m.set(r.pool_id, []).get(r.pool_id)!).push(r);
+  return m;
 }
 
 export interface SlackInboundOptions {
   env: NodeJS.ProcessEnv;
   scanMs?: number;
   retryMs?: number;
+  /** Resolves the `registry:` refs of the agents of a pool (cloud/refs.ts). Without it, a registry ref gives no socket. */
+  refs?: { resolve(poolId: string, rows: { id: string; source?: string; config: unknown }[]): Promise<Map<string, { botToken?: string; appToken?: string }>> };
+  /** Where the mounted secrets are read from. Default `$TONOMAN_SECRETS_DIR`, else /etc/tonoman/secrets. */
+  secretsDir?: string;
   log?: (line: string) => void;
   /** For tests: the connector of one agent. */
   makeConnector?: (a: SlackAgent) => Connector;
@@ -60,12 +93,31 @@ export interface SlackInbound {
 
 export function startSlackInbound(db: Pool, o: SlackInboundOptions): SlackInbound {
   const log = o.log ?? (() => {});
+  // A ref that cannot be read is said once, not at each scan. It is said again if it works and then fails again.
+  let said = new Set<string>();
+  const sayOnce = (line: string) => {
+    if (said.has(line)) return;
+    said.add(line);
+    log(line);
+  };
   const receivers = new Map<string, { key: string; r: InboundReceiver }>();
   let stopped = false;
 
   const scan = async (): Promise<void> => {
-    const rows = (await db.query("SELECT id, pool_id, config FROM agent WHERE enabled")).rows as Row[];
-    const want = new Map(slackAgentsOf(rows, o.env).map((a) => [a.id, a]));
+    const rows = (await db.query("SELECT id, pool_id, source, config FROM agent WHERE enabled")).rows as Row[];
+    // Only the Slack agents of the runtime's own pools that are Cloud rows have refs to read; the values stay in this process's memory.
+    const cloudSlack = rows.filter((r) => r.source === "cloud" && (r.config as unknown as RegistryAgent).channel === "slack");
+    // The values of the registry refs, asked for each pool with that pool's own rows. A failure leaves those agents out and stops no other.
+    const withValues: Row[] = [];
+    for (const [pool, group] of groupByPool(cloudSlack)) {
+      const got = await o.refs?.resolve(pool, group).catch(() => undefined);
+      for (const r of group) withValues.push(got?.has(r.id) ? { ...r, resolved: got.get(r.id) } : r);
+    }
+    const lines: string[] = [];
+    const tokens = await resolveCloudTokens(withValues, { dir: o.secretsDir ?? secretsDir(o.env), log: (l) => lines.push(l) });
+    said = new Set([...said].filter((l) => lines.includes(l)));
+    for (const l of lines) sayOnce(l);
+    const want = new Map(slackAgentsOf(rows, o.env, tokens).map((a) => [a.id, a]));
     for (const [id, cur] of receivers) {
       const a = want.get(id);
       // A changed token restarts the receiver.

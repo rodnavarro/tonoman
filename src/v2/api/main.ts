@@ -21,6 +21,7 @@ import { startSlackInbound } from "../channels/inbound";
 import { startCloudLink, enrolPools } from "../cloud/link";
 import { CloudClient } from "../cloud/client";
 import { TurnEnds } from "../cloud/turnend";
+import { RegistryRefs } from "../cloud/refs";
 
 export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const url = env.DATABASE_URL;
@@ -63,13 +64,16 @@ export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void
     gateway = createGateway({ secret, bedrock, anthropic, openai, record: recordCalls(db), whoOf: whoOfWork(db), guard, budgetStatus, prices: parsePrices(env.TONOMAN_PRICES), log: (l) => process.stderr.write(`${l}\n`) });
   }
 
+  // The `registry:` refs of the channel tokens of Cloud agents (a Slack app made in the Hub): the values come from Cloud and ride with the roster.
+  const registryRefs = env.TONOMAN_CLOUD_URL ? new RegistryRefs(db, { sealKey: env.TONOMAN_SEAL_KEY, cloudUrl: env.TONOMAN_CLOUD_URL, log: (l) => process.stderr.write(`${l}
+`) }) : undefined;
   // Turn tokens: with a turn key and Cloud's address, a turn and a skill run carry a token for Cloud's API. The key comes from the enrolment answer once Cloud gives it;
   // `TONOMAN_TURN_KEY` sets it for a local stack.
   const turnKey = env.TONOMAN_TURN_KEY || undefined;
   if (turnKey && !/^[0-9a-f]{64}$/.test(turnKey)) throw new Error("TONOMAN_TURN_KEY must be 64 lowercase hex characters");
   const turnEnds = env.TONOMAN_CLOUD_URL && turnKey ? new TurnEnds(db, { sealKey: env.TONOMAN_SEAL_KEY, cloudUrl: env.TONOMAN_CLOUD_URL, log: (l) => process.stderr.write(`${l}
 `) }) : undefined;
-  const srv = createApi({ db, gateway, gatewaySecret: secret, turnKey, cloudApiUrl: env.TONOMAN_CLOUD_URL || undefined, turnEnds, defaultModel: env.TONOMAN_DEFAULT_MODEL || undefined, extraRoutes: [createJobRoutes(db), createRunRoutes(db)] });
+  const srv = createApi({ db, gateway, gatewaySecret: secret, turnKey, cloudApiUrl: env.TONOMAN_CLOUD_URL || undefined, turnEnds, registryRefs, defaultModel: env.TONOMAN_DEFAULT_MODEL || undefined, extraRoutes: [createJobRoutes(db), createRunRoutes(db)] });
   // Jobs and their results are kept for 7 days.
   const purge = () => void Promise.all([purgeOldJobs(db), purgeOldCalls(db)]).catch((e) => process.stderr.write(`purge failed: ${e}\n`));
   purge();
@@ -89,7 +93,7 @@ export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void
     stopLink = await startCloudLink(db, { sealKey: env.TONOMAN_SEAL_KEY, version, log }, (cred) => new CloudClient(cloudUrl, cred));
   }
   // The Slack sockets. Under an advisory lock, one instance reads each agent's socket.
-  const slack = startSlackInbound(db, { env, log: (l) => process.stderr.write(`${l}
+  const slack = startSlackInbound(db, { env, refs: registryRefs, log: (l) => process.stderr.write(`${l}
 `) });
   await new Promise<void>((r) => srv.listen(port, "0.0.0.0", r));
   process.stdout.write(`runtime-api listening on ${port}\n`);

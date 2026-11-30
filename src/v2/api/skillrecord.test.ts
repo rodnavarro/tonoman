@@ -111,6 +111,20 @@ describe("what a record keeps", () => {
     expect(r.status).toBe(200);
   });
 
+  it.each([
+    "The Bearer credentials-token-format section was reviewed.",
+    "Send the header with the word Bearer and then the token.",
+    "We use Bearer authentication for the API.",
+    "Bearer authentication-scheme",
+    "Bearer authentication-and-authorization-model",
+    "Bearer long-hyphenated-description-of-the-format-section",
+    "Bearer authenticationmechanismsection-of-the-guide was reviewed.",
+    "Bearer in the middle of a sentence about authentication.",
+    "Notes on sk-learn and https://example.com/a/b?x=1 are kept.",
+  ])("keeps the prose %s", async (text) => {
+    expect((await close("botA", A, { status: "done", result: { summary: text } })).status).toBe(200);
+  });
+
   it("accepts a result just under the limit", async () => {
     expect((await close("botA", A, { status: "done", result: { summary: "x".repeat(MAX_RESULT_BYTES - 100) } })).status).toBe(200);
   });
@@ -120,6 +134,11 @@ describe("what a record keeps", () => {
     ["a Slack app token", "xapp-1-A0123456789-abcdefghij"],
     ["an Anthropic key", "sk-ant-api03-abcdefghijkl"],
     ["a bearer header", "Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345"],
+    ["a bearer token of 24 letters, no digit", "Authorization: Bearer abcdefghijklmnopqrstuvwx"],
+    ["a bearer token of 40 mixed-case letters", "Bearer aBcDeFgHiJkLmNoPqRsTuVwXyZaBcDeFgHiJkLmN"],
+    ["a base64url bearer token with a hyphen in the middle", "Bearer Kx9mQ2vL8nR4tY7uI1oP5aS3dF6gH0jK-zXcVbNm12"],
+    ["a base64url bearer token with the hyphen at position 5", "Bearer Kx9m-Q2vL8nR4tY7uI1oP5aS3dF6gH0jKzXcVbNm12"],
+    ["a bearer token with underscores", "Bearer aBcD_eFgH_iJkL_mNoP_qRsT_uVwX"],
     ["a private key", "-----BEGIN " + "RSA PRIVATE KEY-----"],
     ["a pool credential", "tpc_" + "a1B2c3D4e5F6g7H8i9"],
     ["an AWS access key id", "AKI" + "AIOSFODNN7EXAMPLE"],
