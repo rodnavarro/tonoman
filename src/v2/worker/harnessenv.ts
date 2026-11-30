@@ -35,6 +35,15 @@ export function harnessEnvFor(i: HarnessEnvInput): Record<string, string> {
   return { ...common, ANTHROPIC_BASE_URL: `${api}/v1/llm/anthropic`, ANTHROPIC_API_KEY: "unused" };
 }
 
+/**
+ * Whether the gateway also stands in for the login gate: with `TONOMAN_INFERENCE` on a gateway AND `TONOMAN_GATEWAY_SERVES_LOGINS=1`,
+ * the agents the registry marks per-user (or not signed in) run without asking anyone to log in. It is OFF by default, because it is a
+ * billing decision for the operator: those agents then use the platform's gateway credential, not the person's own login.
+ */
+export function gatewayServesLogins(inference: Inference, env: NodeJS.ProcessEnv): boolean {
+  return inference !== "subscription" && env.TONOMAN_GATEWAY_SERVES_LOGINS === "1";
+}
+
 /** The AWS settings that hold a credential. The worker removes them from its own environment at start. */
 const AWS_SECRET_NAMES = /^(AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK|AWS_PROFILE|AWS_WEB_IDENTITY_TOKEN_FILE|AWS_ROLE_ARN|AWS_CONTAINER_CREDENTIALS_.*|AWS_SHARED_CREDENTIALS_FILE)$/;
 

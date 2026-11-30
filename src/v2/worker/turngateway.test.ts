@@ -15,7 +15,7 @@ import type { TurnRuntime } from "./turns";
 import { Runner } from "../../harness/claudecode";
 import { currentHarnessEnv, withHarnessEnv } from "../../harness/turnharnessenv";
 import { configFromRoster } from "./runtime";
-import { harnessEnvFor } from "./harnessenv";
+import { harnessEnvFor, gatewayServesLogins } from "./harnessenv";
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
 const MODEL = "us.anthropic.claude-haiku-4-5-20251001-v1:0";
@@ -134,15 +134,26 @@ describe("the token is not copied", () => {
   });
 });
 
+describe("TONOMAN_GATEWAY_SERVES_LOGINS", () => {
+  it("is off by default, and a gateway alone does not turn it on", () => {
+    expect(gatewayServesLogins("bedrock", {})).toBe(false);
+    expect(gatewayServesLogins("anthropic", { TONOMAN_GATEWAY_SERVES_LOGINS: "0" })).toBe(false);
+  });
+  it("is on only with the setting AND a gateway", () => {
+    expect(gatewayServesLogins("bedrock", { TONOMAN_GATEWAY_SERVES_LOGINS: "1" })).toBe(true);
+    expect(gatewayServesLogins("subscription", { TONOMAN_GATEWAY_SERVES_LOGINS: "1" })).toBe(false);
+  });
+});
+
 describe("the login gate on the gateway", () => {
   const entry = { guid: "g1", name: "Sapien", channel: "slack", inference_mode: "per_user", inferenceMode: "per_user", authState: "unconfigured", inferenceProvider: "claude" };
   const rows = [{ id: "g1", pool_id: "p", config: entry, source: "cloud" }] as never;
-  it("an agent on the gateway is shared and signed in, so the gate asks for no login", () => {
-    const cfg = configFromRoster(rows, { gateway: true }).agents[0];
+  it("with TONOMAN_GATEWAY_SERVES_LOGINS an agent is shared and signed in, so the gate asks for no login", () => {
+    const cfg = configFromRoster(rows, { servesLogins: true }).agents[0];
     expect(cfg.inference_mode).toBe("shared");
     expect(cfg.auth_state).toBe("ok");
   });
-  it("without the gateway the registry's own mode stays", () => {
+  it("without the setting the registry's own mode stays: a per-user agent still gets the login prompt (the v1 gate)", () => {
     const cfg = configFromRoster(rows, {}).agents[0];
     expect(cfg.inference_mode).toBe("per_user");
   });

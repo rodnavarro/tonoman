@@ -53,7 +53,7 @@ export interface RosterRow {
  *  - "file": the standalone file. `config.config` is the AgentConfig, and the row id is the agent's name. A file agent with no
  *    `config.config` is job-only and is left out.
  */
-export function configFromRoster(agents: RosterRow[], o: { identityFile?: (name: string, text: string) => string | undefined; log?: (s: string) => void; gateway?: boolean } = {}): Config {
+export function configFromRoster(agents: RosterRow[], o: { identityFile?: (name: string, text: string) => string | undefined; log?: (s: string) => void; servesLogins?: boolean } = {}): Config {
   const out: AgentConfig[] = [];
   for (const row of agents) {
     if ((row.source ?? "file") === "cloud") {
@@ -65,9 +65,10 @@ export function configFromRoster(agents: RosterRow[], o: { identityFile?: (name:
       }
       const identityFile = entry.identity ? o.identityFile?.(agentLocalName(entry), entry.identity) : undefined;
       const made = agentConfigFromRegistry(entry, { botToken: "", appToken: entry.channel === "teams" ? (entry.externalAppId ?? "") : "", identityFile });
-      // Through the gateway the credential is the gateway's, set by the operator (TONOMAN_INFERENCE). No person or agent
-      // login is needed, so the login gate has nothing to ask. A per-person agent then bills the platform's gateway credential.
-      out.push(o.gateway ? { ...made, inference_mode: "shared", auth_state: "ok" } : made);
+      // With TONOMAN_GATEWAY_SERVES_LOGINS=1 on a gateway, the credential is the gateway's: no person or agent login is
+      // needed, so the login gate has nothing to ask. A per-person agent then bills the platform's gateway credential (the
+      // operator's decision; off by default, and then the registry's own login mode and the v1 gate stay).
+      out.push(o.servesLogins ? { ...made, inference_mode: "shared", auth_state: "ok" } : made);
     } else if (row.config && typeof row.config.config === "object" && row.config.config) {
       out.push({ ...(row.config.config as object), name: row.id } as AgentConfig);
     }
@@ -101,9 +102,9 @@ interface Built {
   plane?: Awaited<ReturnType<typeof startSkillPlane>>;
 }
 
-export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, log: (s: string) => void = () => {}, how: { inference?: string } = {}): Promise<TurnRuntime & SkillRuntime> {
-  /** The operator chose the gateway (bedrock or anthropic) for this runtime. */
-  const gateway = !!how.inference && how.inference !== "subscription";
+export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, log: (s: string) => void = () => {}, how: { inference?: string; servesLogins?: boolean } = {}): Promise<TurnRuntime & SkillRuntime> {
+  /** The operator set TONOMAN_GATEWAY_SERVES_LOGINS on a gateway: the login gate asks nothing (off by default). */
+  const servesLogins = !!how.servesLogins;
   /** What the queue says about the session of the turn that is running. */
   const sessions = new AsyncLocalStorage<{ key: string; resume: boolean }>();
   /** The trace of the turn that is running. */
@@ -115,7 +116,7 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     const roster = await client.roster();
     if (!roster) throw new Error("the roster did not answer");
     const identityDir = process.env.TONOMAN_IDENTITY_DIR ?? path.join(process.env.TONOMAN_STATE_ROOT ?? path.join(os.homedir(), ".tonoman"), "identity");
-    const cfg = configFromRoster(roster.agents, { identityFile: writeIdentityFile(identityDir, log), log, gateway });
+    const cfg = configFromRoster(roster.agents, { identityFile: writeIdentityFile(identityDir, log), log, servesLogins });
     const only = new Set<string>();
     // The Hub chat is a channel of the v2 runtime only. Its replies are events of the turn's recorder.
     const hub = new HubConnector();

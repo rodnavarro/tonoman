@@ -6,7 +6,7 @@
 import type { WorkItem, WorkResult } from "./client";
 import { ApiClient } from "./client";
 import { runWorkerLoop, type Handler } from "./loop";
-import { dropAwsCredentials, type Inference } from "./harnessenv";
+import { dropAwsCredentials, gatewayServesLogins, type Inference } from "./harnessenv";
 import { HarnessFailure, runHarnessJob, type JobDeps, type JobPayload } from "./job";
 import { checkJobResult } from "./jobresult";
 import { EventRecorder, toRunUsage } from "./events";
@@ -69,7 +69,7 @@ export async function runWorkerV2(env: NodeJS.ProcessEnv = process.env): Promise
   const client = new ApiClient(apiUrl, token);
   // The turn runtime is made at the first turn, so a worker that only runs jobs never loads the v1 turn code.
   let made: Promise<TurnRuntime & SkillRuntime> | undefined;
-  const lazy = (): Promise<TurnRuntime & SkillRuntime> => (made ??= import("./runtime").then((m) => m.createTurnRuntime(client, ac.signal, (l) => process.stderr.write(`worker: ${l}\n`), { inference })));
+  const lazy = (): Promise<TurnRuntime & SkillRuntime> => (made ??= import("./runtime").then((m) => m.createTurnRuntime(client, ac.signal, (l) => process.stderr.write(`worker: ${l}\n`), { inference, servesLogins: gatewayServesLogins(inference, env) })));
   const turns: TurnRuntime & SkillRuntime = {
     admit: async (a, e) => (await lazy()).admit(a, e),
     runTurn: async (i, k) => (await lazy()).runTurn(i, k),
