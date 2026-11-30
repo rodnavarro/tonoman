@@ -17,6 +17,19 @@ const write = async (o: unknown) => {
   return f;
 };
 
+describe("config: slots of a pool", () => {
+  it("is a whole number of 1 or more, or the pool has none (the default is used); anything else stops the start and names the pool", async () => {
+    for (const ok of [undefined, 1, 4, 50]) await expect(readConfig(await write({ pools: [{ name: "p", slots: ok }], agents: [] }))).resolves.toBeDefined();
+    for (const bad of [0, -1, 1.5, "3", "", null, true, [2], { n: 2 }, 1e21, 100001]) {
+      const f = await write({ pools: [{ name: "alpha" }, { name: "beta-pool", slots: bad }], agents: [] });
+      await expect(readConfig(f), JSON.stringify(bad)).rejects.toThrow(/beta-pool.*slots/);
+    }
+    // NaN and Infinity cannot be written as JSON, but they come as null: also refused
+    await expect(readConfig(await write({ pools: [{ name: "p", slots: Number.NaN }], agents: [] }))).rejects.toThrow(/slots/);
+    await expect(readConfig(await write({ pools: [{ name: "p", slots: Infinity }], agents: [] }))).rejects.toThrow(/slots/);
+  });
+});
+
 describe("config", () => {
   it("stores the hash of the tokens the file names, and the agents", async () => {
     const f = await write({
