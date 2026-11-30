@@ -34,6 +34,19 @@ PSECRETS="tonoman-runtime-db-password tonoman-runtime-database-url tonoman-runti
 say() { printf '%s\n' "$*"; }
 die() { printf 'tonomanctl: %s\n' "$*" >&2; exit 1; }
 
+# --- values that come from outside ---------------------------------------------------------------------
+# The install command comes from the Hub and a person pastes it, and a few settings come from the environment. A value goes into a settings file
+# and into podman's arguments, so each one is checked against a short list of safe characters before it is used. The script never `source`s a
+# file and never `eval`s anything: a settings file is read key by key with sed.
+valid_release() { [[ -n "$1" && "$1" != *[!A-Za-z0-9._-]* && "$1" != -* ]]; }
+valid_cloud() { [[ "$1" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ || "$1" =~ ^http://(localhost|127\.0\.0\.1)(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]]; }
+# An image name: letters, digits, `.`, `_`, `-`, `/` and one `:port` or `:tag`; no space, quote, `$`, `;`, backtick or newline.
+valid_image() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._/:-]*$ && "$1" != *..* ]]; }
+check_values() {
+  valid_image "$IMAGE_REPO" || die "TONOMAN_IMAGE_REPO is not a valid image name. Nothing was changed."
+  valid_image "$PG_IMAGE" || die "TONOMAN_PG_IMAGE is not a valid image name. Nothing was changed."
+}
+
 # --- checks --------------------------------------------------------------------------------------------
 check() {
   command -v "$PODMAN" >/dev/null 2>&1 || die "podman is not installed. Get it from https://podman.io/docs/installation, then run this again."
@@ -88,6 +101,7 @@ drop_secret_line() {
   ( umask 077; grep -v "^$key=" "$SECRETS_ENV" > "$tmp" || true )
   mv "$tmp" "$SECRETS_ENV"
 }
+setting() { sed -n "s/^$1=//p" "$SETTINGS_ENV" 2>/dev/null | head -n1 | tr -d '\r'; }
 secret_line() { sed -n "s/^$1=//p" "$SECRETS_ENV" | head -n1 | tr -d '\r'; }
 
 # --- install ---------------------------------------------------------------------------------------------
@@ -106,6 +120,9 @@ install_cmd() {
       *) die "unknown option $1" ;;
     esac
   done
+  valid_release "$release" || die "that is not a release tag (letters, digits, '.', '_' and '-' only). Nothing was changed."
+  valid_cloud "$cloud" || die "that is not a Cloud address (an https:// address with letters, digits, '.', '-', '_', ':' and '/' only). Nothing was changed."
+  check_values
   check
   installed && die "already installed. 'tonomanctl status' shows it; 'tonomanctl uninstall' first to install again."
   check_names
@@ -137,9 +154,14 @@ mk_secret() { # name, value: a podman secret that is made from stdin, so the val
 up_cmd() {
   check
   need_installed
-  # shellcheck disable=SC1090
-  . "$SETTINGS_ENV"
-  local image="$IMAGE_REPO:${TONOMAN_RELEASE:-latest}" v
+  # The settings file is read key by key, and each value is checked again: the file is the person's to edit, and nothing in it is run.
+  local release cloud
+  release="$(setting TONOMAN_RELEASE)"; release="${release:-latest}"
+  cloud="$(setting TONOMAN_CLOUD_URL)"; cloud="${cloud:-$DEFAULT_CLOUD}"
+  valid_release "$release" || die "the release in $SETTINGS_ENV is not a release tag. Nothing was changed. 'tonomanctl update <release>' sets it."
+  valid_cloud "$cloud" || die "the Cloud address in $SETTINGS_ENV is not valid. Nothing was changed."
+  check_values
+  local image="$IMAGE_REPO:$release" v
   check_names
   if "$PODMAN" image exists "$image" 2>/dev/null; then say "Using $image (already here)."; else say "Pulling $image …"; "$PODMAN" pull -q "$image" >/dev/null; fi
   if "$PODMAN" pod exists "$POD" 2>/dev/null; then say "Stopping the previous pod …"; "$PODMAN" pod rm -f "$POD" >/dev/null; fi
@@ -172,7 +194,7 @@ up_cmd() {
   done
 
   "$PODMAN" run -d --pod "$POD" --name tonoman-runtime-api --restart=always --label "$LABEL" \
-    -e PORT=8080 -e TONOMAN_CONFIG=/etc/tonoman/runtime.json -e TONOMAN_CLOUD_URL="${TONOMAN_CLOUD_URL:-$DEFAULT_CLOUD}" -e TONOMAN_VERSION="${TONOMAN_RELEASE:-latest}" \
+    -e PORT=8080 -e TONOMAN_CONFIG=/etc/tonoman/runtime.json -e TONOMAN_CLOUD_URL="$cloud" -e TONOMAN_VERSION="$release" \
     --secret tonoman-runtime-database-url,type=env,target=DATABASE_URL \
     --secret tonoman-runtime-seal-key,type=env,target=TONOMAN_SEAL_KEY \
     --secret tonoman-runtime-app-token,type=env,target=TONOMAN_POOL_DEFAULT_APP_TOKEN \
@@ -185,21 +207,21 @@ up_cmd() {
   i=0
   local logs
   logs="$("$PODMAN" logs tonoman-runtime-api 2>&1 || true)"
-  until [[ "$logs" == *"runtime-api listening"* ]]; do
+  until [[ "$logs" == *"runtime-api listening"* || "$logs" == *"cloud enrol:"* ]]; do
     i=$((i + 1)); [ "$i" -le "$WAIT" ] || die "runtime-api did not start in ${WAIT}s. 'tonomanctl logs api' shows why."
     sleep 1
     logs="$("$PODMAN" logs tonoman-runtime-api 2>&1 || true)"
   done
   if [[ "$logs" == *"cloud enrol:"* ]]; then
     printf 'tonomanctl: Cloud did not accept the enrolment: %s\n' "$(printf '%s' "$logs" | grep 'cloud enrol:' | head -n1)" >&2
-    die "The token was used, it expired, or it never existed. Mint a new command in the Hub, run 'tonomanctl uninstall --purge-data', then run the new command."
+    die "The enrolment did not finish: the token was used, it expired, or it never existed. Mint a new command in the Hub, run 'tonomanctl uninstall --purge-data', then run the new command."
   fi
   # The one-time token has done its work. It is not kept.
   drop_secret_line TONOMAN_CLOUD_ENROL_TOKEN
 
   "$PODMAN" run -d --pod "$POD" --name tonoman-runtime-worker --restart=always --label "$LABEL" \
     -e TONOMAN_API_URL=http://127.0.0.1:8080 -e TONOMAN_INFERENCE=subscription -e TONOMAN_WORKER_SLOTS=2 \
-    -e HOME=/root -e TONOMAN_STATE_ROOT=/root/.tonoman -e TONOMAN_VERSION="${TONOMAN_RELEASE:-latest}" \
+    -e HOME=/root -e TONOMAN_STATE_ROOT=/root/.tonoman -e TONOMAN_VERSION="$release" \
     --secret tonoman-runtime-worker-token,type=env,target=TONOMAN_WORKER_TOKEN \
     -v tonoman-runtime-claude:/root/.claude -v tonoman-runtime-state:/root/.tonoman \
     "$image" node /opt/tonoman/dist/cli.js worker --v2 >/dev/null
@@ -240,7 +262,7 @@ update_cmd() {
   need_installed
   local release="${1:-}"
   [ -n "$release" ] || die "usage: tonomanctl update <release> — the Hub names the release to move to; nothing updates on its own."
-  case "$release" in *[!A-Za-z0-9._-]*) die "that is not a release tag." ;; esac
+  valid_release "$release" || die "that is not a release tag (letters, digits, '.', '_' and '-' only)."
   check
   sed -i.bak "s/^TONOMAN_RELEASE=.*/TONOMAN_RELEASE=$release/" "$SETTINGS_ENV" && rm -f "$SETTINGS_ENV.bak"
   up_cmd

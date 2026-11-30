@@ -50,7 +50,7 @@ case "$1" in
     name=""; for a in "$@"; do case "$prev" in --name) name="$a" ;; esac; prev="$a"; done
     touch "$S/ctr-$name"
     if [ "$name" = "tonoman-runtime-api" ]; then
-      { echo "migrations run: 0001_initial"; [ -z "$FAKE_ENROL_FAIL" ] || echo "cloud enrol: Error: the enrolment is not open (used or expired)"; echo "runtime-api listening on 8080"; } > "$S/log-$name"
+      { echo "migrations run: 0001_initial"; [ -z "$FAKE_ENROL_FAIL" ] || echo "cloud enrol: Error: the enrolment is not open (used or expired)"; [ -n "$FAKE_NO_LISTENING" ] || echo "runtime-api listening on 8080"; } > "$S/log-$name"
     fi
     echo "$name"; exit 0 ;;
   ps) echo -e "tonoman-runtime-db\\tUp 1 second"; exit 0 ;;
@@ -385,6 +385,120 @@ describe.skipIf(!haveBash)("tonomanctl (v2 runtime)", () => {
         expect(r.status).toBe(0);
         expect(existsSync(path.join(m.dir, "secrets.env"))).toBe(false);
         for (const v of ["pgdata", "claude", "state"]) expect(existsSync(path.join(m.state, `vol-tonoman-runtime-${v}`))).toBe(false);
+      } finally {
+        m.drop();
+      }
+    });
+  });
+
+  describe("a value from outside is never run as shell code", () => {
+    // The install command comes from the Hub and a person pastes it. The script runs with a PWNED file path inside each bad value.
+    const nothingDone = (m: ReturnType<typeof machine>) => {
+      expect(existsSync(path.join(m.home, "PWNED"))).toBe(false);
+      expect(existsSync(path.join(m.home, ".tonoman"))).toBe(false); // no file was made
+      expect(m.log()).not.toMatch(/pull|pod create|run |secret create/);
+    };
+    it("a bad release stops the install: nothing is written, nothing runs", async () => {
+      for (const bad of ["x;touch HOME/PWNED", "$(touch HOME/PWNED)", "`touch HOME/PWNED`", "a b", "a" + String.fromCharCode(10) + "b", "x'y", 'x"y', "-rf", "a|b", "a&b", "a>b", "a$IFS"]) {
+        const m = machine();
+        try {
+          const r = await m.run(["install", TOKEN, "--release", bad.replace("HOME", m.home), "--no-up"]);
+          expect(r.status, JSON.stringify(bad)).not.toBe(0);
+          expect(r.stderr, JSON.stringify(bad)).toMatch(/not a release tag|unknown option/); // a newline splits the argument on Windows
+          nothingDone(m);
+        } finally {
+          m.drop();
+        }
+      }
+    });
+    it("a bad Cloud address stops the install the same way", async () => {
+      for (const bad of ["https://x/$(touch HOME/PWNED)", "https://x;touch HOME/PWNED", "https://x/`touch HOME/PWNED`", "ftp://x", "javascript:1", "https://", "http://evil.example", "https://x y", "https://x/\"y", "https://x'y", "file:///etc/passwd", "x"]) {
+        const m = machine();
+        try {
+          const r = await m.run(["install", TOKEN, "--cloud", bad.replace("HOME", m.home), "--no-up"]);
+          expect(r.status, JSON.stringify(bad)).not.toBe(0);
+          expect(r.stderr, JSON.stringify(bad)).toMatch(/not a Cloud address/);
+          nothingDone(m);
+        } finally {
+          m.drop();
+        }
+      }
+    });
+    it("a good release and a good Cloud address (also a local one for a stack on this machine) are accepted", async () => {
+      for (const [rel, cloud] of [["v2.0.1", "https://cloud.example.test"], ["pr-61", "https://cloud.example.test:8443/api"], ["latest", "http://localhost:18080"], ["1.2.3-rc.1", "http://127.0.0.1:18080"]]) {
+        const m = machine();
+        try {
+          const r = await m.run(["install", TOKEN, "--release", rel, "--cloud", cloud, "--no-up"]);
+          expect(r.status, rel + " " + cloud + r.stderr).toBe(0);
+          expect(readFileSync(path.join(m.dir, "settings.env"), "utf8")).toBe(`TONOMAN_RELEASE=${rel}${String.fromCharCode(10)}TONOMAN_CLOUD_URL=${cloud}${String.fromCharCode(10)}`);
+        } finally {
+          m.drop();
+        }
+      }
+    });
+    it("the same values from the environment, and the image names, are checked", async () => {
+      const bads: [string, string][] = [
+        ["TONOMAN_RELEASE", "x;touch HOME/PWNED"],
+        ["TONOMAN_CLOUD_URL", "https://x/$(touch HOME/PWNED)"],
+        ["TONOMAN_IMAGE_REPO", "ghcr.io/x;touch HOME/PWNED"],
+        ["TONOMAN_IMAGE_REPO", "$(touch HOME/PWNED)"],
+        ["TONOMAN_PG_IMAGE", "postgres:16 --privileged"],
+        ["TONOMAN_PG_IMAGE", "`touch HOME/PWNED`"],
+      ];
+      for (const [name, bad] of bads) {
+        const m = machine();
+        try {
+          const r = await m.run(["install", TOKEN, "--no-up"], { [name]: bad.replace("HOME", m.home) });
+          expect(r.status, name + " " + bad).not.toBe(0);
+          nothingDone(m);
+        } finally {
+          m.drop();
+        }
+      }
+    });
+    it("a settings file that was edited by hand is read, never run: up refuses a bad value and nothing runs", async () => {
+      const m = machine();
+      try {
+        expect((await m.run(["install", TOKEN, "--no-up"])).status).toBe(0);
+        for (const line of ["TONOMAN_RELEASE=x;touch HOME/PWNED", "TONOMAN_RELEASE=$(touch HOME/PWNED)", "TONOMAN_CLOUD_URL=https://x/$(touch HOME/PWNED)", "TONOMAN_CLOUD_URL=http://evil.example"]) {
+          const [k] = line.split("=");
+          const file = path.join(m.dir, "settings.env");
+          const good = k === "TONOMAN_RELEASE" ? "TONOMAN_CLOUD_URL=https://cloud.example.test" + String.fromCharCode(10) : "TONOMAN_RELEASE=v2.0.1" + String.fromCharCode(10);
+          writeFileSync(file, line.replace("HOME", m.home) + String.fromCharCode(10) + good);
+          const r = await m.run(["up"]);
+          expect(r.status, line).not.toBe(0);
+          expect(r.stderr, line).toMatch(/not a release tag|Cloud address/);
+          expect(existsSync(path.join(m.home, "PWNED")), line).toBe(false);
+          expect(m.log(), line).not.toMatch(/pull|pod create|run |secret create/);
+        }
+      } finally {
+        m.drop();
+      }
+    });
+    it("a bad release for update stops it, and the settings stay as they were", async () => {
+      const m = machine();
+      try {
+        await m.run(["install", TOKEN, "--release", "v2.0.1", "--no-up"]);
+        const before = readFileSync(path.join(m.dir, "settings.env"), "utf8");
+        const r = await m.run(["update", `x;touch ${m.home}/PWNED`]);
+        expect(r.status).not.toBe(0);
+        expect(readFileSync(path.join(m.dir, "settings.env"), "utf8")).toBe(before);
+        expect(existsSync(path.join(m.home, "PWNED"))).toBe(false);
+      } finally {
+        m.drop();
+      }
+    });
+  });
+
+  describe("an enrolment that fails is said at once", () => {
+    it("the install does not wait for the whole time limit, and says the enrolment did not finish", async () => {
+      const m = machine();
+      try {
+        const started = Date.now();
+        const r = await m.run(["install", TOKEN], { FAKE_ENROL_FAIL: "1", FAKE_NO_LISTENING: "1", TONOMAN_WAIT_SECONDS: "60" });
+        expect(r.status).not.toBe(0);
+        expect(r.stderr).toMatch(/enrolment did not finish/);
+        expect(Date.now() - started).toBeLessThan(30_000);
       } finally {
         m.drop();
       }
