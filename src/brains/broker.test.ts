@@ -1,15 +1,16 @@
 // The brain tool a turn uses: every call checked against the registry at that moment, what the turn
 // used recorded before anything is returned, one reading budget per turn, and the brain's repo made
 // on its owner's first note. Titles start with the rule they prove.
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { createStore, seed, seedFiles } from "./store";
 import { createBroker, pickBrain, withinBudget, type Reach, type Reachable, type Broker } from "./broker";
 
 let tmp: string;
+let template: string; // the seeded remotes, made once: a seed is many git processes, and a git process is slow on a busy PC
 let broker: Broker;
 const ANA = "UANA", BEN = "UBEN", STRANGER = "USTR";
 
@@ -30,6 +31,23 @@ const newRemote = async (name: string, withSeed = true): Promise<string> => {
   return r;
 };
 
+// Each test starts from a COPY of the seeded remotes (a bare repo does not hold its own path), so a test still changes only its own copy.
+beforeAll(async () => {
+  tmp = mkdtempSync(path.join(tmpdir(), "broker-tpl-"));
+  template = tmp;
+  await newRemote("ana");
+  const eng = await newRemote("eng");
+  const store = createStore({ root: path.join(tmp, "clones"), token: async () => "", fetchEveryMs: 0, log: () => {} });
+  // Engineering has something in it.
+  await store.write({ brain: { id: "b-eng", tenant: "test-a", repoUrl: eng }, path: "AI/typesafe-ai.md", content: "# TypeSafe AI\nJev: a System One model.\n", note: "Jev", who: "Ana" });
+}, 120_000);
+afterAll(() => rmSync(template, { recursive: true, force: true }));
+const fromTemplate = (name: string): string => {
+  const r = path.join(tmp, `${name}.git`);
+  cpSync(path.join(template, `${name}.git`), r, { recursive: true });
+  return r;
+};
+
 const call = async (token: string, tool: string, body: Record<string, unknown> = {}) => {
   const r = await fetch(`${broker.url}/brain/${tool}`, {
     method: "POST",
@@ -44,8 +62,8 @@ let anaPersonal: Reachable, engineering: Reachable, bensPersonal: Reachable;
 beforeEach(async () => {
   tmp = mkdtempSync(path.join(tmpdir(), "broker-"));
   recorded = [];
-  anaPersonal = brain({ id: "b-ana", name: "Ana's brain", slug: "ana-1", kind: "personal", own: true, mode: "write", repoUrl: await newRemote("ana") });
-  engineering = brain({ id: "b-eng", name: "Engineering", slug: "engineering", mode: "read", repoUrl: await newRemote("eng") });
+  anaPersonal = brain({ id: "b-ana", name: "Ana's brain", slug: "ana-1", kind: "personal", own: true, mode: "write", repoUrl: fromTemplate("ana") });
+  engineering = brain({ id: "b-eng", name: "Engineering", slug: "engineering", mode: "read", repoUrl: fromTemplate("eng") });
   bensPersonal = brain({ id: "b-ben", name: "Ben's brain", slug: "ben-1", kind: "personal", own: true, mode: "write", state: "not_created", ownerName: "Ben" });
   reachOf = { [ANA]: [anaPersonal, { ...engineering, mode: "write" }], [BEN]: [bensPersonal, engineering], [STRANGER]: [] };
   const store = createStore({ root: path.join(tmp, "clones"), token: async () => "", fetchEveryMs: 0, log: () => {} });
@@ -67,8 +85,6 @@ beforeEach(async () => {
     },
   });
   await broker.start();
-  // Engineering has something in it.
-  await store.write({ brain: { id: engineering.id, tenant: "test-a", repoUrl: engineering.repoUrl! }, path: "AI/typesafe-ai.md", content: "# TypeSafe AI\nJev: a System One model.\n", note: "Jev", who: "Ana" });
 });
 
 afterEach(async () => {
@@ -311,7 +327,7 @@ describe("the harness side", () => {
     });
     const ask = (m: Record<string, unknown>) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...m })}\n`);
     const answer = async (id: number) => {
-      for (let i = 0; i < 100 && !lines.find((l) => l.id === id); i++) await new Promise((r) => setTimeout(r, 50));
+      for (let i = 0; i < 1200 && !lines.find((l) => l.id === id); i++) await new Promise((r) => setTimeout(r, 50));
       return lines.find((l) => l.id === id) as { result: Record<string, unknown> };
     };
     ask({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } });
