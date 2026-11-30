@@ -23,6 +23,16 @@ describe("extractAuthUrl (roster-auth-headless)", () => {
     );
   });
 
+  // Claude Code 2.1.332 (the one in the worker image, 2026-11-29) names claude.ai, not claude.com,
+  // and wraps the link as a terminal hyperlink (OSC 8). A real transcript, captured under `script`.
+  it("recovers a claude.ai link written as a terminal hyperlink (login worked, URL not found)", () => {
+    const link = "https://claude.ai/oauth/authorize?z-f0TOIusD6ASF6ExEugjz2PMF77si8QtnoJzyoCOe36w";
+    const t =
+      "Opening browser to sign in…\r\nIf the browser didn't open, visit:\r\n" +
+      `\x1b]8;;${link}\x07${link}\x1b]8;;\x07\r\nPaste code here if prompted >`;
+    expect(extractAuthUrl(t)).toBe(link);
+  });
+
   it("does NOT bleed the 'Paste code here' prompt into the state param", () => {
     expect(extractAuthUrl(transcript)).not.toContain("Paste");
   });
