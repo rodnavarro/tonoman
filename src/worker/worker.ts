@@ -71,6 +71,7 @@ import { adoProvisioner } from "../brains/ado";
 import type { Audience } from "../brains/delivery";
 import * as recapFloor from "./recap";
 import { recordingKey } from "./recordingkey";
+import { skillRunStart } from "./skillstart";
 import { withAuthRaceRetry } from "./authrace";
 import { describe as describeVoice, voiceSettings, vocabularyFor } from "./flowcfg";
 import * as flowcfg from "./flowcfg";
@@ -1239,6 +1240,13 @@ export function dropsTemporalSchedule(plan: DropsPlan, o: { taskQueue: string },
 
 /** What `buildTurnDeps` needs from whoever runs the worker. v1 runs it under Temporal and v2 under
  *  runtime-api, so the one thing that differs comes in here and everything else is the same code. */
+/** The durable record of one item of one Skill (open on a launch, close when it ends, status for the guard). */
+export interface SkillRunStore {
+  open(name: string, skillName: string, itemKey: string, version: number, o?: { trigger?: "schedule" | "command" | "hub"; requestedBy?: string; forUser?: string; instance?: string }): Promise<void>;
+  close(name: string, skillName: string, itemKey: string, status: "done" | "failed", error?: string, result?: { summary: string; links?: { label: string; url: string }[] }, instance?: string): Promise<void>;
+  status(name: string, skillName: string, itemKey: string, instance?: string): Promise<{ status: "running" | "done" | "failed"; attempts: number } | undefined>;
+}
+
 export interface TurnDepsCtx {
   cfg: Config;
   signal: AbortSignal;
@@ -1249,6 +1257,8 @@ export interface TurnDepsCtx {
   ask(agent: string, conversation: string, user: string, text: string, drewOn?: string[]): Promise<void>;
   /** Starts the run of a Skill on one item. Throws `WorkflowExecutionAlreadyStartedError` when that run already exists. */
   startSkill(workflowId: string, run: Record<string, unknown>): Promise<void>;
+  /** Where the record of one item of one Skill lives. Absent: Cloud's registry (v1). A v2 worker gives runtime-api's. */
+  skillRun?: SkillRunStore;
   /** The schedules a skill needs. v1 keeps them in Temporal. v2 keeps them in the `schedule` table (later). */
   schedules: {
     ensureDrop(name: string): Promise<void>;
@@ -2001,7 +2011,7 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
     // recording is not processed, so every failure here is logged and swallowed — the run proceeds,
     // the row is simply missing. Dedup does not depend on it (the git checkout still answers "already
     // published"); this makes a failing run visible, which nothing did before.
-    skillRun: {
+    skillRun: ctx.skillRun ?? {
       open: async (
         name: string,
         skillName: string,
@@ -2331,31 +2341,11 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       const g = grants.find((t) => (t.instance ?? t.name) === word) ?? grants.find((t) => t.name === word);
       const skill = g?.name ?? word;
       const instance = g?.instance && g.instance !== skill ? g.instance : undefined;
-      const tdef = getSkill(skill);
-      if (!tdef) return { started: false, message: `I don't run a skill called "${word}".` };
-      // Keyed on the recording's KEY, exactly as the poll keys it, so an on-demand run of an item
-      // the poll knows under a renamed id is the same item — same workflow id, same run record.
-      // A brief is about NOW, not an item: every ask is its own run, never deduped against the last.
-      if (skill === agendaBrief.name) item = `now-${Date.now()}`;
-      const key = recordingKey(item);
-      const who = instance ? `${name}~${instance}` : name;
-      const wfId = user ? `skill:${who}:${user}:${key}` : `skill:${who}:${key}`;
+      const start = skillRunStart({ agent: name, skill, instance, item, user, force, trigger: how?.trigger ?? "command", requestedBy: how?.requestedBy });
+      if (!start) return { started: false, message: `I don't run a skill called "${word}".` };
+      const wfId = start.workflowId;
       try {
-        await ctx.startSkill(wfId, {
-          agent: name,
-          skill,
-          ...(instance ? { instance } : {}),
-          itemKey: key,
-          recordingId: item,
-          version: tdef.version,
-          notify: user ?? "",
-          user,
-          force,
-          // `command` is the default because the two callers of this function are `!skill` and
-          // the Hub endpoint; a schedule starts the workflow directly and says so itself.
-          trigger: how?.trigger ?? "command",
-          requestedBy: how?.requestedBy,
-        });
+        await ctx.startSkill(wfId, start.run);
         // The workflow id goes back to the caller (W4): it is the one handle the Hub can use to
         // follow the run it just started, and it was being computed here and thrown away.
         if (skill === agendaBrief.name) {

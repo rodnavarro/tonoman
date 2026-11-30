@@ -3,8 +3,10 @@
 // The runtime is built when it is first needed, so a worker that only runs jobs never loads the turn code. But
 // a worker whose agents only have scheduled Skills gets no message, so nothing would ever build it, no
 // rows would be filled, and no tick would run. So the worker looks at the roster at start and each interval:
-// when an agent can take turns (its row has `config.config`), the runtime is built (or checked, and built
+// when an agent can take turns (see `canTakeTurns`: a file row with `config.config`, or a Cloud row of a channel the worker can wire), the runtime is built (or checked, and built
 // again when the roster changed), which fills the rows of every agent.
+import { canTakeTurns, type RosterRow } from "./rosterrow";
+
 /** How often a worker looks at the roster: each 30 s (as v1's `ROSTER_RELOAD_SECONDS`), never faster than 5 s. */
 export const DEFAULT_REFRESH_SECONDS = 30;
 export function refreshIntervalMs(env: NodeJS.ProcessEnv = process.env): number {
@@ -13,7 +15,7 @@ export function refreshIntervalMs(env: NodeJS.ProcessEnv = process.env): number 
 }
 
 export interface RefreshOptions {
-  client: { roster(): Promise<{ version: number; agents: { id: string; config: Record<string, unknown> }[] } | null> };
+  client: { roster(): Promise<{ version: number; agents: RosterRow[] } | null> };
   /** The turn runtime, made on the first call. */
   runtime(): Promise<{ refresh?(): Promise<void> }>;
   intervalMs: number;
@@ -30,7 +32,7 @@ export function startRosterRefresh(o: RefreshOptions): () => void {
     running = true;
     try {
       const roster = await o.client.roster();
-      if (roster?.agents.some((a) => a.config && typeof a.config.config === "object" && a.config.config)) await (await o.runtime()).refresh?.();
+      if (roster?.agents.some(canTakeTurns)) await (await o.runtime()).refresh?.();
     } catch (e) {
       log(`roster refresh failed: ${(e as Error).message}`);
     } finally {

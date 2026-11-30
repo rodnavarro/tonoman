@@ -7,6 +7,7 @@ import type { Pool } from "pg";
 import { issueToken } from "../gateway/gateway";
 import { claimNext, endTurn, enqueueMessage, ConversationIdTaken } from "../queue/conversation";
 import { startSkillRun } from "../queue/skillruns";
+import { openRecord, closeRecord, readRecord, RecordRejected, type RecordKey } from "../queue/skillrecord";
 import { replaceSchedules, ScheduleIdTaken } from "../queue/schedules";
 import { agentIsServed } from "../db/agents";
 import { endSkillRun } from "../queue/schedules";
@@ -48,6 +49,8 @@ export interface ApiOptions {
   gateway?: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<boolean>;
   /** Signs the gateway token that a claimed work item carries. Without it, no token is added. */
   gatewaySecret?: string;
+  /** The model the gateway forwards by default (TONOMAN_DEFAULT_MODEL). A turn item carries it: the agent's own model may be an alias. */
+  defaultModel?: string;
   /** How long a new claim holds an item before the first heartbeat (default `CLAIM_LEASE_SECONDS`). For tests. */
   claimLeaseSeconds?: number;
 }
@@ -120,7 +123,8 @@ export function createApi(opts: ApiOptions): http.Server {
           return json(204);
         }
         if (w) {
-          const payload = opts.gatewaySecret ? { ...(w.payload as object), gatewayToken: issueToken(opts.gatewaySecret, w.id) } : w.payload;
+          const forTurn = w.kind === "turn" && opts.defaultModel ? { model: opts.defaultModel } : {};
+          const payload = opts.gatewaySecret ? { ...forTurn, ...(w.payload as object), gatewayToken: issueToken(opts.gatewaySecret, w.id) } : w.payload;
           return json(200, { id: w.id, kind: w.kind, attempt: w.attempt, lease_until: w.leaseUntil, payload });
         }
         if (ac.signal.aborted || res.destroyed || Date.now() >= end) return json(204);
@@ -182,6 +186,31 @@ export function createApi(opts: ApiOptions): http.Server {
       return started ? json(202, { started: true }) : err(409, "already_started", "a run with this id is already queued or running");
     }
 
+    // The record of one item of one Skill. The pool comes from the token; another pool's agent is "unknown".
+    if (p === "/v1/skill-records" && (method === "POST" || method === "PATCH" || method === "GET")) {
+      const b = (method === "GET" ? Object.fromEntries(url.searchParams) : (body ?? {})) as Record<string, unknown>;
+      const s = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
+      const agent = s(b.agent), skill = s(b.skill), itemKey = s(b.itemKey);
+      if (!agent || !skill || !itemKey) return err(400, "bad_request", "agent, skill and itemKey are required");
+      if (!(await agentIsServed(db, poolId, agent))) return err(404, "unknown_agent", `no agent "${agent}" in this pool`);
+      const key: RecordKey = { poolId, agentId: agent, skill, instance: s(b.instance) ?? "", itemKey };
+      if (method === "POST") {
+        await openRecord(db, key, { version: typeof b.version === "number" ? b.version : undefined, trigger: s(b.trigger), requestedBy: s(b.requestedBy), forUser: s(b.forUser) });
+        return json(200, { ok: true });
+      }
+      if (method === "GET") {
+        const r = await readRecord(db, key);
+        return r ? json(200, r) : err(404, "no_record", "no record for this item");
+      }
+      if (b.status !== "done" && b.status !== "failed") return err(400, "bad_request", "status must be done or failed");
+      try {
+        return (await closeRecord(db, key, b.status, { error: s(b.error), result: b.result })) ? json(200, { ok: true }) : err(404, "no_record", "no record for this item");
+      } catch (e) {
+        if (e instanceof RecordRejected) return err(400, "record_rejected", e.message);
+        throw e;
+      }
+    }
+
     const sched = /^\/v1\/schedules\/([^/]+)$/.exec(p);
     if (method === "PUT" && sched) {
       const agent = decodeURIComponent(sched[1]);
@@ -226,7 +255,7 @@ export function createApi(opts: ApiOptions): http.Server {
       if (opts.gateway && url.pathname.startsWith("/v1/llm/") && (await opts.gateway(req, res))) return;
       const who = await whoseToken(req);
       if (!who) return send(err(401, "unauthorized", "send a valid bearer token"));
-      const body = req.method === "POST" || req.method === "PUT" ? await readBody(req) : undefined;
+      const body = req.method === "POST" || req.method === "PUT" || req.method === "PATCH" ? await readBody(req) : undefined;
       const wid = req.headers["x-worker-id"];
       const ctx: Ctx = { db, poolId: who.poolId, credential: who.credential, workerId: typeof wid === "string" ? wid : null, url, body };
       for (const r of routes) {

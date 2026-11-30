@@ -4,6 +4,7 @@
 import { promises as fs } from "node:fs";
 import type { Pool } from "pg";
 import { hashToken } from "./server";
+import { parseBudget, type Budget } from "../gateway/budget";
 
 export interface PoolConfig {
   name: string;
@@ -22,6 +23,8 @@ export interface AgentConfig {
   tools?: boolean;
   /** The agent's full v1 configuration (the value `wire` takes). With it the agent can take turns. Without it, it is job-only. */
   config?: Record<string, unknown>;
+  /** What the agent may use through the gateway, for the agent and for each person, by day and by month (gateway/budget.ts). */
+  budget?: Budget;
 }
 export interface RuntimeConfig {
   pools: PoolConfig[];
@@ -42,6 +45,7 @@ export async function readConfig(file: string): Promise<RuntimeConfig> {
   for (const a of agents) {
     if (!a.id || (typeof a.instructions !== "string" && !a.config)) throw new Error(`config: agent "${a.id ?? "?"}" needs an id, and instructions or a config`);
     if (!names.has(a.pool)) throw new Error(`config: agent "${a.id}" names the pool "${a.pool}", which is not listed`);
+    if (a.budget !== undefined) a.budget = parseBudget(a.budget, `config: agent "${a.id}" budget`);
   }
   return { pools, agents };
 }
@@ -64,7 +68,7 @@ export async function applyConfig(db: Pool, cfg: RuntimeConfig, env: NodeJS.Proc
   // An agent that is no longer in the file no longer has schedules.
   await db.query("DELETE FROM schedule WHERE pool_id = ANY($1) AND NOT (agent_id = ANY($2))", [cfg.pools.map((p) => p.name), cfg.agents.map((a) => a.id)]);
   for (const a of cfg.agents) {
-    const config = { instructions: a.instructions ?? "", model: a.model ?? defaultModel ?? null, tools: a.tools === true, ...(a.config ? { config: a.config } : {}) };
+    const config = { instructions: a.instructions ?? "", model: a.model ?? defaultModel ?? null, tools: a.tools === true, ...(a.budget ? { budget: a.budget } : {}), ...(a.config ? { config: a.config } : {}) };
     await db.query(
       `INSERT INTO agent (id, pool_id, config, config_version, source) VALUES ($1, $2, $3, 1, 'file')
        ON CONFLICT (id) DO UPDATE SET pool_id = excluded.pool_id, config = excluded.config,
