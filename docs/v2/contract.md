@@ -263,6 +263,9 @@ A runtime that is not enrolled in Cloud reads its pools and agents from one JSON
 | `TONOMAN_BEDROCK_REGION` | turns on the Bedrock gateway. Credentials come from the default AWS chain (in a cluster, the pod identity). |
 | `TONOMAN_BEDROCK_MODELS` | comma-separated model or inference profile ids the gateway forwards; empty = any |
 | `TONOMAN_ANTHROPIC_API_KEY` | turns on the Anthropic gateway (for tests and API-key installs) |
+| `TONOMAN_OPENAI_UPSTREAMS` | turns on the model-server route (see "Model servers through the gateway"): JSON `{"<name>": {"url": "http(s)://...", "key": "...", "models": {"<friendly>": "<server name>"}, "proxy": "http://..."}}` |
+| `TONOMAN_OPENAI_KEYS` | JSON `{"<name>": {"key": "...", "allow": ["<upstream name>"]}}`: named keys for callers that are not a work item |
+| `TONOMAN_OPENAI_MAX_BODY` | the largest request body of that route, in bytes; default 200 MB |
 | `TONOMAN_DEFAULT_MODEL` | the model of an agent that names none |
 | the variables the config file names | the pool tokens |
 
@@ -330,6 +333,15 @@ The bodies of v1's Skill workflows are plain functions in `src/worker/skillbody.
 - **A tick runs for the time it was scheduled.** The item has `scheduledAt` (the `next_run_at` the tick consumed), and the Skill body's `startedAt` is that time, so a brief claimed late by a busy worker still runs for its minute (v1: the workflow start time).
 - **Agents that left.** When the config file no longer lists an agent, its rows are deleted. The agent's rows of a group are replaced by each `PUT`.
 
+
+## Model servers through the gateway
+
+`POST /v1/llm/openai/<name>/<path>` forwards to an OpenAI-compatible model server (faster-whisper, Ollama) that the config of the runtime names (`TONOMAN_OPENAI_UPSTREAMS`). It replaces a LiteLLM proxy.
+- **Paths:** only `/audio/transcriptions`, `/chat/completions`, `/embeddings` (POST) and `/models` (GET). The path is checked after decoding: no `.` or `..`, no empty segment, no encoded slash, backslash or NUL, no trailing slash. The query is not passed on. The upstream URL and its proxy come from the config only, never from a request.
+- **Callers:** a work item (its gateway token, `x-tonoman-gateway-token`), or a named key (`Authorization: Bearer <key>`) with a scope of upstream names (`403` outside it). Keys are compared in constant time. No credential gives `401`; an upstream name that is not configured gives `404`.
+- **Upstream key and proxy:** the upstream's own key is added by the gateway and never sent to the caller; the credentials of the caller are not sent on. An upstream may have an `http` `proxy` (for example a tailnet egress): its requests, and only its, go through it with CONNECT.
+- **Bodies:** a JSON request body is read, and `model` is mapped with the `models` of the upstream. Any other body (a multipart recording) streams through, up to `TONOMAN_OPENAI_MAX_BODY` (`413` over it). A JSON answer is read to find its `usage` (or `duration` for audio); other answers stream. `502` when the upstream cannot be reached, `504` when it does not start to answer in 10 minutes.
+- **Counting:** each call is a row of `gateway_call`: time, work id or key name, upstream, model, path, status, bytes in and out, milliseconds, the usage the upstream reported. No request body, answer body, prompt or key is stored or logged. Rows are kept 30 days. A call is not added to the trace of the work item: the `seq` of a trace belongs to the worker. The row has the work id.
 
 ## A claim is confirmed by a heartbeat
 A poll whose client is gone can still win a claim: its connection looks open to runtime-api until the close is noticed, and a write to a closed socket still succeeds. So a worker has to prove it got the item.

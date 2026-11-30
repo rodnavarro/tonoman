@@ -194,6 +194,27 @@ DROP INDEX work_one_open_skill_run;
 CREATE UNIQUE INDEX work_one_open_skill_run ON work (pool_id, (payload->>'workflowId'))
   WHERE kind = 'skill_run' AND state IN ('queued','running') AND payload->>'workflowId' IS NOT NULL;`,
   },
+  {
+    id: "0012_gateway_call",
+    sql: `
+-- One row for each call through the model-server route of the gateway. Its shape only: no body, no prompt, no key.
+CREATE TABLE gateway_call (
+  id bigserial PRIMARY KEY,
+  at timestamptz NOT NULL,
+  work_id text,
+  key_name text,
+  upstream text NOT NULL,
+  model text,
+  path text NOT NULL,
+  status integer NOT NULL,
+  bytes_in bigint NOT NULL,
+  bytes_out bigint NOT NULL,
+  ms integer NOT NULL,
+  usage jsonb
+);
+CREATE INDEX gateway_call_work_idx ON gateway_call (work_id) WHERE work_id IS NOT NULL;
+CREATE INDEX gateway_call_at_idx ON gateway_call (at);`,
+  },
 ];
 
 /** Runs the migrations that have not run yet. Safe to call from several processes. */

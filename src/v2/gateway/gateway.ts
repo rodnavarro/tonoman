@@ -17,6 +17,7 @@ import { Readable } from "node:stream";
 import { SignatureV4 } from "@smithy/signature-v4";
 import { Sha256 } from "@aws-crypto/sha256-js";
 import type { AwsCredentialIdentityProvider } from "@smithy/types";
+import { handleOpenAi, OPENAI_PREFIX, type OpenAiOptions } from "./openai";
 
 export const BEDROCK_PREFIX = "/v1/llm/bedrock";
 export const ANTHROPIC_PREFIX = "/v1/llm/anthropic";
@@ -42,6 +43,8 @@ export interface GatewayOptions {
     /** For tests. Default `https://api.anthropic.com`. */
     endpoint?: string;
   };
+  /** OpenAI-compatible model servers (whisper, Ollama), served at `/v1/llm/openai/<name>/...` (see openai.ts). */
+  openai?: OpenAiOptions;
   fetchImpl?: typeof fetch;
 }
 
@@ -84,6 +87,12 @@ export function createGateway(o: GatewayOptions): (req: IncomingMessage, res: Se
 
   return async (req, res) => {
     const url = new URL(req.url ?? "/", "http://gateway");
+    if (url.pathname.startsWith(OPENAI_PREFIX + "/")) {
+      if (!o.openai) return false;
+      const t = req.headers[TOKEN_HEADER];
+      await handleOpenAi(req, res, o.openai, verifyToken(o.secret, Array.isArray(t) ? t[0] : t));
+      return true;
+    }
     const isBedrock = url.pathname.startsWith(BEDROCK_PREFIX + "/");
     const isAnthropic = url.pathname.startsWith(ANTHROPIC_PREFIX + "/");
     if (!isBedrock && !isAnthropic) return false;
