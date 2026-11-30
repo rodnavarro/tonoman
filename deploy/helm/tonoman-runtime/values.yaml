@@ -24,7 +24,7 @@ database:
 # Pools and agents of a standalone runtime (contract: "Configuration of a standalone runtime").
 pools:
   - name: default
-    slots: 2
+    slots: 2                  # the most items this POOL runs at once, all workers together; with more worker replicas raise it (replicas x worker.slots)
     # The Secret that holds the credential an app sends to /v1/jobs (key: appTokenKey).
     appTokenSecret: ""        # required unless externalSecrets.poolToken.enabled
     appTokenKey: TONOMAN_POOL_TOKEN

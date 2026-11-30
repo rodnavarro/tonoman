@@ -40,6 +40,46 @@ describe("claim", () => {
     expect(w.leaseUntil.getTime()).toBeLessThanOrEqual(Date.now() + (CLAIM_LEASE_SECONDS + 1) * 1000);
   });
 
+  it("a pool holds at most slots_cap running items: a claim beyond the cap gets nothing (it waits, it does not fail), and the next claim after one ends gets the next item", async () => {
+    await t.pool.query("UPDATE pool SET slots_cap = 2 WHERE id = 'p1'");
+    for (let i = 0; i < 4; i++) await enqueueWork(t.pool, { kind: "job", poolId: "p1", payload: { n: i } });
+    const a = await claimWork(t.pool, { poolId: "p1", workerId: "w1" });
+    const b = await claimWork(t.pool, { poolId: "p1", workerId: "w2" });
+    expect(a && b).toBeTruthy();
+    expect(await claimWork(t.pool, { poolId: "p1", workerId: "w3" })).toBeNull(); // at the cap: not an error, nothing yet
+    expect(await finishWork(t.pool, a!.id, "w1", { state: "done" })).toBe(true);
+    const c = await claimWork(t.pool, { poolId: "p1", workerId: "w3" });
+    expect(c).not.toBeNull();
+    expect(await claimWork(t.pool, { poolId: "p1", workerId: "w4" })).toBeNull(); // b and c are running again
+  });
+
+  it("the cap is per pool: a pool at its cap does not hold back another pool, and a cap of one pool is not the other's", async () => {
+    await t.pool.query("UPDATE pool SET slots_cap = 1 WHERE id = 'p1'");
+    await t.pool.query("UPDATE pool SET slots_cap = 3 WHERE id = 'p2'");
+    for (const p of ["p1", "p1", "p2", "p2", "p2", "p2"]) await enqueueWork(t.pool, { kind: "job", poolId: p, payload: {} });
+    expect(await claimWork(t.pool, { poolId: "p1", workerId: "a" })).not.toBeNull();
+    expect(await claimWork(t.pool, { poolId: "p1", workerId: "a" })).toBeNull();
+    const two = [await claimWork(t.pool, { poolId: "p2", workerId: "b" }), await claimWork(t.pool, { poolId: "p2", workerId: "b" }), await claimWork(t.pool, { poolId: "p2", workerId: "b" })];
+    expect(two.every(Boolean)).toBe(true);
+    expect(await claimWork(t.pool, { poolId: "p2", workerId: "b" })).toBeNull();
+  });
+
+  it("claims that come at the same moment never pass the cap", async () => {
+    await t.pool.query("UPDATE pool SET slots_cap = 2 WHERE id = 'p1'");
+    for (let i = 0; i < 8; i++) await enqueueWork(t.pool, { kind: "job", poolId: "p1", payload: { n: i } });
+    const got = await Promise.all(Array.from({ length: 8 }, (_, i) => claimWork(t.pool, { poolId: "p1", workerId: `w${i}` })));
+    expect(got.filter(Boolean)).toHaveLength(2);
+  });
+
+  it("an item whose lease ran out does not count as running: a worker that took its place does not need a second slot", async () => {
+    await t.pool.query("UPDATE pool SET slots_cap = 1 WHERE id = 'p1'");
+    await enqueueWork(t.pool, { kind: "job", poolId: "p1", payload: {} });
+    const a = await claimWork(t.pool, { poolId: "p1", workerId: "w1" });
+    await expire(a!.id);
+    const again = await claimWork(t.pool, { poolId: "p1", workerId: "w2" });
+    expect(again?.id).toBe(a!.id); // the dead worker's slot is free, and it is taken by the retry
+  });
+
   it("takes work of its own pool only", async () => {
     await enqueueWork(t.pool, { kind: "job", poolId: "p2", payload: {} });
     expect(await claimWork(t.pool, { poolId: "p1", workerId: "w" })).toBeNull();
