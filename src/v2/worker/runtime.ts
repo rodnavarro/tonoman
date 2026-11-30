@@ -19,6 +19,7 @@ import type { TurnUsage } from "../../core/contracts";
 import { EventRecorder } from "./events";
 import { ToolTracker, traced } from "./trace";
 import { admit } from "../../worker/admit";
+import { runtimeSkillRun } from "./skillrecord";
 import { scheduleSpecs, scheduleRows, factsFor } from "../../worker/schedulespec";
 import { dropWatch } from "../../worker/skills/drop-watch";
 import { queueConversation } from "../channels/keys";
@@ -143,9 +144,11 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       only,
       wired,
       store,
+      // The record of a Skill's item lives in runtime-api, in this pool. Cloud's registry has no place for it in a v2 pool.
+      skillRun: runtimeSkillRun(client, log),
       // A Skill's steer for a person is a message in the queue.
       ask: (agent, conversation, user, text, drewOn) =>
-        client.sendMessage({ agent, conversation: queueConversation(wired.get(agent)?.cfg.channel ?? "slack", agent, conversation), channel: wired.get(agent)?.cfg.channel ?? "slack", user, text, fromSystem: true, drewOn }),
+        client.sendMessage({ agent, conversation: queueConversation(channels.channel() ?? wired.get(agent)?.cfg.channel ?? "slack", agent, conversation), channel: channels.channel() ?? wired.get(agent)?.cfg.channel ?? "slack", user, text, fromSystem: true, drewOn }),
       // A Skill run started from a turn (a `!skill` command) is a work item. v1 tells "already started" by this error class.
       startSkill: async (workflowId, run) => {
         try {
