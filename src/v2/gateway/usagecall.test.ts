@@ -176,3 +176,43 @@ describe("what a record holds", () => {
     expect(frame("x").readUInt32BE(0)).toBe(frame("x").length);
   });
 });
+
+describe("the cost of a call", () => {
+  const answer = Buffer.concat([start({ input_tokens: 1_000_000, cache_read_input_tokens: 1_000_000, output_tokens: 1 }), delta(1_000_000)]);
+  it("is worked out with the price of the model and stored with the call", async () => {
+    const calls: CallRecord[] = [];
+    const gw = await gateway({ bedrock: { region: "r", credentials: creds, endpoint: await upstream([answer]) }, record: async (c) => void calls.push(c), prices: { "claude-haiku-4-5": { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 } } });
+    await (await fetch(`${gw}/v1/llm/bedrock${PATH}`, { method: "POST", headers: tok("w"), body: "{}" })).arrayBuffer();
+    await wait(() => calls.length > 0);
+    expect(calls[0].costUsd).toBeCloseTo(1 + 5 + 0.1, 8);
+    expect(calls[0].priceUnknown).toBeUndefined();
+  });
+  it("the built-in table prices Haiku 4.5 when the config gives none", async () => {
+    const calls: CallRecord[] = [];
+    const gw = await gateway({ bedrock: { region: "r", credentials: creds, endpoint: await upstream([answer]) }, record: async (c) => void calls.push(c) });
+    await (await fetch(`${gw}/v1/llm/bedrock${PATH}`, { method: "POST", headers: tok("w"), body: "{}" })).arrayBuffer();
+    await wait(() => calls.length > 0);
+    expect(calls[0].costUsd).toBeGreaterThan(0);
+  });
+  it("a model that is not in the table costs 0, is flagged, is said once in the log, and the call goes through", async () => {
+    const calls: CallRecord[] = [];
+    const log: string[] = [];
+    const sse = (n: string, d: unknown) => "event: " + n + String.fromCharCode(10) + "data: " + JSON.stringify(d) + String.fromCharCode(10, 10);
+    const up = await upstream([sse("message_start", { type: "message_start", message: { usage: { input_tokens: 10, output_tokens: 1 } } }), sse("message_delta", { type: "message_delta", usage: { output_tokens: 4 } })], "text/event-stream");
+    const gw = await gateway({ anthropic: { apiKey: "sk", endpoint: up }, record: async (c) => void calls.push(c), log: (l) => log.push(l), prices: {} });
+    for (let i = 0; i < 2; i++) {
+      const r = await fetch(`${gw}/v1/llm/anthropic/v1/messages`, { method: "POST", headers: { ...tok("w"), "content-type": "application/json" }, body: JSON.stringify({ model: "claude-new-9" }) });
+      await r.arrayBuffer();
+    }
+    await wait(() => calls.length > 1);
+    expect(calls.map((c) => [c.costUsd, c.priceUnknown])).toEqual([[0, true], [0, true]]);
+    expect(log.filter((l) => l.includes("claude-new-9"))).toHaveLength(1);
+  });
+  it("a call with no usage has no cost", async () => {
+    const calls: CallRecord[] = [];
+    const gw = await gateway({ bedrock: { region: "r", credentials: creds, endpoint: await upstream([chunk({ type: "ping" })]) }, record: async (c) => void calls.push(c) });
+    await (await fetch(`${gw}/v1/llm/bedrock${PATH}`, { method: "POST", headers: tok("w"), body: "{}" })).arrayBuffer();
+    await wait(() => calls.length > 0);
+    expect(calls[0].costUsd).toBeUndefined();
+  });
+});

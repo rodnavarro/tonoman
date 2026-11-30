@@ -252,6 +252,12 @@ ALTER TABLE gateway_call
   ADD COLUMN cache_write_tokens bigint;
 CREATE INDEX gateway_call_agent_idx ON gateway_call (agent_id, at) WHERE agent_id IS NOT NULL;`,
   },
+  {
+    id: "0015_gateway_call_cost",
+    sql: `
+-- The cost of a call in US dollars, worked out when it was recorded (a later change of price does not change it). price_unknown: the model had no price, so the cost is 0.
+ALTER TABLE gateway_call ADD COLUMN cost_usd numeric(16,8), ADD COLUMN price_unknown boolean;`,
+  },
 ];
 
 /** Runs the migrations that have not run yet. Safe to call from several processes. */

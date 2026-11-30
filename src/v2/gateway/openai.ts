@@ -55,6 +55,10 @@ export interface CallRecord {
   outputTokens?: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  /** The cost in US dollars, worked out with the price table when the call was recorded. */
+  costUsd?: number;
+  /** True when the model has no price in the table: the cost is then 0 and the call is not counted in money. */
+  priceUnknown?: boolean;
 }
 export interface OpenAiOptions {
   upstreams: Record<string, OpenAiUpstream>;

@@ -6,11 +6,12 @@ import type { CallRecord } from "./openai";
 export function recordCalls(db: Pool): (c: CallRecord) => Promise<void> {
   return async (c) => {
     await db.query(
-      `INSERT INTO gateway_call (at, work_id, key_name, upstream, model, path, status, bytes_in, bytes_out, ms, usage, agent_id, user_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+      `INSERT INTO gateway_call (at, work_id, key_name, upstream, model, path, status, bytes_in, bytes_out, ms, usage, agent_id, user_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, price_unknown)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
       [
         c.at, c.workId ?? null, c.keyName ?? null, c.upstream, c.model ?? null, c.path, c.status, c.bytesIn, c.bytesOut, c.ms, c.usage ? JSON.stringify(c.usage) : null,
         c.agentId ?? null, c.userId ?? null, c.inputTokens ?? null, c.outputTokens ?? null, c.cacheReadTokens ?? null, c.cacheWriteTokens ?? null,
+        c.costUsd ?? null, c.priceUnknown ?? null,
       ],
     );
   };
