@@ -6,13 +6,14 @@
 import type { WorkItem, WorkResult } from "./client";
 import { ApiClient } from "./client";
 import { runWorkerLoop, type Handler } from "./loop";
-import { dropAwsCredentials, type Inference } from "./harnessenv";
+import { dropAwsCredentials, gatewayServesLogins, type Inference } from "./harnessenv";
 import { HarnessFailure, runHarnessJob, type JobDeps, type JobPayload } from "./job";
 import { checkJobResult } from "./jobresult";
 import { EventRecorder, toRunUsage } from "./events";
 import { alivePath, touchAlive } from "./alive";
 import { startRosterRefresh, refreshIntervalMs } from "./refresh";
 import { runTurnItem, type TurnRuntime } from "./turns";
+import { lazyTurnRuntime } from "./lazyruntime";
 import { runSkillItem, type SkillRuntime } from "./skills";
 
 const VERSION = "0.1.0-dev";
@@ -23,7 +24,7 @@ export function makeHandler(deps: JobDeps, turns?: TurnRuntime & SkillRuntime): 
     if (item.kind === "skill_run" && turns) return runSkillItem(turns, item, ctx);
     if ((item.kind === "turn" || item.kind === "notice") && turns) {
       try {
-        return await runTurnItem(turns, item, ctx);
+        return await runTurnItem(turns, item, ctx, { inference: deps.inference, apiUrl: deps.apiUrl });
       } catch (e) {
         return { state: ctx.signal.aborted ? "cancelled" : "failed", error: `harness_error: ${(e as Error).message}` };
       }
@@ -69,15 +70,8 @@ export async function runWorkerV2(env: NodeJS.ProcessEnv = process.env): Promise
   const client = new ApiClient(apiUrl, token);
   // The turn runtime is made at the first turn, so a worker that only runs jobs never loads the v1 turn code.
   let made: Promise<TurnRuntime & SkillRuntime> | undefined;
-  const lazy = (): Promise<TurnRuntime & SkillRuntime> => (made ??= import("./runtime").then((m) => m.createTurnRuntime(client, ac.signal, (l) => process.stderr.write(`worker: ${l}\n`))));
-  const turns: TurnRuntime & SkillRuntime = {
-    admit: async (a, e) => (await lazy()).admit(a, e),
-    runTurn: async (i, k) => (await lazy()).runTurn(i, k),
-    postNotice: async (i) => (await lazy()).postNotice(i),
-    skillActs: async () => (await lazy()).skillActs(),
-    refresh: async () => (await lazy()).refresh?.(),
-    startSkillRun: (w, r) => client.startSkillRun(w, r),
-  };
+  const lazy = (): Promise<TurnRuntime & SkillRuntime> => (made ??= import("./runtime").then((m) => m.createTurnRuntime(client, ac.signal, (l) => process.stderr.write(`worker: ${l}\n`), { inference, servesLogins: gatewayServesLogins(inference, env) })));
+  const turns = lazyTurnRuntime(lazy, (w, r) => client.startSkillRun(w, r));
   // A worker whose agents only have scheduled Skills gets no message, so it looks at the roster itself.
   const stopRefresh = startRosterRefresh({ client, runtime: lazy, intervalMs: refreshIntervalMs(env), log: (l) => process.stderr.write(`worker: ${l}
 `) });
