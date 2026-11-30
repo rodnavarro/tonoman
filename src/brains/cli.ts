@@ -170,11 +170,21 @@ function parse(argv) {
   return body;
 }
 
-async function stdin() {
+// The most a page may be: Cloud's own limit, in bytes. A page over it is refused here, before it is sent, and never held in memory past the limit.
+const MAX_PAGE_BYTES = 2 * 1024 * 1024;
+const tooBig = () => fail("The page is larger than 2 MB (" + MAX_PAGE_BYTES + " bytes). Nothing was sent. Write a shorter page, or split it.", 2);
+
+// All of standard input. With max, it stops reading as soon as more than max bytes have come (at most one more chunk is held).
+async function stdin(max) {
   if (process.stdin.isTTY) return "";
-  let s = "";
-  for await (const c of process.stdin) s += c;
-  return s;
+  const chunks = [];
+  let n = 0;
+  for await (const c of process.stdin) {
+    n += c.length;
+    if (max && n > max) { process.stdin.destroy(); tooBig(); }
+    chunks.push(c);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 // In a v2 turn the worker gives TONOMAN_API_URL and TONOMAN_TOKEN (the turn token). The vault commands then call Tonoman Cloud's API, which serves the
@@ -224,7 +234,7 @@ const pickVault = (vaults, ref) => {
 function pagePath(body, base) {
   const pg = typeof body.path === "string" ? body.path : "";
   const parts = pg.split("/");
-  if (!pg || pg.startsWith("/") || pg.includes("\\") || parts.some((x) => x === "" || x === "." || x === "..")) fail("Say which page, as a path inside the vault: --path notes/page.md.", 2);
+  if (!pg || pg.startsWith("/") || pg.includes("\\") || parts.some((x) => x === "" || x === "." || x === ".." || x.toLowerCase() === ".git")) fail("Say which page, as a path inside the vault: --path notes/page.md (no .git part).", 2);
   return { pg, url: base + "/" + parts.map(encodeURIComponent).join("/") };
 }
 
@@ -237,9 +247,19 @@ async function cloudWrite(cmd, v, base, body) {
   if (cmd === "write") {
     let md = "";
     if (typeof body.contentFile === "string") {
-      try { md = require("node:fs").readFileSync(body.contentFile, "utf8"); }
-      catch (e) { fail("Could not read " + body.contentFile + ": " + e.message, 2); }
-    } else md = typeof body.content === "string" ? body.content : await stdin();
+      // At most one byte over the limit is read: enough to know the file is too big.
+      const fs = require("node:fs");
+      let buf = Buffer.alloc(0);
+      try {
+        const fd = fs.openSync(body.contentFile, "r");
+        try {
+          const room = Buffer.alloc(MAX_PAGE_BYTES + 1);
+          buf = room.subarray(0, fs.readSync(fd, room, 0, room.length, 0));
+        } finally { fs.closeSync(fd); }
+      } catch (e) { fail("Could not read " + body.contentFile + ": " + e.message, 2); }
+      if (buf.length > MAX_PAGE_BYTES) tooBig();
+      md = buf.toString("utf8");
+    } else md = typeof body.content === "string" ? body.content : await stdin(MAX_PAGE_BYTES); // an argument cannot reach 2 MB: the system's own limit is far lower
     if (!md.trim()) fail("Nothing to write: give the page with --content, --content-file, or on standard input.", 2);
     const { r, j } = await put(md, typeof body.revision === "string" ? body.revision : "");
     if (!r.ok) return refused(r, j);

@@ -303,6 +303,37 @@ describe("writing to a vault from a v2 turn (hub V3: PUT and DELETE of a page, c
     }
     expect(writes()).toHaveLength(0);
   });
+  it("a path with a .git part is refused before any call, in any case; .github is only a name", async () => {
+    for (const p of [".git/config.md", "a/.git/x.md", ".GIT/a.md", "a/.Git/b.md", "a/b/.git"]) {
+      const r = await runIn("x", "vault", "write", "--vault", "v-ana", "--path", p);
+      expect(r.code, p).toBe(2);
+      expect(r.out, p).toContain("path");
+    }
+    expect(writes()).toHaveLength(0);
+    answers["PUT /v1/turn/vaults/v-ana/pages/.github/a.md"] = { body: { path: ".github/a.md", revision: "r1" } };
+    expect((await runIn("x", "vault", "write", "--vault", "v-ana", "--path", ".github/a.md")).code).toBe(0);
+  });
+  it("a page over 2 MB (bytes, not characters) is refused before it is sent, from stdin and from --content-file; exactly 2 MB goes", async () => {
+    const MB2 = 2 * 1024 * 1024;
+    answers[PUT] = { body: { path: "notes/a.md", revision: "r1" } };
+    const big = await runIn("a".repeat(MB2 + 1), "vault", "write", "--vault", "v-ana", "--path", "notes/a.md");
+    expect(big.code).toBe(2);
+    expect(big.out).toContain("2 MB");
+    expect(big.out).toContain("Nothing was sent");
+    // a stream much larger than the cap: the command stops at the cap, it does not need to read it all
+    expect((await runIn("b".repeat(20 * 1024 * 1024), "vault", "write", "--vault", "v-ana", "--path", "notes/a.md")).code).toBe(2);
+    // two bytes a character: under 2 million characters, over 2 MB
+    expect((await runIn("é".repeat(1_100_000), "vault", "write", "--vault", "v-ana", "--path", "notes/a.md")).code).toBe(2);
+    const f = path.join(tmp, "big.md");
+    writeFileSync(f, "c".repeat(MB2 + 1));
+    const viaFile = await runIn("", "vault", "write", "--vault", "v-ana", "--path", "notes/a.md", "--content-file", f);
+    expect(viaFile.code).toBe(2);
+    expect(viaFile.out).toContain("2 MB");
+    expect(writes()).toHaveLength(0);
+    // exactly the limit is a page
+    expect((await runIn("d".repeat(MB2), "vault", "write", "--vault", "v-ana", "--path", "notes/a.md")).code).toBe(0);
+    expect(JSON.parse(writes()[0].body).markdown.length).toBe(MB2);
+  });
   it("the page changed since it was read (409 revision_changed): it says to read again, gives the new revision, and does not say it saved", async () => {
     answers[PUT] = { status: 409, body: { error: "revision_changed", message: "The page changed since you read it.", revision: "r9" } };
     const r = await runIn("x", "vault", "write", "--vault", "v-ana", "--path", "notes/a.md", "--revision", "r1");
