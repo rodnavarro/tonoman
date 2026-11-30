@@ -1,5 +1,6 @@
-// TEST ONLY. A fake of the Plaud third-party API, for the v2 recap proof (#392). No dependencies: `node plaud-fake.mjs`.
-// Env: PORT (default 8400), PUBLIC_URL (the address the worker uses, default http://localhost:<PORT>; it is put in the audio link).
+// TEST ONLY. NEVER RUN ON A SHARED NETWORK: the control routes below have no authentication.
+// A fake of the Plaud third-party API, for the v2 recap proof (#392). No dependencies: `node plaud-fake.mjs`.
+// Env: PORT (default 8400), HOST (default 127.0.0.1; set 0.0.0.0 only inside the stack's own network), PUBLIC_URL (the address the worker uses, default http://localhost:<PORT>; it is put in the audio link).
 //
 // What the worker calls (src/worker/plaudapi.ts):
 //   GET /open/third-party/files/?page=1&page_size=N  -> {data: [{id, name, start_at, duration}]}
@@ -12,6 +13,7 @@
 import * as http from "node:http";
 
 const PORT = Number(process.env.PORT ?? 8400);
+const HOST = process.env.HOST ?? "127.0.0.1";
 const PUBLIC = (process.env.PUBLIC_URL ?? `http://localhost:${PORT}`).replace(/\/+$/, "");
 const files = [{ id: "fake-rec-1", name: "Weekly sync (fake)", start_at: new Date(Date.now() - 2 * 60_000).toISOString().replace("Z", ""), duration: 31_000 }];
 let expired = false;
@@ -32,10 +34,15 @@ const send = (res, status, body, type = "application/json") => {
   res.writeHead(status, { "content-type": type });
   res.end(Buffer.isBuffer(body) ? body : JSON.stringify(body));
 };
+/** The JSON body, or `null` when it is not JSON. */
 const readJson = async (req) => {
   let s = "";
   for await (const c of req) s += c;
-  return s ? JSON.parse(s) : {};
+  try {
+    return s ? JSON.parse(s) : {};
+  } catch {
+    return null;
+  }
 };
 
 http
@@ -44,11 +51,14 @@ http
     const p = u.pathname;
     if (req.method === "POST" && p === "/__add") {
       const b = await readJson(req);
+      if (!b) return send(res, 400, { error: "bad json" });
       files.unshift({ id: b.id ?? `fake-rec-${files.length + 1}`, name: b.name ?? "Another meeting (fake)", start_at: new Date().toISOString().replace("Z", ""), duration: 31_000 });
       return send(res, 200, { files: files.length });
     }
     if (req.method === "POST" && p === "/__expire") {
-      expired = (await readJson(req)).expired !== false;
+      const b = await readJson(req);
+      if (!b) return send(res, 400, { error: "bad json" });
+      expired = b.expired !== false;
       return send(res, 200, { expired });
     }
     if (p === "/__state") return send(res, 200, { expired, files });
@@ -62,4 +72,4 @@ http
     }
     return send(res, 200, { data: files });
   })
-  .listen(PORT, () => process.stderr.write(`plaud-fake: listening on ${PORT}, public ${PUBLIC}\n`));
+  .listen(PORT, HOST, () => process.stderr.write(`plaud-fake: listening on ${HOST}:${PORT}, public ${PUBLIC}\n`));
