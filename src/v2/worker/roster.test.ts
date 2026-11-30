@@ -8,6 +8,7 @@ import fixture from "./fixtures/cloud-agent-row.json";
 import type { Envelope } from "../../core/contracts";
 import { wire } from "../../worker/worker";
 import { configFromRoster } from "./runtime";
+import { canTakeTurns } from "./rosterrow";
 import { runTurnItem, type TurnRuntime } from "./turns";
 import type { WorkItem } from "./client";
 
@@ -114,5 +115,15 @@ describe("a cloud entry that cannot be wired here", () => {
   it("a channel the worker has no connector for is skipped, as v1 skips it, and the others stay", () => {
     const hubOnly = { ...cloudRow, id: "g2", config: { ...cloudRow.config, guid: "g2", channel: "webchat" } };
     expect(configFromRoster([hubOnly, fileRow]).agents.map((a) => a.name)).toEqual(["chat"]);
+  });
+});
+
+describe("canTakeTurns is the filter of configFromRoster", () => {
+  it("both decide the same way for each kind of row, so the refresh builds the runtime exactly when there is something to build", () => {
+    const webchat = { ...cloudRow, id: "g2", config: { ...cloudRow.config, guid: "g2", channel: "webchat" } };
+    const teams = { ...cloudRow, id: "g3", config: { ...cloudRow.config, guid: "g3", channel: "teams" } };
+    for (const r of [cloudRow, webchat, teams, fileRow, jobRow, { id: "f2", config: fileRow.config }]) expect(canTakeTurns(r), r.id).toBe(configFromRoster([r]).agents.length > 0);
+    expect([cloudRow, teams, fileRow].every(canTakeTurns)).toBe(true);
+    expect([webchat, jobRow].some(canTakeTurns)).toBe(false);
   });
 });
