@@ -8,7 +8,9 @@ import { failureReason, isNotLoggedInError, notLoggedInNotice, RESTART_NOTE } fr
 import { runInTurn, type TurnContext } from "../../worker/turncontext";
 import type { Admission } from "../../worker/admit";
 import type { NoticeInput, TurnInput } from "../../worker/activities";
+import { withHarnessEnv } from "../../harness/turnharnessenv";
 import type { WorkItem, WorkResult } from "./client";
+import { harnessEnvFor, turnTokenEnv, type Inference } from "./harnessenv";
 import { channelConversation } from "../channels/keys";
 import { EventRecorder, toRunUsage } from "./events";
 import type { HandlerContext } from "./loop";
@@ -48,6 +50,18 @@ interface TurnPayload {
   sessionKey: string;
   resume: boolean;
   afterInterruption?: boolean;
+  /** Set by runtime-api when its gateway is on: this work item's token, and the model the gateway forwards. */
+  gatewayToken?: string;
+  /** The token of this one turn for Cloud's API, and Cloud's address (runtime-api makes them; see turntoken.ts). */
+  turnToken?: string;
+  cloudApiUrl?: string;
+  model?: string;
+}
+
+/** How the worker reaches the model: `subscription` is the Claude login of v1; the others go through runtime-api's gateway. */
+export interface TurnInference {
+  inference: Inference;
+  apiUrl: string;
 }
 
 interface NoticePayload {
@@ -69,12 +83,12 @@ function contextFor(signal: AbortSignal, workId: string, events: EventRecorder):
   return { heartbeat: () => {}, cancellationSignal: signal, cancelled, workId, events };
 }
 
-export async function runTurnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext): Promise<WorkResult> {
+export async function runTurnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext, how?: TurnInference): Promise<WorkResult> {
   const channel = (item.payload as { channel?: string }).channel ?? "";
-  return rt.scope ? rt.scope(channel, () => runItem(rt, item, ctx)) : runItem(rt, item, ctx);
+  return rt.scope ? rt.scope(channel, () => runItem(rt, item, ctx, how)) : runItem(rt, item, ctx, how);
 }
 
-async function runItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext): Promise<WorkResult> {
+async function runItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext, how?: TurnInference): Promise<WorkResult> {
   if (item.kind === "notice") {
     const n = item.payload as NoticePayload;
     n.conversation = channelConversation(n.channel, n.agent, n.conversation); // the key the channel knows
@@ -92,14 +106,24 @@ async function runItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext): Pr
   // One recorder for the work item: the trace and the channel's replies share its numbers.
   const rec = new EventRecorder(ctx.postEvents, 500);
   try {
-    return await turnItem(rt, item, ctx, rec);
+    return await turnItem(rt, item, ctx, rec, how);
   } finally {
     await rec.close(); // a trace that did not arrive never fails the turn
   }
 }
 
-async function turnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext, rec: EventRecorder): Promise<WorkResult> {
+async function turnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext, rec: EventRecorder, how?: TurnInference): Promise<WorkResult> {
   const p = item.payload as TurnPayload;
+  // Through the gateway the harness is given this item's token (and the model the gateway forwards). It goes into the
+  // harness environment of this turn only, by the same function the jobs use, and it is never logged.
+  let harnessEnv: Record<string, string> | undefined;
+  if (how && how.inference !== "subscription") {
+    if (!p.gatewayToken) return { state: "failed", error: "harness_error: the work item has no gateway token" };
+    harnessEnv = harnessEnvFor({ inference: how.inference, apiUrl: how.apiUrl, gatewayToken: p.gatewayToken, model: p.model });
+  }
+  // The token for Cloud's API goes in whatever the inference is, as an environment variable of this turn's harness only (never an argument).
+  const tokenEnv = turnTokenEnv(p);
+  if (Object.keys(tokenEnv).length) harnessEnv = { ...(harnessEnv ?? {}), ...tokenEnv };
   p.conversation = channelConversation(p.channel, p.agent, p.conversation); // the key the channel knows (keys.ts)
   const env: Envelope = { channel: p.channel, conversation: p.conversation, user: p.user ?? "", text: p.text, mediaPaths: p.mediaPaths ?? [] };
   const timeout = AbortSignal.timeout(TURN_TIMEOUT_MS);
@@ -124,7 +148,7 @@ async function turnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext, re
     drewOn: p.drewOn?.length ? p.drewOn : undefined,
   };
   try {
-    const ran = await runInTurn(turnCtx, () => rt.runTurn(input, { key: p.sessionKey, resume: p.resume, rec }));
+    const ran = await withHarnessEnv(harnessEnv, () => runInTurn(turnCtx, () => rt.runTurn(input, { key: p.sessionKey, resume: p.resume, rec })));
     const usage = ran && ran.usage ? toRunUsage(ran.usage) : undefined;
     // The turn code may end quietly after a cancel (it leaves the partial answer in the channel). It was still cancelled.
     return ctx.signal.aborted ? { state: "cancelled", usage } : { state: "done", usage };
@@ -132,10 +156,20 @@ async function turnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext, re
     // Cancelled by a new message, `/stop` or a stop of the worker: the turn code already left what it
     // had said in the channel. Nothing more is owed.
     if (ctx.signal.aborted) return { state: "cancelled" };
-    if (timeout.aborted) return { state: "failed", error: `timeout: the turn ran longer than ${TURN_TIMEOUT_MS / 60_000} minutes` };
+    if (timeout.aborted) {
+      // The time limit is a failure like any other: the trace gets the turn's own `error` event, and the person is told.
+      const what = `the turn ran longer than ${TURN_TIMEOUT_MS / 60_000} minutes`;
+      rec.emit("error", { message: `timeout: ${what}` });
+      await runInTurn(turnCtx, () =>
+        rt.postNotice({ agent: p.agent, conversation: p.conversation, channel: p.channel, text: `⚠️ I hit an error and couldn't finish that — ${what}.` }),
+      ).catch(() => {});
+      return { state: "failed", error: `timeout: ${what}` };
+    }
     // Never die silently: a turn that failed still owes the person an explanation (as v1's workflow does).
     const why = failureReason(e);
     const authFailure = isNotLoggedInError(why);
+    // The turn failed for good: this is the error the chat shows (the error of one attempt, which the turn code repaired, is not sent).
+    rec.emit("error", { message: why.slice(0, 500) });
     await runInTurn(turnCtx, () =>
       rt.postNotice({
         agent: p.agent,

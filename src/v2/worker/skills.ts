@@ -6,6 +6,8 @@
 //     runtime-api. A run whose workflow id is still queued or running is "already started", as in v1.
 import { runSkillBody, plaudPollBody, dropsPollBody, skillsTickBody, agendaTickBody, type SkillEnv } from "../../worker/skillbody";
 import { AlreadyStarted, type WorkItem, type WorkResult } from "./client";
+import { withHarnessEnv } from "../../harness/turnharnessenv";
+import { turnTokenEnv } from "./harnessenv";
 import type { HandlerContext } from "./loop";
 
 /** A failure that is not tried again: the v2 form of Temporal's `ApplicationFailure.nonRetryable`. */
@@ -63,7 +65,7 @@ const BODIES = {
 } as const;
 
 export async function runSkillItem(rt: SkillRuntime, item: WorkItem, ctx: HandlerContext): Promise<WorkResult> {
-  const p = item.payload as { body?: keyof typeof BODIES; input?: Record<string, unknown>; scheduledAt?: string };
+  const p = item.payload as { body?: keyof typeof BODIES; input?: Record<string, unknown>; scheduledAt?: string; turnToken?: string; cloudApiUrl?: string };
   const body = p.body && BODIES[p.body];
   if (!body) return { state: "failed", error: `harness_error: no Skill body "${String(p.body)}"` };
   try {
@@ -71,7 +73,8 @@ export async function runSkillItem(rt: SkillRuntime, item: WorkItem, ctx: Handle
     const scheduled = p.scheduledAt ? Date.parse(p.scheduledAt) : NaN;
     const env = makeSkillEnv(rt, await rt.skillActs(), ctx.signal, Number.isFinite(scheduled) ? scheduled : Date.now());
     // The bodies take their own input types. The schedule or the starter made the input.
-    await (body as (e: SkillEnv, i: never) => Promise<void>)(env, (p.input ?? {}) as never);
+    // A skill reaches Cloud's API with the token of this work item: the harness runs it starts get the two variables (turn token, see turnTokenEnv).
+    await withHarnessEnv(turnTokenEnv(p), () => (body as (e: SkillEnv, i: never) => Promise<void>)(env, (p.input ?? {}) as never));
     return ctx.signal.aborted ? { state: "cancelled" } : { state: "done" };
   } catch (e) {
     // v1 records the failure on the Skill's own run record and rethrows (Temporal owns the retry). The
