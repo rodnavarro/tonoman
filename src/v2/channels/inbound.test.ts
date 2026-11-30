@@ -257,3 +257,51 @@ describe("startSlackInbound with registry refs (a Slack app made in the Hub)", (
     await inbound.stop();
   });
 });
+
+// Two sockets on one Slack app lose messages (Slack splits the events between them). The first agent of an app keeps its socket, the others do not get one.
+describe("two agents of one Slack app", () => {
+  const ag = (id: string, pool: string, app: string) => ({ id, poolId: pool, appToken: app, botToken: "xoxb-" + id });
+  it("slackAgentsOf is not changed; dedupeByApp keeps the first agent of an app in a pool, in the order given, and says who was skipped, never the token", async () => {
+    const { dedupeByApp } = await import("./inbound");
+    const said: string[] = [];
+    const kept = dedupeByApp([ag("a", "p1", "xapp-SAME-1"), ag("b", "p1", "xapp-SAME-1"), ag("c", "p1", "xapp-OTHER"), ag("d", "p1", "xapp-SAME-1")], (l) => said.push(l));
+    expect(kept.map((x) => x.id)).toEqual(["a", "c"]);
+    expect(said).toHaveLength(2);
+    expect(said[0]).toContain("b");
+    expect(said[0]).toContain("a"); // who keeps the app
+    expect(said.join(" ")).not.toMatch(/SAME|OTHER|xapp/);
+  });
+  it("the same token in another pool is another app of this runtime: both keep their sockets", async () => {
+    const { dedupeByApp } = await import("./inbound");
+    expect(dedupeByApp([ag("a", "p1", "xapp-X"), ag("b", "p2", "xapp-X")], () => {}).map((x) => x.id)).toEqual(["a", "b"]);
+  });
+  it("agents with different tokens are all kept, and the input is not changed", async () => {
+    const { dedupeByApp } = await import("./inbound");
+    const input = [ag("a", "p1", "t1"), ag("b", "p1", "t2")];
+    expect(dedupeByApp(input, () => {})).toEqual(input);
+  });
+
+  it("in a scan: two Hub-made agents whose refs give one app token get ONE socket, the first by id; the other is said once, without the token; when the first is gone the second takes over", async () => {
+    const reg = (id: string) => t.pool.query("INSERT INTO agent (id, pool_id, source, config) VALUES ($1,'p1','cloud',$2)", [id, JSON.stringify({ ...fixture.config, guid: id, channel: "slack", botTokenRef: `registry:slack.bot-token:${id}`, appTokenRef: `registry:slack.app-token:${id}` })]);
+    await reg("ga");
+    await reg("gb");
+    const values = { ga: { botToken: "xoxb-A", appToken: "xapp-SHARED-SECRET" }, gb: { botToken: "xoxb-B", appToken: "xapp-SHARED-SECRET" } };
+    const refs = { resolve: async (_p: string, rows: { id: string }[]) => new Map(rows.filter((r) => (values as Record<string, unknown>)[r.id]).map((r) => [r.id, (values as Record<string, { botToken: string; appToken: string }>)[r.id]])) };
+    const made: string[] = [];
+    const log: string[] = [];
+    const inbound = startSlackInbound(t.pool, {
+      env: {}, refs, scanMs: 50, retryMs: 50, log: (l) => log.push(l),
+      makeConnector: (a) => (made.push(a.id), new SlackConnector({ appToken: a.appToken, botToken: a.botToken, fetchImpl, socketImpl: FakeSocket as unknown as typeof WebSocket })),
+    });
+    await until(() => inbound.running().length >= 1);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(inbound.running()).toEqual(["ga"]);
+    expect(made).toEqual(["ga"]);
+    expect(log.filter((l) => l.includes("gb")).length).toBe(1); // said once, not at each scan
+    expect(log.join(" ")).not.toContain("SHARED-SECRET");
+    await t.pool.query("UPDATE agent SET enabled = false WHERE id = 'ga'");
+    await until(() => inbound.running().includes("gb"));
+    expect(inbound.running()).toEqual(["gb"]);
+    await inbound.stop();
+  });
+});
