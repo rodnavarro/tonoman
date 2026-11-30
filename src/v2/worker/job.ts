@@ -9,7 +9,7 @@ import { Runner, McpServerUnavailable } from "../../harness/claudecode";
 import { asUser, asTheUser, removeAsUser, type TurnUser } from "../../harness/launch";
 import { harnessEnvFor, type Inference } from "./harnessenv";
 import type { EventRecorder } from "./events";
-import { validateMcpServers, type McpHttpServer } from "../mcpservers";
+import { validateMcpServers, resolvedProblems, type McpHttpServer } from "../mcpservers";
 
 export interface JobPayload {
   /** The whole prompt: the agent's instructions, the request's, the input and the schema. */
@@ -46,6 +46,8 @@ export interface JobDeps {
   /** The Linux user number the harness runs as. Unset: it runs as the worker's own user. */
   turnUserUid?: number;
   /** For tests: makes the runner. The default is Claude Code with the gateway settings. */
+  /** For tests: resolves a host name (the default is the system's resolver). */
+  lookup?: (host: string) => Promise<{ address: string }[]>;
   makeRunner?: (harnessEnv: Record<string, string>, o?: RunnerOptions) => TurnRunner;
 }
 
@@ -87,6 +89,9 @@ export async function runHarnessJob(deps: JobDeps, id: string, p: JobPayload, si
     const checked = validateMcpServers(p.mcpServers, { allowedHttpHosts: p.mcpAllowedHosts });
     if (!checked.ok) throw new HarnessFailure("harness_error", `the MCP servers of this job are not valid: ${checked.error}`);
     servers = checked.servers;
+    // A name that points at a metadata or link-local address is refused now, before any file is written or the harness started (cloud#429).
+    const bad = await resolvedProblems(servers, deps.lookup);
+    if (bad.length) throw new HarnessFailure("mcp_server_unreachable", new McpServerUnavailable(bad).message);
   }
   const runner = (deps.makeRunner ?? defaultRunner(deps.inference))(env, servers.length ? { mcpServers: true } : undefined);
   const user = deps.turnUserUid !== undefined ? await asUser(deps.turnUserUid) : undefined;

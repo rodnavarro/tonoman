@@ -147,6 +147,20 @@ describe("a job with MCP servers", () => {
     expect(errorOf("failed", `${e.code}: ${e.message}`)).toEqual({ code: "mcp_server_unreachable", message: e.message });
   });
 
+  it("a server whose name resolves to a metadata address fails the job before any file is written or the harness is started, naming the server only", async () => {
+    let started = false;
+    const r = fake(async function* () { started = true; yield done(); });
+    const lookup = async (host: string) => (host === "crm.example.test" ? [{ address: "169.254.169.254" }] : [{ address: "93.184.216.34" }]);
+    const e = await runHarnessJob({ ...deps(r), lookup }, "j", payload, new AbortController().signal).catch((x) => x);
+    expect(e).toBeInstanceOf(HarnessFailure);
+    expect(e.code).toBe("mcp_server_unreachable");
+    expect(e.message).toContain('"crm"');
+    for (const s of ["169.254", "example.test", "SECRET"]) expect(e.message).not.toContain(s);
+    expect(started).toBe(false);
+    // and an ordinary address goes on to run
+    await expect(runHarnessJob({ ...deps(r), lookup: async () => [{ address: "93.184.216.34" }] }, "j", payload, new AbortController().signal)).resolves.toBeDefined();
+  });
+
   it("a job whose servers cannot be put safely is refused, with a plain message and no value in it", async () => {
     const r = fake(async function* () { yield done(); });
     // With turn users the file would be written by the worker into a folder that is the user's: not done.
