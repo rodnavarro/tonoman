@@ -9,6 +9,24 @@ import { Runner, mcpServerProblems, McpServerUnavailable } from "./claudecode";
 
 const init = (servers: { name: string; status: string }[], tools: string[] = []) => JSON.stringify({ type: "system", subtype: "init", model: "m", tools, mcp_servers: servers });
 
+describe("mcpServerProblems with the servers the job brought (a server the harness does not report is a problem)", () => {
+  it("a server that is expected and not in the list is missing; an empty list, or no list, is all of them missing", () => {
+    expect(mcpServerProblems(init([{ name: "a", status: "connected" }], ["mcp__a__t"]), ["a", "b"])).toEqual([{ name: "b", why: "missing" }]);
+    expect(mcpServerProblems(init([], []), ["a", "b"])).toEqual([{ name: "a", why: "missing" }, { name: "b", why: "missing" }]);
+    expect(mcpServerProblems(JSON.stringify({ type: "system", subtype: "init", tools: ["Read"] }), ["a"])).toEqual([{ name: "a", why: "missing" }]);
+    expect(mcpServerProblems(init([{ name: "a", status: "connected" }], ["mcp__a__t"]), ["a"])).toEqual([]);
+  });
+  it("a tool is counted for the server it belongs to, on the exact mcp__<name>__ boundary: the tools of a__b are not tools of a", () => {
+    const two = [{ name: "a", status: "connected" }, { name: "a__b", status: "connected" }];
+    expect(mcpServerProblems(init(two, ["mcp__a__b__x"]), ["a", "a__b"])).toEqual([{ name: "a", why: "no_tools" }]);
+    expect(mcpServerProblems(init(two, ["mcp__a__b__x", "mcp__a__y"]), ["a", "a__b"])).toEqual([]);
+    expect(mcpServerProblems(init([{ name: "a", status: "connected" }], ["mcp__ab__x", "mcp__a_x"]), ["a"])).toEqual([{ name: "a", why: "no_tools" }]);
+  });
+  it("without a list of expected servers it reads the init line as before", () => {
+    expect(mcpServerProblems(init([], []))).toEqual([]);
+  });
+});
+
 describe("mcpServerProblems: what the first line says about the servers", () => {
   it("is null for a line that is not the init line, and nothing for servers that are connected and listed tools", () => {
     expect(mcpServerProblems(JSON.stringify({ type: "assistant" }))).toBeNull();
@@ -49,11 +67,11 @@ setTimeout(()=>{},5000);`,
 );
 const result = JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "{\"a\":1}", num_turns: 2 });
 
-async function run(initLine: string, mcpOnly = true): Promise<TurnEvent[]> {
+async function run(initLine: string, mcpOnly = true, names: string[] = ["crm"]): Promise<TurnEvent[]> {
   process.env.FAKE_LINES = JSON.stringify([initLine, result]);
   const r = new Runner({ local: true, bin: process.execPath, binArgs: [fake], cwd: tmp });
   const evs: TurnEvent[] = [];
-  for await (const e of r.run({ prompt: "p", cwd: tmp, ...(mcpOnly ? { mcpOnly: true, mcpConfigFile: path.join(tmp, "m.json") } : { lean: true }) } as never)) evs.push(e);
+  for await (const e of r.run({ prompt: "p", cwd: tmp, ...(mcpOnly ? { mcpOnly: true, mcpServerNames: names, mcpConfigFile: path.join(tmp, "m.json") } : { lean: true }) } as never)) evs.push(e);
   return evs;
 }
 
@@ -65,6 +83,7 @@ describe("an MCP-only run", () => {
     const err = evs[0].err as McpServerUnavailable;
     expect(err).toBeInstanceOf(McpServerUnavailable);
     expect(err.problems).toEqual([{ name: "crm", why: "not_connected" }]);
+    expect(err.message).not.toContain("example");
     expect(err.message).toContain("crm");
     await new Promise((r) => setTimeout(r, 700));
     expect(existsSync(marker)).toBe(false); // the program was stopped before it went on
@@ -78,6 +97,14 @@ describe("an MCP-only run", () => {
     const evs = await run(init([{ name: "crm", status: "connected" }], ["Read"]));
     expect(evs.map((e) => e.kind)).toEqual(["error"]);
     expect((evs[0].err as McpServerUnavailable).problems).toEqual([{ name: "crm", why: "no_tools" }]);
+  });
+  it("a harness that does not report the server at all (an empty list) stops the run: the job brought it, so it must be there", async () => {
+    for (const line of [init([], ["Read"]), JSON.stringify({ type: "system", subtype: "init", tools: [] })]) {
+      const evs = await run(line);
+      expect(evs.map((e) => e.kind)).toEqual(["error"]);
+      expect((evs[0].err as McpServerUnavailable).problems).toEqual([{ name: "crm", why: "missing" }]);
+      expect(evs[0].err!.message).toContain('"crm"');
+    }
   });
   it("a run that is not MCP-only is not checked (an ordinary turn does not fail for a server of the account)", async () => {
     const evs = await run(init([{ name: "x", status: "failed" }]), false);

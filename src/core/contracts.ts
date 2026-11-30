@@ -128,6 +128,8 @@ export interface TurnRequest {
   mcpOnly?: boolean;
   /** A minimal run (a job): no settings file of the account (no CLAUDE.md, memory, skills or plugins), no skill list, no saved session, and a short fixed system prompt instead of Claude Code's own. Much smaller prompt, so a much smaller cache write (cloud#441). */
   minimal?: boolean;
+  /** With `mcpOnly`: the names of the servers in `mcpConfigFile`. Each must be reported by the harness, connected, with a tool; if not, the run stops before the model is asked. */
+  mcpServerNames?: string[];
   /** optional: the turn's own working folder — its cwd, holding its attachments and nothing else. */
   cwd?: string;
 }
