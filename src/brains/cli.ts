@@ -226,14 +226,19 @@ async function cloudVault(cmd, body) {
     }
     const j = await cloudGet((v ? "/v1/turn/vaults/" + encodeURIComponent(v.id) + "/search" : "/v1/turn/search") + "?q=" + encodeURIComponent(q));
     const hits = Array.isArray(j.hits) ? j.hits.slice(0, 40) : [];
-    if (!hits.length) return out("Nothing found for \"" + q + "\".");
+    // A vault that could not be searched is said, so the model does not take "nothing found" for "nothing there".
+    const missed = Array.isArray(j.notSearched) && j.notSearched.length ? "\n\nCould not search " + j.notSearched.join(", ") + " just now — say so rather than guessing." : "";
+    if (!hits.length) return out("Nothing found for \"" + q + "\"." + missed);
     const groups = new Map();
+    const names = new Map();
     for (const h of hits) {
       const id = v ? v.id : h.vault;
       if (!groups.has(id)) groups.set(id, []);
-      groups.get(id).push(h.path + ":" + h.line + ": " + h.text);
+      if (!names.has(id)) names.set(id, h.vaultName || (v ? v.name : (vaults.find((x) => x.id === id) || {}).name) || id);
+      // A hit of line 0 is a title, not a line.
+      groups.get(id).push(h.line > 0 ? h.path + ":" + h.line + ": " + h.text : h.path + ": " + h.text);
     }
-    return out([...groups].map(([id, lines]) => "## " + ((vaults.find((x) => x.id === id) || {}).name || id) + "\n" + lines.join("\n")).join("\n\n"));
+    return out([...groups].map(([id, lines]) => "## " + names.get(id) + "\n" + lines.join("\n")).join("\n\n") + missed);
   }
   // pages and read name one vault.
   const v = pickVault(vaults, body.vault);
@@ -246,12 +251,15 @@ async function cloudVault(cmd, body) {
   if (cmd === "pages") {
     const folder = typeof body.folder === "string" ? body.folder.trim() : "";
     const j = await cloudGet(base + (folder ? "?folder=" + encodeURIComponent(folder) : ""));
-    const pages = Array.isArray(j.pages) ? j.pages.slice(0, 40) : [];
+    const all = Array.isArray(j.pages) ? j.pages : [];
+    const pages = all.slice(0, 40);
     const where = folder ? v.name + " — " + folder : v.name;
     if (!pages.length) return out("No pages in " + where + ".");
     const total = typeof j.total === "number" ? j.total : pages.length;
-    const more = total > pages.length ? "\n…and " + (total - pages.length) + " more; name a folder to narrow it." : "";
-    return out("## " + where + " (" + total + " pages, newest change first)\n" + pages.map((p) => String(p.changedAt || "").slice(0, 10) + " " + p.path).join("\n") + more);
+    // Cloud may send no total. When 40 came, that is the most it sends: more may follow.
+    const more = total > pages.length ? "\n…and " + (total - pages.length) + " more; name a folder to narrow it." : typeof j.total !== "number" && all.length >= 40 ? "\nThese are the newest 40; name a folder to see others." : "";
+    // A page with no commit date yet has no day.
+    return out("## " + where + " (" + total + " pages, newest change first)\n" + pages.map((p) => (p.changedAt ? String(p.changedAt).slice(0, 10) + " " : "") + p.path).join("\n") + more);
   }
   // read
   const pg = typeof body.path === "string" ? body.path : "";

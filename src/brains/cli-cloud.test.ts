@@ -210,3 +210,54 @@ describe("what is not on Cloud yet, and what did not change", () => {
     expect((await run("vault", "--help")).out).toBe((await tonoman({}, "vault", "--help")).out);
   });
 });
+
+describe("the shapes the hub's routes really answer (cloud PR #424)", () => {
+  beforeEach(() => {
+    answers["GET /v1/turn/vaults"] = { body: { vaults: [{ id: "v-ana", name: "Ana's vault", kind: "personal", mode: "write", own: true, state: "active", home: true }, { id: "v-team", name: "Team", kind: "shared", mode: "read", own: false, state: "active", home: false }] } };
+  });
+  it("a vault with no `index` is listed with its name, mode and id", async () => {
+    const r = await run("vault", "list");
+    expect(r.out).toBe("## Ana's vault (write)\nid: v-ana\n\n## Team (read)\nid: v-team\n");
+  });
+  it("pages with no `total`: the count is what came; when 40 came, the output says it may be the newest 40 only", async () => {
+    const forty = Array.from({ length: 40 }, (_, i) => ({ path: `p${i}.md`, title: "t", changedAt: "2026-11-30T10:00:00Z" }));
+    answers["GET /v1/turn/vaults/v-ana/pages"] = { body: { pages: forty } };
+    const r = await run("vault", "pages", "--vault", "v-ana");
+    expect(r.out).toContain("## Ana's vault (40 pages, newest change first)");
+    expect(r.out).toContain("These are the newest 40; name a folder to see others.");
+    answers["GET /v1/turn/vaults/v-ana/pages"] = { body: { pages: forty.slice(0, 3) } };
+    expect((await run("vault", "pages", "--vault", "v-ana")).out).not.toContain("newest 40");
+  });
+  it("a page with no commit date yet (changedAt null) is listed without a day, not as `null`", async () => {
+    answers["GET /v1/turn/vaults/v-ana/pages"] = { body: { pages: [{ path: "new.md", title: "New", changedAt: null }] } };
+    const r = await run("vault", "pages", "--vault", "v-ana");
+    expect(r.out).toContain("\nnew.md");
+    expect(r.out).not.toContain("null");
+  });
+  it("a hit with line 0 (a title-only hit) is `path: text`, with no `:0:`", async () => {
+    answers["GET /v1/turn/vaults/v-ana/search"] = { body: { hits: [{ path: "a.md", line: 0, text: "A title" }, { path: "b.md", line: 4, text: "a line" }] } };
+    const r = await run("vault", "search", "--query", "x", "--vault", "v-ana");
+    expect(r.out).toContain("a.md: A title");
+    expect(r.out).not.toContain(":0:");
+    expect(r.out).toContain("b.md:4: a line");
+  });
+  it("a search of all vaults names the vault by `vaultName` of the hit, and says which could not be searched (`notSearched`)", async () => {
+    answers["GET /v1/turn/search"] = { body: { hits: [{ vault: "v-ana", vaultName: "Ana's vault", path: "a.md", line: 1, text: "x" }, { vault: "v-gone", vaultName: "Gone vault", path: "g.md", line: 2, text: "y" }], notSearched: ["Team", "Old"] } };
+    const r = await run("vault", "search", "--query", "x");
+    expect(r.out).toContain("## Ana's vault\na.md:1: x");
+    expect(r.out).toContain("## Gone vault\ng.md:2: y"); // a vault that is not in the list still gets its name
+    expect(r.out).toContain("Could not search Team, Old just now — say so rather than guessing.");
+  });
+  it("nothing found, with some vaults not searched, says both", async () => {
+    answers["GET /v1/turn/search"] = { body: { hits: [], notSearched: ["Team"] } };
+    const r = await run("vault", "search", "--query", "zzz");
+    expect(r.out).toContain('Nothing found for "zzz".');
+    expect(r.out).toContain("Could not search Team just now");
+  });
+  it("the hub's errors `{error, message}` print the message; an `unavailable` vault is said, not a stack trace", async () => {
+    answers["GET /v1/turn/vaults/v-ana/pages"] = { status: 502, body: { error: "unavailable", message: "Ana's vault cannot be opened just now." } };
+    const r = await run("vault", "pages", "--vault", "v-ana");
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain("Ana's vault cannot be opened just now.");
+  });
+});
