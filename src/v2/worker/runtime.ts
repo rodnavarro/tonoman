@@ -138,7 +138,7 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       store,
       // A Skill's steer for a person is a message in the queue.
       ask: (agent, conversation, user, text, drewOn) =>
-        client.sendMessage({ agent, conversation: queueConversation(wired.get(agent)?.cfg.channel ?? "slack", agent, conversation), channel: wired.get(agent)?.cfg.channel ?? "slack", user, text, fromSystem: true, drewOn }),
+        client.sendMessage({ agent, conversation: queueConversation(channels.channel() ?? wired.get(agent)?.cfg.channel ?? "slack", agent, conversation), channel: channels.channel() ?? wired.get(agent)?.cfg.channel ?? "slack", user, text, fromSystem: true, drewOn }),
       // A Skill run started from a turn (a `!skill` command) is a work item. v1 tells "already started" by this error class.
       startSkill: async (workflowId, run) => {
         try {
