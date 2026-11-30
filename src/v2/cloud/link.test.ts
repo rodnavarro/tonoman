@@ -54,6 +54,7 @@ describe("applyItem", () => {
     expect((await t.pool.query("SELECT count(*)::int AS n FROM work WHERE kind = 'turn' AND state = 'queued'")).rows[0].n).toBe(1);
   });
   it("a skill_run item becomes a queued skill_run work item", async () => {
+    await applyRoster(t.pool, "p1", { agents: [agent()] });
     await applyItem(t.pool, "p1", { id: ID(2), kind: "skill_run", agentId: "nova", payload: { skill: "recap" }, createdAt: "" }, noTrace);
     const w = (await t.pool.query("SELECT kind, state, payload FROM work WHERE id = $1", [ID(2)])).rows[0];
     expect(w).toEqual({ kind: "skill_run", state: "queued", payload: { body: "run-skill", input: { skill: "recap", agent: "nova" }, agentId: "nova" } });
@@ -76,6 +77,26 @@ describe("applyItem", () => {
     expect(answers[0].schedules).toHaveLength(1);
     expect(answers[0].schedules[0]).toMatchObject({ id: "s1", skill: "recap", cron: "0 9 * * *", enabled: true, lastState: "done" });
     expect(answers[0].schedules[0].nextRunAt).toBeTruthy();
+  });
+  it("a chat item for a disabled agent is acked (true) and not queued; for an agent that is enabled again it is queued", async () => {
+    await applyRoster(t.pool, "p1", { agents: [agent()] });
+    await t.pool.query("UPDATE agent SET enabled = false WHERE id = 'nova'");
+    const item = { id: ID(7), kind: "chat" as const, agentId: "nova", payload: { conversationId: "c7", userId: "ann", text: "hello" }, createdAt: "" };
+    expect(await applyItem(t.pool, "p1", item, noTrace)).toBe(true); // acked, so Cloud does not send it again
+    expect([(await t.pool.query("SELECT 1 FROM message")).rowCount, (await t.pool.query("SELECT 1 FROM conversation")).rowCount, (await t.pool.query("SELECT 1 FROM work")).rowCount]).toEqual([0, 0, 0]);
+    await t.pool.query("UPDATE agent SET enabled = true WHERE id = 'nova'");
+    expect(await applyItem(t.pool, "p1", { ...item, id: ID(8) }, noTrace)).toBe(true);
+    expect((await t.pool.query("SELECT 1 FROM message")).rowCount).toBe(1);
+  });
+  it("a chat item for an agent this pool does not have is acked and not queued", async () => {
+    expect(await applyItem(t.pool, "p1", { id: ID(9), kind: "chat", agentId: "nobody", payload: { text: "x" }, createdAt: "" }, noTrace)).toBe(true);
+    expect((await t.pool.query("SELECT 1 FROM message")).rowCount).toBe(0);
+  });
+  it("a skill_run item for a disabled agent is acked and not queued", async () => {
+    await applyRoster(t.pool, "p1", { agents: [agent()] });
+    await t.pool.query("UPDATE agent SET enabled = false WHERE id = 'nova'");
+    expect(await applyItem(t.pool, "p1", { id: ID(10), kind: "skill_run", agentId: "nova", payload: { skill: "recap" }, createdAt: "" }, noTrace)).toBe(true);
+    expect((await t.pool.query("SELECT 1 FROM work")).rowCount).toBe(0);
   });
   it("leaves a kind it does not handle unacknowledged", async () => {
     expect(await applyItem(t.pool, "p1", { id: ID(6), kind: "chat", agentId: null, payload: {}, createdAt: "" }, noTrace)).toBe(false);
@@ -302,6 +323,7 @@ describe("the roster removes agents it no longer names", () => {
 
 describe("a Cloud skill_run item", () => {
   it("becomes a skill_run work item of lane A's shape: body run-skill, with the agent in the input", async () => {
+    await applyRoster(t.pool, "p1", { agents: [agent()] });
     await applyItem(t.pool, "p1", { id: ID(60), kind: "skill_run", agentId: "nova", payload: { skill: "recap", week: "48" }, createdAt: "" }, async () => ({}));
     const w = (await t.pool.query("SELECT payload FROM work WHERE id = $1", [ID(60)])).rows[0];
     expect(w.payload).toMatchObject({ body: "run-skill", input: { agent: "nova", skill: "recap", week: "48" } });

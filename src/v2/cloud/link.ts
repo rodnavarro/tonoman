@@ -2,6 +2,7 @@
 // runtime-api runs one loop: it long-polls `sync`, stores the roster and the items, acknowledges
 // them, and pushes events, run summaries and the heartbeat. The runtime opens every connection.
 import type { Pool } from "pg";
+import { agentIsServed } from "../db/agents";
 import { enqueueMessage } from "../queue/conversation";
 import { teamsInbound } from "../channels/teams";
 import type { CloudClient, SyncAnswer } from "./client";
@@ -37,6 +38,9 @@ export async function applyRoster(db: Pool, poolId: string, roster: NonNullable<
 /** Stores one inbound item. Returns false for a kind this runtime does not handle yet (it is not acknowledged). */
 export async function applyItem(db: Pool, poolId: string, item: Item, answerTrace: (id: string, t: unknown) => Promise<unknown>): Promise<boolean> {
   const p = item.payload;
+  // These three kinds start something on an agent's name. They do not come through the API routes, so they ask here whether the
+  // agent is served. An item for an agent that is disabled (or not in this pool) is acknowledged and dropped: Cloud does not send it again.
+  if ((item.kind === "chat" || item.kind === "teams" || item.kind === "skill_run") && item.agentId && !(await agentIsServed(db, poolId, item.agentId))) return true;
   if (item.kind === "chat" && item.agentId) {
     // The item id is the message id. Cloud may send an item again before the ack: the second insert is refused.
     if ((await db.query("SELECT 1 FROM message WHERE id = $1", [item.id])).rowCount) return true;
