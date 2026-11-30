@@ -64,6 +64,10 @@ api:
   resources:
     requests: { cpu: 50m, memory: 128Mi }
     limits: { memory: 512Mi }
+  # The same mount as worker.secretMounts, for the Slack receiver of runtime-api (it reads the channel tokens of Cloud agents by reference).
+  secretMounts:
+    mountPath: /etc/tonoman-secrets
+    names: []                 # a Secret name; the volume is named by its place in this list, so a dot or a capital letter in the name is fine
 
 worker:
   replicas: 1
@@ -80,6 +84,12 @@ worker:
   resources:
     requests: { cpu: 250m, memory: 1Gi }
     limits: { memory: 2Gi }
+  # Secrets the worker reads by reference (the roster names a ref like "<secret>:<key>" for a channel token).
+  # Each name is an existing Kubernetes Secret. It is mounted read-only at <mountPath>/<name>, so the ref
+  # "<name>:<key>" reads the file <mountPath>/<name>/<key>. TONOMAN_SECRETS_DIR is set to mountPath.
+  secretMounts:
+    mountPath: /etc/tonoman-secrets
+    names: []                 # a Secret name; the volume is named by its place in this list, so a dot or a capital letter in the name is fine
   # The harness homes (sessions). One worker: an emptyDir is enough. More workers that must
   # resume each other's turns: an existing ReadWriteMany claim.
   homes:

@@ -38,6 +38,9 @@ spec:
             - { name: HOME, value: /home/tonoman }
             - { name: TONOMAN_ALIVE_FILE, value: /tmp/tonoman-alive }
             - { name: TONOMAN_HOMES_ROOT, value: /home/tonoman/homes }
+            {{- if $.Values.worker.secretMounts.names }}
+            - { name: TONOMAN_SECRETS_DIR, value: {{ $.Values.worker.secretMounts.mountPath | quote }} }
+            {{- end }}
           {{- if $.Values.worker.liveness.enabled }}
           livenessProbe:
             exec: { command: ["node", "/opt/tonoman/dist/cli.js", "worker", "--v2", "--alive", {{ $.Values.worker.liveness.aliveMaxAgeSeconds | quote }}] }
@@ -50,6 +53,9 @@ spec:
           volumeMounts:
             - { name: homes, mountPath: /home/tonoman }
             - { name: tmp, mountPath: /tmp }
+            {{- range $i, $n := $.Values.worker.secretMounts.names }}
+            - { name: secret-{{ $i }}, mountPath: {{ printf "%s/%s" $.Values.worker.secretMounts.mountPath $n | quote }}, readOnly: true }
+            {{- end }}
       terminationGracePeriodSeconds: 60
       volumes:
         - name: homes
@@ -60,4 +66,8 @@ spec:
           {{- end }}
         - name: tmp
           emptyDir: {}
+        {{- range $i, $n := $.Values.worker.secretMounts.names }}
+        - name: secret-{{ $i }}
+          secret: { secretName: {{ $n | quote }} }
+        {{- end }}
 {{- end }}
