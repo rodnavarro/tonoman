@@ -20,6 +20,7 @@ import type { TurnEvent, TurnRequest, TurnRunner } from "../core/contracts";
 import type { Spec, RunnerParams, EphemeralParams } from "../harness";
 import { registerClaudeHook } from "../telemetry";
 import { FILE_DENY_RULES, runOnly, scrubEnv, withCli, writeMcpConfig } from "./turnenv";
+import { currentHarnessEnv, dropAwsCredentials, usesGateway } from "./turnharnessenv";
 import { commandFor, ownGroup, runBegan, stopAll } from "./launch";
 
 /** Lets a caller watch the raw stdout lines of the runs it starts (the v2 worker records them as a trace).
@@ -395,8 +396,11 @@ export class Runner implements TurnRunner {
         this.o.backend,
         req.configHome ?? this.o.configHome ?? CONFIG_HOME,
       );
-      const given = this.o.harnessEnv ?? {};
+      // The runner's own settings, then the turn's (the v2 worker gives a gateway token per work item; v1 gives none).
+      const given = { ...(this.o.harnessEnv ?? {}), ...(currentHarnessEnv() ?? {}) };
       const env = { ...(req.cli && !req.lean ? withCli(base, req.cli) : base), ...given };
+      // Through the gateway the harness holds no cloud credential, whatever the worker's environment has now: the gateway signs.
+      if (usesGateway(given)) dropAwsCredentials(env);
       // History is no longer shared between people (D-THREAD-HISTORY): each person's login keeps
       // its own sessions, so `shareConversationHistory` is not called for a per-person turn.
       let turnReq = req;

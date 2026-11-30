@@ -273,6 +273,7 @@ A runtime that is not enrolled in Cloud reads its pools and agents from one JSON
 | `TONOMAN_WORKER_TOKEN` | the pool's worker token |
 | `TONOMAN_WORKER_SLOTS` | work items at once; default 2. **Do not set more than 2** until a lapsed claim no longer counts as an attempt: a lapsed claim counts, and 3 of them fail the item (see "A claim is confirmed by a heartbeat") |
 | `TONOMAN_INFERENCE` | `bedrock` or `anthropic`: the harness reaches the model through the gateway. `subscription`: the harness uses the Claude login in its home, as v1 does (`D-LOGIN-IN-CHANNEL`), and the gateway is not used. |
+| `TONOMAN_GATEWAY_SERVES_LOGINS` | `1` with `TONOMAN_INFERENCE` on a gateway: the login gate asks nothing, because the gateway is the credential (agents that the registry marks per-user, or not signed in, run anyway). Off by default. It is a billing decision of the operator: those agents then use the platform's gateway credential, not the person's own login. The chart value is `gatewayServesLogins` (infra repo). |
 | `TONOMAN_TURN_USERS` | optional (v1 meaning). Empty = the harness runs as the worker's own user. |
 | `TONOMAN_JOB_UID` | the Linux user number a job's harness runs as, when `TONOMAN_TURN_USERS=on`; default `20000` |
 

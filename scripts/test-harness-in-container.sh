@@ -43,7 +43,7 @@ exec podman run --rm --name tonoman-harness-tests \
     # Proof, in the run itself, that the privilege-dropping blocks are not being skipped.
     [ "$(id -u)" = 0 ] || { echo "not root in the container: the blocks would skip" >&2; exit 1; }
     command -v setpriv >/dev/null || { echo "no setpriv: the blocks would skip" >&2; exit 1; }
-    npx vitest run src/harness "$@" \
+    npx vitest run src/harness src/v2/worker/turnrunner.test.ts src/v2/worker/job.test.ts "$@" \
       --reporter=default \
       --reporter=json --outputFile=/out/harness.json
   ' sh "$@"
