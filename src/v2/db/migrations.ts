@@ -215,6 +215,19 @@ CREATE TABLE gateway_call (
 CREATE INDEX gateway_call_work_idx ON gateway_call (work_id) WHERE work_id IS NOT NULL;
 CREATE INDEX gateway_call_at_idx ON gateway_call (at);`,
   },
+  {
+    id: "0014_gateway_call_usage",
+    sql: `
+-- Who and how many tokens, for the calls of a model (Bedrock, Anthropic). A person is a name from the work item, not a credential.
+ALTER TABLE gateway_call
+  ADD COLUMN agent_id text,
+  ADD COLUMN user_id text,
+  ADD COLUMN input_tokens bigint,
+  ADD COLUMN output_tokens bigint,
+  ADD COLUMN cache_read_tokens bigint,
+  ADD COLUMN cache_write_tokens bigint;
+CREATE INDEX gateway_call_agent_idx ON gateway_call (agent_id, at) WHERE agent_id IS NOT NULL;`,
+  },
 ];
 
 /** Runs the migrations that have not run yet. Safe to call from several processes. */

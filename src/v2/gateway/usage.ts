@@ -103,6 +103,7 @@ export class UsageTap {
   private payload(p: Buffer): void {
     const outer = JSON.parse(p.toString("utf8")) as { bytes?: string };
     if (typeof outer.bytes === "string") this.event(JSON.parse(Buffer.from(outer.bytes, "base64").toString("utf8")));
+    else this.event(outer); // the Converse stream: the event is the payload
   }
 
   private lines(c: Buffer): void {
@@ -123,20 +124,21 @@ export class UsageTap {
 
   private event(e: unknown): void {
     if (!e || typeof e !== "object") return;
-    const ev = e as { type?: string; message?: { usage?: Record<string, unknown> }; usage?: Record<string, unknown> } & Record<string, unknown>;
+    const ev = e as { type?: string; message?: { usage?: Record<string, unknown> }; usage?: Record<string, unknown>; metadata?: { usage?: Record<string, unknown> } } & Record<string, unknown>;
     const m = ev["amazon-bedrock-invocationMetrics"] as { inputTokenCount?: unknown; outputTokenCount?: unknown } | undefined;
     if (m && typeof m === "object") this.metrics = { input: num(m.inputTokenCount), output: num(m.outputTokenCount) };
-    const u = ev.type === "message_start" ? ev.message?.usage : ev.usage;
+    const u = ev.type === "message_start" ? ev.message?.usage : (ev.usage ?? ev.metadata?.usage);
     if (!u || typeof u !== "object") return;
-    const take = (k: string): number | undefined => num(u[k]);
-    const input = take("input_tokens");
-    const output = take("output_tokens");
+    // The Messages API says `input_tokens`; the Converse API says `inputTokens`.
+    const take = (k: string, alt: string): number | undefined => num(u[k]) ?? num(u[alt]);
+    const input = take("input_tokens", "inputTokens");
+    const output = take("output_tokens", "outputTokens");
     if (input === undefined && output === undefined) return;
     this.seen = true;
     if (input !== undefined && (input > 0 || ev.type === "message_start")) this.input = input;
     if (output !== undefined) this.output = output;
-    const cr = take("cache_read_input_tokens");
-    const cw = take("cache_creation_input_tokens");
+    const cr = take("cache_read_input_tokens", "cacheReadInputTokens");
+    const cw = take("cache_creation_input_tokens", "cacheWriteInputTokens");
     if (cr !== undefined) this.cacheRead = cr;
     if (cw !== undefined) this.cacheWrite = cw;
   }

@@ -47,6 +47,14 @@ export interface CallRecord {
   bytesOut: number;
   ms: number;
   usage?: Record<string, unknown>;
+  /** The agent and the person of the work item, for a model call (Bedrock, Anthropic). */
+  agentId?: string;
+  userId?: string;
+  /** The tokens of a model call, read from its answer as it went by. Absent when the answer had none. */
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
 }
 export interface OpenAiOptions {
   upstreams: Record<string, OpenAiUpstream>;
@@ -66,7 +74,7 @@ export interface OpenAiOptions {
 const DEFAULT_MAX_BODY = 200 * 1024 * 1024;
 const DEFAULT_MAX_JSON = 10 * 1024 * 1024;
 /** What a record may hold of what a caller wrote: a model name that looks like one, and the numbers that are counted. */
-const MODEL_NAME = /^[A-Za-z0-9._:/-]{1,100}$/;
+export const MODEL_NAME = /^[A-Za-z0-9._:/-]{1,100}$/;
 const COUNTED = ["prompt_tokens", "completion_tokens", "total_tokens", "input_tokens", "output_tokens", "duration"];
 /** An answer to a failed call is relayed after the upstream key is taken out of it (up to this size). */
 const MAX_ERROR_BODY = 1024 * 1024;
