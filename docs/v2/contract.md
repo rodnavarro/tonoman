@@ -283,6 +283,7 @@ A runtime that is not enrolled in Cloud reads its pools and agents from one JSON
 }
 ```
 - A token is never in the file. The file names the environment variable that holds it.
+- `slots` is the most items the pool runs at once (see the `pool` table). It is a whole number from 1 to 100000, or left out (4). Any other value (0, a negative number, a fraction, text, `null`) stops the start with a message that names the pool. A pool value that comes from Cloud, such as a `slots` or `max_concurrent_activities` in an enrolment answer, is not read today: the pool's cap is only from this file. If a later change reads one, a bad value must not stop the runtime: it is logged and the default (4) is used.
 - `appTokenEnv`: the credential an app sends to `/v1/jobs`. `workerTokenEnv`: the token the pool's workers send on hop 1.
 - `model` is optional; the default is `TONOMAN_DEFAULT_MODEL`. `tools` is `false` by default.
 - `instructions` is for jobs. `config` is the agent's full v1 configuration (`AgentConfig`: channel, principals, `inference_mode`, skills, brains and so on): the value that `wire()` takes, and what Cloud's roster gives the v1 worker. An agent **with** `config` can take turns. An agent **without** it is job-only. An agent needs `instructions` or `config`. runtime-api stores the whole entry in `agent.config` as `{instructions, model, tools, config?}`, and `GET /v1/roster` returns it. Cloud's sync (lane C) will fill the same shape, with `config` mapped by the same code that v1's registry control plane uses.
