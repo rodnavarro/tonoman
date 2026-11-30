@@ -10,7 +10,7 @@ import type { Admission } from "../../worker/admit";
 import type { NoticeInput, TurnInput } from "../../worker/activities";
 import { withHarnessEnv } from "../../harness/turnharnessenv";
 import type { WorkItem, WorkResult } from "./client";
-import { harnessEnvFor, type Inference } from "./harnessenv";
+import { harnessEnvFor, turnTokenEnv, type Inference } from "./harnessenv";
 import { channelConversation } from "../channels/keys";
 import { EventRecorder, toRunUsage } from "./events";
 import type { HandlerContext } from "./loop";
@@ -52,6 +52,9 @@ interface TurnPayload {
   afterInterruption?: boolean;
   /** Set by runtime-api when its gateway is on: this work item's token, and the model the gateway forwards. */
   gatewayToken?: string;
+  /** The token of this one turn for Cloud's API, and Cloud's address (runtime-api makes them; see turntoken.ts). */
+  turnToken?: string;
+  cloudApiUrl?: string;
   model?: string;
 }
 
@@ -118,6 +121,9 @@ async function turnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext, re
     if (!p.gatewayToken) return { state: "failed", error: "harness_error: the work item has no gateway token" };
     harnessEnv = harnessEnvFor({ inference: how.inference, apiUrl: how.apiUrl, gatewayToken: p.gatewayToken, model: p.model });
   }
+  // The token for Cloud's API goes in whatever the inference is, as an environment variable of this turn's harness only (never an argument).
+  const tokenEnv = turnTokenEnv(p);
+  if (Object.keys(tokenEnv).length) harnessEnv = { ...(harnessEnv ?? {}), ...tokenEnv };
   p.conversation = channelConversation(p.channel, p.agent, p.conversation); // the key the channel knows (keys.ts)
   const env: Envelope = { channel: p.channel, conversation: p.conversation, user: p.user ?? "", text: p.text, mediaPaths: p.mediaPaths ?? [] };
   const timeout = AbortSignal.timeout(TURN_TIMEOUT_MS);

@@ -290,6 +290,8 @@ A runtime that is not enrolled in Cloud reads its pools and agents from one JSON
 - Anthropic: `ANTHROPIC_BASE_URL=$TONOMAN_API_URL/v1/llm/anthropic`, `ANTHROPIC_API_KEY=unused`, `ANTHROPIC_MODEL`, `ANTHROPIC_CUSTOM_HEADERS` as above.
 - Never an AWS credential, a database URL or a pool token.
 
+**The turn token (cloud#408).** When the work item has a `turnToken` and a `cloudApiUrl`, the harness of a turn, and of a skill run, also gets `TONOMAN_API_URL` (the address) and `TONOMAN_TOKEN` (the token), in every inference mode, as environment variables of that run only (`turnTokenEnv`). Never on a command line. The turn key is not in the work item and never reaches the worker. A work item with no token gets neither variable.
+
 Checked with Claude Code 2.1.332: in Bedrock mode it sends `ANTHROPIC_CUSTOM_HEADERS` and `POST <base>/model/<model id, not encoded>/invoke-with-response-stream`. It also sends `GET <base>/inference-profiles` without the header; the gateway answers it `401`, and Claude Code goes on.
 
 **Subscription mode.** With `TONOMAN_INFERENCE=subscription` the harness gets the model name and, when the worker has one, `CLAUDE_CODE_OAUTH_TOKEN`. It gets nothing else. Its login folder is `$CLAUDE_CONFIG_DIR`, or `$HOME/.claude`, so a worker that is not root can write it.
