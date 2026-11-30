@@ -1,0 +1,18 @@
+// The two shapes of a roster row, and which of them can take turns. One place, so the refresh (which decides when to build the turn
+// runtime) and configFromRoster (which decides what it holds) cannot disagree. This file loads nothing of the v1 turn code.
+export interface RosterRow {
+  id: string;
+  /** Where the agent came from: "cloud" (the roster the Cloud link pulled) or "file" (the standalone config file). Absent is "file". */
+  source?: string;
+  config: Record<string, unknown>;
+}
+
+/** The channels the worker can wire for a Cloud entry (the ones v1's `RegistryControlPlane.roster` wires). */
+export const CLOUD_CHANNELS = ["slack", "teams"];
+
+/** PURE: whether a row can take turns. A file row can when `config.config` is there (an AgentConfig); a Cloud row when its channel can be wired. */
+export function canTakeTurns(row: RosterRow): boolean {
+  if (!row.config || typeof row.config !== "object") return false;
+  if ((row.source ?? "file") === "cloud") return CLOUD_CHANNELS.includes(String((row.config as { channel?: unknown }).channel));
+  return typeof row.config.config === "object" && !!row.config.config;
+}

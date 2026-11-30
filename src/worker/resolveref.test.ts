@@ -78,6 +78,16 @@ describe("resolveRef — the mounted scheme is untouched", () => {
     expect(await resolveRef("a/b:c")).toBe("");
   });
 
+  it("a name is one path segment: `..` is not a secret name", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "secrets-"));
+    tmps.push(root);
+    const dir = path.join(root, "mount");
+    await fs.mkdir(dir);
+    await fs.writeFile(path.join(root, "outside"), "not-in-the-mount");
+    process.env.TONOMAN_SECRETS_DIR = dir;
+    expect(await resolveRef("..:outside")).toBe("");
+  });
+
   it("a missing file is empty, not an error — one agent's credential, not the worker's life", async () => {
     process.env.TONOMAN_SECRETS_DIR = path.join(os.tmpdir(), "definitely-not-here");
     expect(await resolveRef("nope:nope")).toBe("");
