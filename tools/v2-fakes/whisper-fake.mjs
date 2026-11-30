@@ -1,11 +1,13 @@
-// TEST ONLY. A fake of an OpenAI-compatible transcription server (faster-whisper, LiteLLM whisper-1), for the v2 recap
-// proof (#392). No dependencies: `node whisper-fake.mjs`. Env: PORT (default 8181).
+// TEST ONLY. NEVER RUN ON A SHARED NETWORK.
+// A fake of an OpenAI-compatible transcription server (faster-whisper, LiteLLM whisper-1), for the v2 recap
+// proof (#392). No dependencies: `node whisper-fake.mjs`. Env: PORT (default 8181), HOST (default 127.0.0.1; set 0.0.0.0 only inside the stack's own network).
 //   POST /v1/audio/transcriptions (multipart: file, model, response_format, prompt?) -> {text, language, duration, segments}
 //   GET  /v1/models                                                                -> {data: [{id: "whisper-1"}]}
 // It never reads the audio. The text is fixed, so the recap can be checked.
 import * as http from "node:http";
 
 const PORT = Number(process.env.PORT ?? 8181);
+const HOST = process.env.HOST ?? "127.0.0.1";
 export const TRANSCRIPT = "Fake transcript. Ana: the weekly sync starts now. Rod: we will ship the Plaud recap on version two this week. Ana: agreed, Rod owns the follow up.";
 
 http
@@ -20,4 +22,4 @@ http
     res.statusCode = 404;
     res.end(JSON.stringify({ error: "not found" }));
   })
-  .listen(PORT, () => process.stderr.write(`whisper-fake: listening on ${PORT}\n`));
+  .listen(PORT, HOST, () => process.stderr.write(`whisper-fake: listening on ${PORT}\n`));
