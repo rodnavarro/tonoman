@@ -20,6 +20,7 @@ import { startScheduleTick } from "../queue/schedules";
 import { startSlackInbound } from "../channels/inbound";
 import { startCloudLink, enrolPools } from "../cloud/link";
 import { CloudClient } from "../cloud/client";
+import { RegistryRefs } from "../cloud/refs";
 
 export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const url = env.DATABASE_URL;
@@ -62,7 +63,10 @@ export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void
     gateway = createGateway({ secret, bedrock, anthropic, openai, record: recordCalls(db), whoOf: whoOfWork(db), guard, budgetStatus, prices: parsePrices(env.TONOMAN_PRICES), log: (l) => process.stderr.write(`${l}\n`) });
   }
 
-  const srv = createApi({ db, gateway, gatewaySecret: secret, defaultModel: env.TONOMAN_DEFAULT_MODEL || undefined, extraRoutes: [createJobRoutes(db), createRunRoutes(db)] });
+  // The `registry:` refs of the channel tokens of Cloud agents (a Slack app made in the Hub): the values come from Cloud and ride with the roster.
+  const registryRefs = env.TONOMAN_CLOUD_URL ? new RegistryRefs(db, { sealKey: env.TONOMAN_SEAL_KEY, cloudUrl: env.TONOMAN_CLOUD_URL, log: (l) => process.stderr.write(`${l}
+`) }) : undefined;
+  const srv = createApi({ db, gateway, gatewaySecret: secret, registryRefs, defaultModel: env.TONOMAN_DEFAULT_MODEL || undefined, extraRoutes: [createJobRoutes(db), createRunRoutes(db)] });
   // Jobs and their results are kept for 7 days.
   const purge = () => void Promise.all([purgeOldJobs(db), purgeOldCalls(db)]).catch((e) => process.stderr.write(`purge failed: ${e}\n`));
   purge();
