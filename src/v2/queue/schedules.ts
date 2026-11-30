@@ -65,7 +65,8 @@ export async function tickSchedules(db: Pool, now: Date = new Date()): Promise<n
     await c.query("BEGIN");
     const due = (
       await c.query(
-        `SELECT s.id, s.agent_id, s.pool_id, s.skill, s.cron, s.tz, s.input, s.next_run_at AS scheduled
+        `SELECT s.id, s.agent_id, s.pool_id, s.skill, s.cron, s.tz, s.input, s.next_run_at AS scheduled,
+                EXISTS (SELECT 1 FROM agent a WHERE a.id = s.agent_id AND a.pool_id = s.pool_id AND a.enabled) AS served
          FROM schedule s WHERE s.enabled AND s.next_run_at IS NOT NULL AND s.next_run_at <= $1
          ORDER BY s.next_run_at FOR UPDATE OF s SKIP LOCKED`,
         [now],
@@ -78,6 +79,12 @@ export async function tickSchedules(db: Pool, now: Date = new Date()): Promise<n
       } catch {
         // A cron that cannot be read must not stop the other schedules. Switch it off.
         await c.query("UPDATE schedule SET enabled = false WHERE id = $1", [s.id]);
+        continue;
+      }
+      // An agent that is not served (disabled, or not in its pool) starts nothing. Its next run still moves on, so when it is
+      // turned on again the next run is the next slot, not a burst of the slots it missed.
+      if (!s.served) {
+        await c.query("UPDATE schedule SET next_run_at = $2 WHERE id = $1", [s.id, next]);
         continue;
       }
       // One tick of a kind at a time for an agent, whichever row it comes from (an agent has a row on an

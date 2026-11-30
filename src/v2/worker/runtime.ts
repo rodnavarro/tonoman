@@ -2,6 +2,7 @@
 //   roster -> Config -> wire() -> buildTurnDeps() -> makeActivities()
 // `buildTurnDeps` is the same function v1's `run()` calls. Only the hooks that were Temporal's differ.
 import { AsyncLocalStorage } from "node:async_hooks";
+import { currentHarnessEnv } from "../../harness/turnharnessenv";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -18,9 +19,11 @@ import type { TurnUsage } from "../../core/contracts";
 import { EventRecorder } from "./events";
 import { ToolTracker, traced } from "./trace";
 import { admit } from "../../worker/admit";
+import { runtimeSkillRun } from "./skillrecord";
 import { scheduleSpecs, scheduleRows, factsFor } from "../../worker/schedulespec";
 import { dropWatch } from "../../worker/skills/drop-watch";
 import { queueConversation } from "../channels/keys";
+import { resolveCloudTokens } from "./secrets";
 import { makeChannelScope } from "./channelview";
 import { makeItemScope } from "./itemscope";
 import { HubConnector } from "../channels/hub";
@@ -37,34 +40,42 @@ export function sessionIdOf(key: string): string {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
-export interface RosterRow {
-  id: string;
-  /** Where the agent came from: "cloud" (the roster the Cloud link pulled) or "file" (the standalone config file). Absent is "file". */
-  source?: string;
-  config: Record<string, unknown>;
-}
+export type { RosterRow } from "./rosterrow";
+import { CLOUD_CHANNELS, canTakeTurns, type RosterRow } from "./rosterrow";
 
 /**
  * PURE (the identity file is given in): the roster rows that can take turns, as the Config `wire` takes. A row has one of two shapes,
  * by `source`:
  *  - "cloud": `config` IS the entry Cloud's roster serves. The v1 worker maps it with `agentConfigFromRegistry`, and so does this.
- *    The row id is the guid. The channel tokens are not read from their refs here: `wire` takes them from the environment.
+ *    The row id is the guid. The channel tokens come from the refs (`tokens`, read by secrets.ts); a row with no ref takes them from the environment in `wire`.
  *  - "file": the standalone file. `config.config` is the AgentConfig, and the row id is the agent's name. A file agent with no
  *    `config.config` is job-only and is left out.
  */
-export function configFromRoster(agents: RosterRow[], o: { identityFile?: (name: string, text: string) => string | undefined; log?: (s: string) => void } = {}): Config {
+export function configFromRoster(agents: RosterRow[], o: { identityFile?: (name: string, text: string) => string | undefined; log?: (s: string) => void; tokens?: Map<string, { bot: string; app: string }>; servesLogins?: boolean } = {}): Config {
   const out: AgentConfig[] = [];
   for (const row of agents) {
     if ((row.source ?? "file") === "cloud") {
       const entry = row.config as unknown as RegistryAgent;
       // The channels v1 knows how to wire from a registry entry (as RegistryControlPlane.roster does).
-      if (entry.channel !== "slack" && entry.channel !== "teams") {
+      if (!CLOUD_CHANNELS.includes(entry.channel)) {
         o.log?.(`roster: skipping ${entry.name ?? row.id} - channel "${entry.channel}" is not wired here yet`);
         continue;
       }
       const identityFile = entry.identity ? o.identityFile?.(agentLocalName(entry), entry.identity) : undefined;
-      out.push(agentConfigFromRegistry(entry, { botToken: "", appToken: entry.channel === "teams" ? (entry.externalAppId ?? "") : "", identityFile }));
-    } else if (row.config && typeof row.config.config === "object" && row.config.config) {
+      // The tokens come from the refs, read by the worker (secrets.ts). A row with a ref whose file cannot be read is left out: it must not
+      // fall back to the token of the environment, which is another agent's. A row with no ref keeps the environment (`wire` reads it).
+      const t = o.tokens?.get(row.id);
+      const teams = entry.channel === "teams";
+      if (t && (!t.bot || (!teams && !t.app))) {
+        o.log?.(`roster: skipping ${entry.name ?? row.id} - the ${!t.bot ? "bot" : "app"} token ref cannot be read`);
+        continue;
+      }
+      const made = agentConfigFromRegistry(entry, { botToken: t?.bot ?? "", appToken: teams ? (entry.externalAppId ?? "") : (t?.app ?? ""), identityFile });
+      // With TONOMAN_GATEWAY_SERVES_LOGINS=1 on a gateway, the credential is the gateway's: no person or agent login is
+      // needed, so the login gate has nothing to ask. A per-person agent then bills the platform's gateway credential (the
+      // operator's decision; off by default, and then the registry's own login mode and the v1 gate stay).
+      out.push(o.servesLogins ? { ...made, inference_mode: "shared", auth_state: "ok" } : made);
+    } else if (canTakeTurns(row)) {
       out.push({ ...(row.config.config as object), name: row.id } as AgentConfig);
     }
   }
@@ -97,7 +108,9 @@ interface Built {
   plane?: Awaited<ReturnType<typeof startSkillPlane>>;
 }
 
-export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, log: (s: string) => void = () => {}): Promise<TurnRuntime & SkillRuntime> {
+export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, log: (s: string) => void = () => {}, how: { inference?: string; servesLogins?: boolean } = {}): Promise<TurnRuntime & SkillRuntime> {
+  /** The operator set TONOMAN_GATEWAY_SERVES_LOGINS on a gateway: the login gate asks nothing (off by default). */
+  const servesLogins = !!how.servesLogins;
   /** What the queue says about the session of the turn that is running. */
   const sessions = new AsyncLocalStorage<{ key: string; resume: boolean }>();
   /** The trace of the turn that is running. */
@@ -109,7 +122,8 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     const roster = await client.roster();
     if (!roster) throw new Error("the roster did not answer");
     const identityDir = process.env.TONOMAN_IDENTITY_DIR ?? path.join(process.env.TONOMAN_STATE_ROOT ?? path.join(os.homedir(), ".tonoman"), "identity");
-    const cfg = configFromRoster(roster.agents, { identityFile: writeIdentityFile(identityDir, log), log });
+    const tokens = await resolveCloudTokens(roster.agents, { log });
+    const cfg = configFromRoster(roster.agents, { identityFile: writeIdentityFile(identityDir, log), log, tokens, servesLogins });
     const only = new Set<string>();
     // The Hub chat is a channel of the v2 runtime only. Its replies are events of the turn's recorder.
     const hub = new HubConnector();
@@ -136,9 +150,11 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       only,
       wired,
       store,
+      // The record of a Skill's item lives in runtime-api, in this pool. Cloud's registry has no place for it in a v2 pool.
+      skillRun: runtimeSkillRun(client, log),
       // A Skill's steer for a person is a message in the queue.
       ask: (agent, conversation, user, text, drewOn) =>
-        client.sendMessage({ agent, conversation: queueConversation(wired.get(agent)?.cfg.channel ?? "slack", agent, conversation), channel: wired.get(agent)?.cfg.channel ?? "slack", user, text, fromSystem: true, drewOn }),
+        client.sendMessage({ agent, conversation: queueConversation(channels.channel() ?? wired.get(agent)?.cfg.channel ?? "slack", agent, conversation), channel: channels.channel() ?? wired.get(agent)?.cfg.channel ?? "slack", user, text, fromSystem: true, drewOn }),
       // A Skill run started from a turn (a `!skill` command) is a work item. v1 tells "already started" by this error class.
       startSkill: async (workflowId, run) => {
         try {
@@ -169,6 +185,9 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       if (!a) return a;
       return { ...a, run: (...args: Parameters<typeof a.run>) => {
         const t = traces.getStore();
+        // Through the gateway the model is the one the gateway forwards (a Bedrock id), not the agent's alias ("sonnet").
+        const gw = currentHarnessEnv()?.ANTHROPIC_MODEL;
+        if (gw) args = [{ ...args[0], model: gw }, ...args.slice(1)] as typeof args;
         const run = a.run(...args);
         return t ? traced(run, t.rec, t.tools, t.state, args[0].prompt, args[0].model) : run;
       } };
