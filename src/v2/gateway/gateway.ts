@@ -17,7 +17,8 @@ import { Readable } from "node:stream";
 import { SignatureV4 } from "@smithy/signature-v4";
 import { Sha256 } from "@aws-crypto/sha256-js";
 import type { AwsCredentialIdentityProvider } from "@smithy/types";
-import { handleOpenAi, OPENAI_PREFIX, type OpenAiOptions } from "./openai";
+import { handleOpenAi, MODEL_NAME, OPENAI_PREFIX, type CallRecord, type OpenAiOptions } from "./openai";
+import { UsageTap, type TapMode } from "./usage";
 
 export const BEDROCK_PREFIX = "/v1/llm/bedrock";
 export const ANTHROPIC_PREFIX = "/v1/llm/anthropic";
@@ -43,6 +44,10 @@ export interface GatewayOptions {
     /** For tests. Default `https://api.anthropic.com`. */
     endpoint?: string;
   };
+  /** Stores one call of a model (Bedrock, Anthropic) or of a model server. A failure is ignored: counting never fails a call. */
+  record?: (c: CallRecord) => Promise<void>;
+  /** The agent and the person a work item is for. Asked when a call is recorded. */
+  whoOf?: (workId: string) => Promise<{ agent?: string; user?: string }>;
   /** OpenAI-compatible model servers (whisper, Ollama), served at `/v1/llm/openai/<name>/...` (see openai.ts). */
   openai?: OpenAiOptions;
   fetchImpl?: typeof fetch;
@@ -90,7 +95,7 @@ export function createGateway(o: GatewayOptions): (req: IncomingMessage, res: Se
     if (url.pathname.startsWith(OPENAI_PREFIX + "/")) {
       if (!o.openai) return false;
       const t = req.headers[TOKEN_HEADER];
-      await handleOpenAi(req, res, o.openai, verifyToken(o.secret, Array.isArray(t) ? t[0] : t));
+      await handleOpenAi(req, res, { ...o.openai, record: o.openai.record ?? o.record }, verifyToken(o.secret, Array.isArray(t) ? t[0] : t));
       return true;
     }
     const isBedrock = url.pathname.startsWith(BEDROCK_PREFIX + "/");
@@ -109,12 +114,37 @@ export function createGateway(o: GatewayOptions): (req: IncomingMessage, res: Se
       return answer(res, 413, "too_large", "The request body is too large."), true;
     }
 
+    const started = Date.now();
+    const rec: CallRecord = { at: new Date(started).toISOString(), workId, upstream: isBedrock ? "bedrock" : "anthropic", path: "other", status: 0, bytesIn: body.length, bytesOut: 0, ms: 0 };
+    let stored = false;
+    const finish = (status: number, tap?: UsageTap): void => {
+      if (stored) return;
+      stored = true;
+      rec.status = status;
+      rec.ms = Date.now() - started;
+      const u = tap?.result();
+      if (u) Object.assign(rec, { inputTokens: u.inputTokens, outputTokens: u.outputTokens, cacheReadTokens: u.cacheReadTokens, cacheWriteTokens: u.cacheWriteTokens });
+      void (async () => {
+        try {
+          const who = (await o.whoOf?.(workId)) ?? {};
+          if (who.agent) rec.agentId = who.agent;
+          if (who.user) rec.userId = who.user;
+          await o.record?.(rec);
+        } catch {
+          /* counting never fails a call */
+        }
+      })();
+    };
+    let tapMode: TapMode = "json";
     let upstream: Response;
     if (isBedrock) {
       if (!o.bedrock || !signer) return answer(res, 404, "not_configured", "Bedrock is not configured."), true;
       const found = bedrockModelOf(url.pathname.slice(BEDROCK_PREFIX.length));
       if (!found) return answer(res, 404, "not_found", "Not a Bedrock runtime path."), true;
       const { model, path } = found;
+      if (MODEL_NAME.test(model)) rec.model = model;
+      rec.path = "/" + path.split("/").pop();
+      tapMode = path.endsWith("-stream") ? "eventstream" : "json";
       if (o.bedrock.allowModels?.length && !o.bedrock.allowModels.includes(model)) {
         return answer(res, 403, "model_not_allowed", `The model ${model} is not allowed here.`), true;
       }
@@ -145,8 +175,17 @@ export function createGateway(o: GatewayOptions): (req: IncomingMessage, res: Se
         const v = req.headers[h];
         if (v) headers[h] = String(v);
       }
-      upstream = await doFetch(endpoint + url.pathname.slice(ANTHROPIC_PREFIX.length) + url.search, { method: "POST", headers, body });
+      const apiPath = url.pathname.slice(ANTHROPIC_PREFIX.length);
+      if (/^\/v1\/[a-z_/]{1,40}$/.test(apiPath)) rec.path = apiPath;
+      try {
+        const m = (JSON.parse(body.toString("utf8")) as { model?: unknown }).model;
+        if (typeof m === "string" && MODEL_NAME.test(m)) rec.model = m;
+      } catch {
+        /* not JSON: no model name */
+      }
+      upstream = await doFetch(endpoint + apiPath + url.search, { method: "POST", headers, body });
     }
+    if (!isBedrock && /text\/event-stream/i.test(upstream.headers.get("content-type") ?? "")) tapMode = "sse";
 
     const out: Record<string, string> = {};
     upstream.headers.forEach((v, k) => {
@@ -154,10 +193,29 @@ export function createGateway(o: GatewayOptions): (req: IncomingMessage, res: Se
     });
     res.writeHead(upstream.status, out);
     if (upstream.body) {
-      await new Promise<void>((resolve, reject) => {
-        Readable.fromWeb(upstream.body as import("node:stream/web").ReadableStream).on("error", reject).pipe(res).on("finish", resolve).on("error", reject);
-      });
-    } else res.end();
+      // The tap reads a copy of each chunk. The chunk is already on its way to the caller: the tap cannot delay or change it.
+      const tap = new UsageTap(tapMode);
+      res.on("close", () => finish(res.writableEnded ? upstream.status : 499, tap));
+      try {
+        await new Promise<void>((resolve, reject) => {
+          Readable.fromWeb(upstream.body as import("node:stream/web").ReadableStream)
+            .on("data", (c: Buffer) => {
+              rec.bytesOut += c.length;
+              tap.push(c);
+            })
+            .on("error", reject)
+            .pipe(res)
+            .on("finish", resolve)
+            .on("error", reject);
+        });
+      } catch (e) {
+        finish(499, tap);
+        throw e;
+      }
+    } else {
+      res.end();
+      finish(upstream.status);
+    }
     return true;
   };
 }

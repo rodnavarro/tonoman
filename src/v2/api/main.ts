@@ -8,7 +8,7 @@ import { openPool } from "../db/pool";
 import { migrate } from "../db/migrations";
 import { createGateway } from "../gateway/gateway";
 import { parseKeys, parseUpstreams } from "../gateway/openai";
-import { purgeOldCalls, recordCalls } from "../gateway/calls";
+import { purgeOldCalls, recordCalls, whoOfWork } from "../gateway/calls";
 import { createApi } from "./server";
 import { applyConfig, readConfig } from "./config";
 import { createJobRoutes, purgeOldJobs } from "../jobs/routes";
@@ -49,10 +49,9 @@ export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void
           maxBody: env.TONOMAN_OPENAI_MAX_BODY ? Number(env.TONOMAN_OPENAI_MAX_BODY) : undefined,
           maxJson: env.TONOMAN_OPENAI_MAX_JSON ? Number(env.TONOMAN_OPENAI_MAX_JSON) : undefined,
           tokenUpstreams: env.TONOMAN_OPENAI_TOKEN_UPSTREAMS ? env.TONOMAN_OPENAI_TOKEN_UPSTREAMS.split(",").map((x) => x.trim()).filter(Boolean) : undefined,
-          record: recordCalls(db),
         }
       : undefined;
-    gateway = createGateway({ secret, bedrock, anthropic, openai });
+    gateway = createGateway({ secret, bedrock, anthropic, openai, record: recordCalls(db), whoOf: whoOfWork(db) });
   }
 
   const srv = createApi({ db, gateway, gatewaySecret: secret, defaultModel: env.TONOMAN_DEFAULT_MODEL || undefined, extraRoutes: [createJobRoutes(db), createRunRoutes(db)] });
