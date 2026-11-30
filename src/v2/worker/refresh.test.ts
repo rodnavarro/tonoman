@@ -124,5 +124,13 @@ describe("the real default of the refresh", () => {
       expect(asked).toHaveBeenCalled();
       expect(refreshed).not.toHaveBeenCalled();
     });
+    it("a Cloud row of channel discord, or with no channel at all, does not build the runtime", async () => {
+      for (const channel of ["discord", undefined]) {
+        const { refreshed, asked } = start(async () => ({ version: 1, agents: [{ ...cloudAgent, config: { ...cloudAgent.config, channel } }] }));
+        await vi.advanceTimersByTimeAsync(40 * 3);
+        expect(asked).toHaveBeenCalled();
+        expect(refreshed).not.toHaveBeenCalled();
+      }
+    });
   });
 });

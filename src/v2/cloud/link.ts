@@ -5,6 +5,8 @@ import type { Pool } from "pg";
 import { agentIsServed } from "../db/agents";
 import { enqueueMessage } from "../queue/conversation";
 import { teamsInbound } from "../channels/teams";
+import { startSkillRun } from "../queue/skillruns";
+import { skillRunStart } from "../../worker/skillstart";
 import type { CloudClient, SyncAnswer } from "./client";
 import { CloudError, enrol } from "./client";
 import { seal, unseal } from "./seal";
@@ -73,10 +75,14 @@ export async function applyItem(db: Pool, poolId: string, item: Item, answerTrac
     return true;
   }
   if (item.kind === "skill_run" && item.agentId) {
-    // Lane A's shape (the worker's `run-skill` body): the agent goes in the input, with what Cloud sent. The item id is the work id.
-    await db.query("INSERT INTO work (id, kind, pool_id, payload) VALUES ($1, 'skill_run', $2, $3) ON CONFLICT (id) DO NOTHING", [
-      item.id, poolId, JSON.stringify({ body: "run-skill", input: { ...p, agent: item.agentId }, agentId: item.agentId }),
-    ]);
+    // Run it now, from the Hub: the run `!skill` or a poll would start for this item, by the same workflow id, so they dedupe.
+    const start = skillRunStart({
+      agent: item.agentId, skill: String(p.skill ?? ""), instance: typeof p.instance === "string" ? p.instance : undefined, item: String(p.item ?? ""),
+      user: typeof p.user === "string" && p.user ? p.user : undefined, force: p.force === true, trigger: "hub", requestedBy: typeof p.requestedBy === "string" ? p.requestedBy : undefined,
+    });
+    // A Skill this runtime does not have cannot run. The item is acknowledged: asking again would not change that.
+    if (start) await startSkillRun(db, { poolId, workflowId: start.workflowId, run: start.run });
+    else console.error(`cloud link: no Skill "${String(p.skill)}" to run for agent ${item.agentId}`);
     return true;
   }
   if (item.kind === "trace_request") {
@@ -118,7 +124,7 @@ async function cursor(db: Pool, poolId: string, name: string): Promise<string> {
 const setCursor = (db: Pool, poolId: string, name: string, value: string) =>
   db.query("INSERT INTO cloud_cursor (pool_id, name, value) VALUES ($1,$2,$3) ON CONFLICT (pool_id, name) DO UPDATE SET value = excluded.value", [poolId, name, value]);
 
-/** The events of a Hub chat that leave the runtime: the answer (`reply`) and a failure (`error`). A trace stays here
+/** The events of a Hub chat that leave the runtime: the answer (`reply`) and the failure of the turn (`error`; the error of one attempt stays in the trace). A trace stays here
  *  (`POOL-TRACES-STAY-HOME`): a prompt, a tool call and its output are asked for on demand, never pushed. */
 const PUSHED_KINDS = new Set(["reply", "error"]);
 
@@ -140,6 +146,7 @@ export async function pushEvents(db: Pool, poolId: string, client: Pick<CloudCli
   const byItem = new Map<string, { first: number; agent: string; conversation: string; events: Array<{ seq: number; kind: string; body: unknown }> }>();
   for (const e of r.rows) {
     if (e.channel !== "hub" || !e.agent_id || !PUSHED_KINDS.has(e.kind)) continue;
+    if (e.kind === "error" && e.body?.attempt === true) continue; // one attempt of a turn: the turn may repair it (a retried attempt is not a failure)
     const g = byItem.get(e.work_id) ?? { first: Number(e.id), agent: e.agent_id as string, conversation: e.conversation_id as string, events: [] };
     g.events.push({ seq: e.seq, kind: e.kind, body: e.body });
     byItem.set(e.work_id, g);

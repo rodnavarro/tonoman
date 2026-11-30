@@ -22,7 +22,7 @@
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import type { AgentConfig, Config } from "../config";
-import { parseMountRef, parseRef, registrySecretPath } from "./secretref";
+import { parseRef, readMountedSecret, registrySecretPath } from "./secretref";
 import { load as loadFile } from "../config";
 
 export interface ControlPlane {
@@ -351,13 +351,7 @@ export class RegistryControlPlane implements ControlPlane {
       }
     }
 
-    const m = parseMountRef(p.ref);
-    if (!m) return ""; // refuses anything that could climb out of the mount
-    try {
-      return (await fs.readFile(path.join(this.secretsDir, m.secret, m.key), "utf8")).trim();
-    } catch {
-      return "";
-    }
+    return readMountedSecret(p.ref, this.secretsDir); // refuses anything that could climb out of the mount
   }
 
   /** The harness takes an identity FILE, and the registry holds identity TEXT. Writing it out on

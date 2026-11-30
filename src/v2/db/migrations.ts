@@ -218,6 +218,46 @@ CREATE TABLE skill_record (
   PRIMARY KEY (pool_id, agent_id, skill, instance, item_key)
 );`,
   },
+  {
+    id: "0013_gateway_call",
+    sql: `
+-- One row for each call through the model-server route of the gateway. Its shape only: no body, no prompt, no key.
+CREATE TABLE gateway_call (
+  id bigserial PRIMARY KEY,
+  at timestamptz NOT NULL,
+  work_id text,
+  key_name text,
+  upstream text NOT NULL,
+  model text,
+  path text NOT NULL,
+  status integer NOT NULL,
+  bytes_in bigint NOT NULL,
+  bytes_out bigint NOT NULL,
+  ms integer NOT NULL,
+  usage jsonb
+);
+CREATE INDEX gateway_call_work_idx ON gateway_call (work_id) WHERE work_id IS NOT NULL;
+CREATE INDEX gateway_call_at_idx ON gateway_call (at);`,
+  },
+  {
+    id: "0014_gateway_call_usage",
+    sql: `
+-- Who and how many tokens, for the calls of a model (Bedrock, Anthropic). A person is a name from the work item, not a credential.
+ALTER TABLE gateway_call
+  ADD COLUMN agent_id text,
+  ADD COLUMN user_id text,
+  ADD COLUMN input_tokens bigint,
+  ADD COLUMN output_tokens bigint,
+  ADD COLUMN cache_read_tokens bigint,
+  ADD COLUMN cache_write_tokens bigint;
+CREATE INDEX gateway_call_agent_idx ON gateway_call (agent_id, at) WHERE agent_id IS NOT NULL;`,
+  },
+  {
+    id: "0015_gateway_call_cost",
+    sql: `
+-- The cost of a call in US dollars, worked out when it was recorded (a later change of price does not change it). price_unknown: the model had no price, so the cost is 0.
+ALTER TABLE gateway_call ADD COLUMN cost_usd numeric(16,8), ADD COLUMN price_unknown boolean;`,
+  },
 ];
 
 /** Runs the migrations that have not run yet. Safe to call from several processes. */

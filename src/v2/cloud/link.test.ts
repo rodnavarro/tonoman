@@ -53,11 +53,22 @@ describe("applyItem", () => {
     expect((await t.pool.query("SELECT text, user_id FROM message WHERE conversation_id = 'c1'")).rows).toEqual([{ text: "hello", user_id: "ann" }]);
     expect((await t.pool.query("SELECT count(*)::int AS n FROM work WHERE kind = 'turn' AND state = 'queued'")).rows[0].n).toBe(1);
   });
-  it("a skill_run item becomes a queued skill_run work item", async () => {
+  it("a skill_run item starts the run of one item, as the poll and `!skill` start it", async () => {
     await applyRoster(t.pool, "p1", { agents: [agent()] });
-    await applyItem(t.pool, "p1", { id: ID(2), kind: "skill_run", agentId: "nova", payload: { skill: "recap" }, createdAt: "" }, noTrace);
-    const w = (await t.pool.query("SELECT kind, state, payload FROM work WHERE id = $1", [ID(2)])).rows[0];
-    expect(w).toEqual({ kind: "skill_run", state: "queued", payload: { body: "run-skill", input: { skill: "recap", agent: "nova" }, agentId: "nova" } });
+    const item = { id: ID(2), kind: "skill_run" as const, agentId: "nova", payload: { skill: "meeting-recap", item: "rec-1", user: "U1", force: false, requestedBy: "acct-1" }, createdAt: "" };
+    expect(await applyItem(t.pool, "p1", item, noTrace)).toBe(true);
+    const w = (await t.pool.query("SELECT kind, state, payload FROM work WHERE kind = 'skill_run'")).rows;
+    expect(w).toHaveLength(1);
+    expect(w[0]).toMatchObject({ state: "queued", payload: { body: "run-skill", agent: "nova", skill: "meeting-recap", input: { agent: "nova", itemKey: "rec-1", recordingId: "rec-1", user: "U1", trigger: "hub", requestedBy: "acct-1" } } });
+    expect(w[0].payload.workflowId).toBe("skill:nova:U1:rec-1");
+    expect((await t.pool.query("SELECT count(*)::int AS n FROM skill_run")).rows[0].n).toBe(1);
+    expect(await applyItem(t.pool, "p1", item, noTrace)).toBe(true); // sent again before the ack: still one run
+    expect((await t.pool.query("SELECT count(*)::int AS n FROM work WHERE kind = 'skill_run'")).rows[0].n).toBe(1);
+  });
+  it("a skill_run item for a Skill this runtime does not have is acknowledged and starts nothing", async () => {
+    await applyRoster(t.pool, "p1", { agents: [agent()] });
+    expect(await applyItem(t.pool, "p1", { id: ID(50), kind: "skill_run", agentId: "nova", payload: { skill: "no-such-skill", item: "x" }, createdAt: "" }, noTrace)).toBe(true);
+    expect((await t.pool.query("SELECT count(*)::int AS n FROM work WHERE kind = 'skill_run'")).rows[0].n).toBe(0);
   });
   it("a trace request is answered from run_event, and another pool's run is not found", async () => {
     await t.pool.query("INSERT INTO work (id, kind, pool_id) VALUES ($1, 'turn', 'p1')", [ID(3)]);
@@ -194,6 +205,22 @@ const turnWork = async (id: string, conv: string, channel: string, agent: string
 };
 const ev = (work: string, seq: number, kind: string, body: object = {}) => t.pool.query("INSERT INTO run_event (work_id, seq, kind, body) VALUES ($1,$2,$3,$4)", [work, seq, kind, JSON.stringify(body)]);
 
+describe("a retried attempt does not reach the chat", () => {
+  it("does not send the error of one attempt, and sends the error of the turn", async () => {
+    await turnWork(ID(50), "hub:nova:bob", "hub", "nova");
+    await ev(ID(50), 1, "prompt", { text: "p" });
+    await ev(ID(50), 2, "error", { message: "claude turn failed (error_during_execution)", attempt: true });
+    await ev(ID(50), 3, "reply", { op: "send", id: "r", text: "2 plus 2 is 4." });
+    const calls: any[][] = [];
+    await pushEvents(t.pool, "p1", { events: async (a, i, e, c) => void calls.push([a, i, e, c]) });
+    expect(calls[0]![2].map((e: any) => e.kind)).toEqual(["reply"]);
+    await ev(ID(50), 4, "error", { message: "the turn failed" });
+    const later: any[][] = [];
+    await pushEvents(t.pool, "p1", { events: async (a, i, e, c) => void later.push([a, i, e, c]) });
+    expect(later[0]![2].map((e: any) => e.kind)).toEqual(["error"]);
+  });
+});
+
 describe("TRACES-STAY-HOME: what is pushed to Cloud", () => {
   it("sends only the reply and error events of Hub chat: a Slack turn, a job and a skill run send nothing", async () => {
     await turnWork(ID(40), "hub:nova:ann", "hub", "nova");
@@ -302,15 +329,6 @@ describe("the roster removes agents it no longer names", () => {
     const { rosterAgents, agentTakesJobs } = await import("../db/agents");
     expect((await rosterAgents(t.pool, "p1")).map((a) => a.id)).not.toContain("a1");
     expect(await agentTakesJobs(t.pool, "p1", "a1")).toBe(false);
-  });
-});
-
-describe("a Cloud skill_run item", () => {
-  it("becomes a skill_run work item of lane A's shape: body run-skill, with the agent in the input", async () => {
-    await applyRoster(t.pool, "p1", { agents: [agent()] });
-    await applyItem(t.pool, "p1", { id: ID(60), kind: "skill_run", agentId: "nova", payload: { skill: "recap", week: "48" }, createdAt: "" }, async () => ({}));
-    const w = (await t.pool.query("SELECT payload FROM work WHERE id = $1", [ID(60)])).rows[0];
-    expect(w.payload).toMatchObject({ body: "run-skill", input: { agent: "nova", skill: "recap", week: "48" } });
   });
 });
 

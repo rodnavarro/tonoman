@@ -71,6 +71,7 @@ import { adoProvisioner } from "../brains/ado";
 import type { Audience } from "../brains/delivery";
 import * as recapFloor from "./recap";
 import { recordingKey } from "./recordingkey";
+import { skillRunStart } from "./skillstart";
 import { withAuthRaceRetry } from "./authrace";
 import { describe as describeVoice, voiceSettings, vocabularyFor } from "./flowcfg";
 import * as flowcfg from "./flowcfg";
@@ -81,7 +82,7 @@ import { serialReload } from "./reloadgate";
 import { serveWake } from "./wake";
 import { promises as fsp } from "node:fs";
 import { defaultHarnesses } from "../gateway";
-import { parseMountRef, parseRef, registrySecretPath } from "../core/secretref";
+import { parseRef, readMountedSecret, registrySecretPath } from "../core/secretref";
 import { harnessForProvider, providerAccountLabel, providerLabel, type HarnessKind, type InferenceProvider } from "../harness";
 import { accountsFromUsers, accountsOf, makeActivities, type TurnRunReq, type VoiceAccount, type VoiceConfig, type TurnBrains } from "./activities";
 import { publishRecap, startCapabilityPlane, type CapabilityPlane } from "./capability-plane";
@@ -148,14 +149,7 @@ export async function resolveRef(
   if (!p) return "";
   if (p.kind === "registry") return registrySecret(guid, p.ref, fetchImpl);
 
-  const m = parseMountRef(p.ref);
-  if (!m) return ""; // refuses anything that could climb out of the mount
-  const dir = process.env.TONOMAN_SECRETS_DIR ?? "/etc/tonoman/secrets";
-  try {
-    return (await fsp.readFile(path.join(dir, m.secret, m.key), "utf8")).trim();
-  } catch {
-    return "";
-  }
+  return readMountedSecret(p.ref, process.env.TONOMAN_SECRETS_DIR ?? "/etc/tonoman/secrets"); // refuses anything that could climb out of the mount
 }
 
 const GROQ_V1 = "https://api.groq.com/openai/v1";
@@ -2347,31 +2341,11 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       const g = grants.find((t) => (t.instance ?? t.name) === word) ?? grants.find((t) => t.name === word);
       const skill = g?.name ?? word;
       const instance = g?.instance && g.instance !== skill ? g.instance : undefined;
-      const tdef = getSkill(skill);
-      if (!tdef) return { started: false, message: `I don't run a skill called "${word}".` };
-      // Keyed on the recording's KEY, exactly as the poll keys it, so an on-demand run of an item
-      // the poll knows under a renamed id is the same item — same workflow id, same run record.
-      // A brief is about NOW, not an item: every ask is its own run, never deduped against the last.
-      if (skill === agendaBrief.name) item = `now-${Date.now()}`;
-      const key = recordingKey(item);
-      const who = instance ? `${name}~${instance}` : name;
-      const wfId = user ? `skill:${who}:${user}:${key}` : `skill:${who}:${key}`;
+      const start = skillRunStart({ agent: name, skill, instance, item, user, force, trigger: how?.trigger ?? "command", requestedBy: how?.requestedBy });
+      if (!start) return { started: false, message: `I don't run a skill called "${word}".` };
+      const wfId = start.workflowId;
       try {
-        await ctx.startSkill(wfId, {
-          agent: name,
-          skill,
-          ...(instance ? { instance } : {}),
-          itemKey: key,
-          recordingId: item,
-          version: tdef.version,
-          notify: user ?? "",
-          user,
-          force,
-          // `command` is the default because the two callers of this function are `!skill` and
-          // the Hub endpoint; a schedule starts the workflow directly and says so itself.
-          trigger: how?.trigger ?? "command",
-          requestedBy: how?.requestedBy,
-        });
+        await ctx.startSkill(wfId, start.run);
         // The workflow id goes back to the caller (W4): it is the one handle the Hub can use to
         // follow the run it just started, and it was being computed here and thrown away.
         if (skill === agendaBrief.name) {
