@@ -1,12 +1,12 @@
 # tonomanctl for the v2 runtime
 
-`tonomanctl` installs a Tonoman runtime on your own computer and enrols it in Tonoman Cloud. The script is `build/tonomanctl/tonomanctl-v2.sh`.
+`tonomanctl` installs a Tonoman runtime on your own computer and enrols it in Tonoman Cloud. The script is `build/tonomanctl/tonomanctl-v2.sh` (bash) or `build/tonomanctl/tonomanctl-v2.ps1` (PowerShell 7, for Windows). Both do the same: the same pod, names, secrets and checks, and one test suite (`src/tonomanctl-v2.suite.ts`) runs against both.
 (The older script, `tonomanctl.sh`, runs a v1 worker pool. It is not changed.)
 
 ## What you need
 
 - **Podman 4.4 or newer.** On macOS and Windows, a running `podman machine`. On Linux, Podman works as it is, and rootless.
-- **bash.** On Windows, use Git Bash until the PowerShell script is ready.
+- **bash**, or on Windows **PowerShell 7** (`pwsh`) with the `.ps1` script. The PowerShell flavour takes `-Cloud URL`, `-Release TAG`, `-NoUp` and `-PurgeData` where bash takes `--cloud`, `--release`, `--no-up` and `--purge-data`. It never runs a settings file (no dot-sourcing, no `Invoke-Expression`): values are read as text and checked, as in bash.
 - **A command from the Hub.** It has a one-time token. The token works once and expires.
 
 The script checks all of this first. On a machine that cannot run the runtime, it changes nothing and says what to do.
