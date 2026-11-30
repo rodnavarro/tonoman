@@ -177,6 +177,91 @@ async function stdin() {
   return s;
 }
 
+// In a v2 turn the worker gives TONOMAN_API_URL and TONOMAN_TOKEN (the turn token). The vault commands then call Tonoman Cloud's API, which serves the
+// vaults; there is no local broker and no copy of a vault here. Without them, the broker above is used, as in v1.
+const API = process.env.TONOMAN_API_URL, TT = process.env.TONOMAN_TOKEN;
+const CLOUD = !!(API && TT);
+const API_OK = /^https?:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?(\/[A-Za-z0-9._~\/-]*)?$/;
+const TT_OK = /^tt1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
+async function cloudGet(pathAndQuery) {
+  let r;
+  try {
+    r = await fetch(API.replace(/\/+$/, "") + pathAndQuery, { headers: { authorization: "Bearer " + TT } });
+  } catch {
+    fail("Tonoman could not be reached just now.", 5);
+  }
+  const text = await r.text();
+  let j = null;
+  try { j = JSON.parse(text); } catch { j = null; }
+  if (!r.ok) {
+    out(j && typeof j.message === "string" && j.message ? j.message : "Tonoman answered " + r.status + ".");
+    process.exit(r.status === 401 ? 4 : 1);
+  }
+  if (!j || typeof j !== "object") { out("Tonoman answered in a way this command does not understand."); process.exit(1); }
+  return j;
+}
+
+const pickVault = (vaults, ref) => {
+  const q = String(ref === undefined || ref === true ? "" : ref).trim();
+  return q ? vaults.find((v) => v.id === q) || vaults.find((v) => String(v.name).toLowerCase() === q.toLowerCase()) : undefined;
+};
+
+async function cloudVault(cmd, body) {
+  if (cmd === "edit" || cmd === "write") fail("Writing to a vault from this turn is not available yet.", 1);
+  const list = await cloudGet("/v1/turn/vaults");
+  if (!Array.isArray(list.vaults)) { out("Tonoman answered in a way this command does not understand."); process.exit(1); }
+  const vaults = list.vaults;
+  if (cmd === "list") {
+    if (!vaults.length) return out("This person reaches no context vaults.");
+    return out(vaults.map((v) => "## " + v.name + " (" + v.mode + ")\nid: " + v.id + (v.index ? "\nindex.md (start):\n" + v.index : "")).join("\n\n"));
+  }
+  if (cmd === "search") {
+    const q = typeof body.query === "string" ? body.query : "";
+    if (!q.trim()) { out("query is required"); process.exit(1); }
+    let v;
+    if (body.vault !== undefined) {
+      v = pickVault(vaults, body.vault);
+      if (!v) { out("No vault called \"" + String(body.vault) + "\" is within reach."); process.exit(1); }
+    }
+    const j = await cloudGet((v ? "/v1/turn/vaults/" + encodeURIComponent(v.id) + "/search" : "/v1/turn/search") + "?q=" + encodeURIComponent(q));
+    const hits = Array.isArray(j.hits) ? j.hits.slice(0, 40) : [];
+    if (!hits.length) return out("Nothing found for \"" + q + "\".");
+    const groups = new Map();
+    for (const h of hits) {
+      const id = v ? v.id : h.vault;
+      if (!groups.has(id)) groups.set(id, []);
+      groups.get(id).push(h.path + ":" + h.line + ": " + h.text);
+    }
+    return out([...groups].map(([id, lines]) => "## " + ((vaults.find((x) => x.id === id) || {}).name || id) + "\n" + lines.join("\n")).join("\n\n"));
+  }
+  // pages and read name one vault.
+  const v = pickVault(vaults, body.vault);
+  if (!v) {
+    if (body.vault === undefined || body.vault === true) fail("Say which vault: --vault <name or id>.", 2);
+    out("No vault called \"" + String(body.vault) + "\" is within reach.");
+    process.exit(1);
+  }
+  const base = "/v1/turn/vaults/" + encodeURIComponent(v.id) + "/pages";
+  if (cmd === "pages") {
+    const folder = typeof body.folder === "string" ? body.folder.trim() : "";
+    const j = await cloudGet(base + (folder ? "?folder=" + encodeURIComponent(folder) : ""));
+    const pages = Array.isArray(j.pages) ? j.pages.slice(0, 40) : [];
+    const where = folder ? v.name + " — " + folder : v.name;
+    if (!pages.length) return out("No pages in " + where + ".");
+    const total = typeof j.total === "number" ? j.total : pages.length;
+    const more = total > pages.length ? "\n…and " + (total - pages.length) + " more; name a folder to narrow it." : "";
+    return out("## " + where + " (" + total + " pages, newest change first)\n" + pages.map((p) => String(p.changedAt || "").slice(0, 10) + " " + p.path).join("\n") + more);
+  }
+  // read
+  const pg = typeof body.path === "string" ? body.path : "";
+  const parts = pg.split("/");
+  if (!pg || pg.startsWith("/") || pg.includes("\\") || parts.some((x) => x === "" || x === "." || x === "..")) fail("Say which page, as a path inside the vault: --path notes/page.md.", 2);
+  const j = await cloudGet(base + "/" + parts.map(encodeURIComponent).join("/"));
+  if (typeof j.markdown !== "string") { out("Tonoman answered in a way this command does not understand."); process.exit(1); }
+  return out("revision: " + j.revision + "\n\n" + j.markdown);
+}
+
 (async () => {
   const [group, cmd, ...rest] = process.argv.slice(2);
   if (!group || group === "--help" || group === "help") return out(help());
@@ -196,6 +281,10 @@ async function stdin() {
   if (!cmd || cmd === "--help" || cmd === "help") return out(help(group));
   const spec = GROUPS[group].commands[cmd];
   if (!spec) fail("No command '" + group + " " + cmd + "'. See tonoman " + group + " --help.", 2);
+  if (CLOUD && (group === "vault" || group === "brain")) {
+    if (!API_OK.test(API) || !TT_OK.test(TT)) fail("tonoman is not connected in this turn.", 4);
+    return cloudVault(cmd, parse(rest));
+  }
   if (!URL_ || !TOKEN) fail("tonoman is not connected in this turn.", 4);
   const body = parse(rest);
   // --vault is the name people and the model read; the broker still takes it as "brain".
