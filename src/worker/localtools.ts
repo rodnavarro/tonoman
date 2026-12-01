@@ -149,6 +149,12 @@ export interface CalendarChoice {
   own?: boolean;
 }
 
+/** An event as the model reads it in a tool's answer: the summary and the attendees come from a feed (outside text), so each is one plain line (no control, bidi or newline character). The event inside is not changed: the
+ *  recap's match and its page need the name as the calendar has it. The location is not printed. */
+function readable(e: CalEvent): CalEvent {
+  return { ...e, summary: cleanText(e.summary, 160), attendees: e.attendees.map((a) => cleanText(a, 80)).filter(Boolean) };
+}
+
 /** A calendar's label is text that a person or a tenant edited and that the agent reads (the list, the "could not read" line, a miss): one plain line of at most 80 characters, with no control or bidi character; with nothing left, the kind and alias. */
 function calendarLabel(label: string | undefined | null, kind: string, alias: string): string {
   return cleanText(label ?? "", 80) || cleanText(`${kind} ${alias}`, 80);
@@ -502,8 +508,8 @@ export function localTools(deps: LocalToolDeps) {
         const { events, unreadable } = await deps.gather(name, feeds, t - day, t + day, { allDay: true });
         // The all-day entries (holidays, birthdays, out of office) are listed on a line of their own: they are not meetings, so they stay out of the overlaps and the free time.
         const today = localYmd(t, tz);
-        const allDay = events.filter((e) => e.allDay && ymdOf(e.start) <= today && today < ymdOf(e.end));
-        const timed = events.filter((e) => !e.allDay);
+        const allDay = events.filter((e) => e.allDay && ymdOf(e.start) <= today && today < ymdOf(e.end)).map(readable);
+        const timed = events.filter((e) => !e.allDay).map(readable);
         const line = allDay.length ? `
 All day today: ${allDay.map((e) => e.summary).join("; ")}` : "";
         return { status: 200, text: deps.describeDay(timed, t, tz) + line + unread(unreadable) };
@@ -517,7 +523,7 @@ All day today: ${allDay.map((e) => e.summary).join("; ")}` : "";
         // An all-day entry is a date, not an hour: it is shown when its days touch the days asked for (in the tenant's zone).
         const tz = cfg.timezone || "UTC";
         const [firstDay, lastDay] = [localYmd(from, tz), localYmd(to, tz)];
-        const events = found.filter((e) => !e.allDay || (ymdOf(e.start) <= lastDay && firstDay < ymdOf(e.end)));
+        const events = found.filter((e) => !e.allDay || (ymdOf(e.start) <= lastDay && firstDay < ymdOf(e.end))).map(readable);
         if (!events.length) return { status: 200, text: `Nothing on those calendars then.${unread(unreadable)}` };
         return {
           status: 200,
