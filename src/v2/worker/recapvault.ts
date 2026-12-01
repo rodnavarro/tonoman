@@ -21,15 +21,22 @@ export interface RecapVaultSetting {
   secondbrainIds?: string[];
 }
 
-/** The vault a recap goes into: the one the skill names; else the agent's second brain; else the person's own personal vault. A name that is not reachable is NOT replaced by another vault. */
-export function pickVault(vaults: VaultInfo[], s: RecapVaultSetting): VaultInfo | undefined {
+/** How the vault is chosen, in the words a log line uses. */
+export type VaultChoice = "the vault the skill names" | "the agent's second brain" | "the person's own vault";
+
+/** The vault a recap goes into, and which rule chose it: the one the skill names; else the agent's second brain; else the person's own personal vault. A name that is not reachable is NOT replaced by another vault. */
+export function chooseVault(vaults: VaultInfo[], s: RecapVaultSetting): { vault?: VaultInfo; by: VaultChoice } {
   const named = s.named?.trim();
-  if (named) return vaults.find((v) => v.id === named) ?? vaults.find((v) => (v.name ?? "").toLowerCase() === named.toLowerCase());
+  if (named) return { vault: vaults.find((v) => v.id === named) ?? vaults.find((v) => (v.name ?? "").toLowerCase() === named.toLowerCase()), by: "the vault the skill names" };
   for (const id of s.secondbrainIds ?? []) {
     const v = vaults.find((x) => x.id === id);
-    if (v) return v;
+    if (v) return { vault: v, by: "the agent's second brain" };
   }
-  return vaults.find((v) => v.kind === "personal" && v.own);
+  return { vault: vaults.find((v) => v.kind === "personal" && v.own), by: "the person's own vault" };
+}
+
+export function pickVault(vaults: VaultInfo[], s: RecapVaultSetting): VaultInfo | undefined {
+  return chooseVault(vaults, s).vault;
 }
 
 const MAX_READ_BYTES = 25 * 1024 * 1024;
@@ -70,8 +77,9 @@ export function createRecapVault(o: { api: () => string | undefined; token: () =
     if (!o.api() || !o.token()) throw new ToolFailure("not_connected", "no turn token");
     const listed = await cloud("/v1/turn/vaults");
     if (listed.status !== 200 || !Array.isArray(listed.json?.vaults)) throw new ToolFailure("vault_unreachable", "vault list");
-    const vault = pickVault(listed.json.vaults as VaultInfo[], setting);
-    if (!vault || vault.mode !== "write") throw new ToolFailure("write_refused", "no vault this person may write");
+    const { vault, by } = chooseVault(listed.json.vaults as VaultInfo[], setting);
+    if (!vault) throw new ToolFailure("write_refused", `${by} is not in this person's vault list`);
+    if (vault.mode !== "write") throw new ToolFailure("write_refused", `${by} is chosen, but this person may not write to it (mode ${String(vault.mode)})`);
     if (vault.state && vault.state !== "active") throw new ToolFailure("not_connected", "vault not set up");
 
     // Worked out on the vault as it is NOW, written in one commit based on what was read. If the vault changed meanwhile (409), it is read and planned again ONCE.
@@ -107,8 +115,8 @@ export function createRecapVault(o: { api: () => string | undefined; token: () =
     if (!o.api() || !o.token()) throw new ToolFailure("not_connected", "no turn token");
     const listed = await cloud("/v1/turn/vaults");
     if (listed.status !== 200 || !Array.isArray(listed.json?.vaults)) throw new ToolFailure("vault_unreachable", "vault list");
-    const vault = pickVault(listed.json.vaults as VaultInfo[], setting);
-    if (!vault) throw new ToolFailure("write_refused", "no vault this person may use");
+    const { vault, by } = chooseVault(listed.json.vaults as VaultInfo[], setting);
+    if (!vault) throw new ToolFailure("write_refused", `${by} is not in this person's vault list`);
     const files = await cloud(`/v1/turn/vaults/${encodeURIComponent(vault.id)}/files`);
     if (files.status !== 200 || !Array.isArray(files.json?.files)) throw new ToolFailure("vault_unreachable", "file list");
     const paths = (files.json.files as { path: string }[]).map((x) => x.path);
