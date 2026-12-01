@@ -71,6 +71,13 @@ export async function startLocalTools(o: { call: Call; now?: () => number; bodyT
     const [, group, command] = m;
     if (!g.groups.has(group)) return answer(res, 403, `This agent does not have the ${group} tool.`);
     if ((running.get(bearer) ?? 0) >= maxConcurrent) return answer(res, 429, "Too many calls at the same time. Try again in a moment.");
+    // The call counts from here, not from when its body has been read: a slow body is a call too. It is given back when the connection of the call ends.
+    running.set(bearer, (running.get(bearer) ?? 0) + 1);
+    res.once("close", () => {
+      const n = (running.get(bearer) ?? 1) - 1;
+      if (n > 0) running.set(bearer, n);
+      else running.delete(bearer);
+    });
     const chunks: Buffer[] = [];
     let n = 0;
     let over = false;
@@ -95,16 +102,10 @@ export async function startLocalTools(o: { call: Call; now?: () => number; bodyT
         return answer(res, 400, "The request is not JSON.");
       }
       if (!body || typeof body !== "object" || Array.isArray(body)) return answer(res, 400, "The request is not a JSON object.");
-      running.set(bearer, (running.get(bearer) ?? 0) + 1);
       turn
         .run({ token: bearer, api: g.api }, () => o.call(g.agent, g.user, group, command, body as Record<string, unknown>))
         .then((r) => answer(res, r.status, r.text))
-        .catch(() => answer(res, 500, "The tool failed. Nothing was changed by this answer."))
-        .finally(() => {
-          const n = (running.get(bearer) ?? 1) - 1;
-          if (n > 0) running.set(bearer, n);
-          else running.delete(bearer);
-        });
+        .catch(() => answer(res, 500, "The tool failed. Nothing was changed by this answer."));
     });
     req.on("error", () => res.destroy());
   });
