@@ -1,6 +1,7 @@
 // The real TurnRuntime of the v2 worker: the roster from runtime-api, built the way v1 builds it.
 //   roster -> Config -> wire() -> buildTurnDeps() -> makeActivities()
 // `buildTurnDeps` is the same function v1's `run()` calls. Only the hooks that were Temporal's differ.
+import { createRecapVault } from "./recapvault";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { currentHarnessEnv } from "../../harness/turnharnessenv";
 import * as fs from "node:fs";
@@ -169,6 +170,8 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     const connections = createTurnConnections({ connections: createConnections({ apiUrl: () => currentTurnApi() ?? "" }), turnToken: currentTurnToken });
     const b = await buildTurnDeps({
       turnConnections: connections,
+      // A tool call has the token in its own context; a poll or a run has it in the item's environment.
+      recapVault: createRecapVault({ api: () => currentTurnApi() ?? currentHarnessEnv()?.TONOMAN_API_URL, token: () => currentTurnToken() ?? currentHarnessEnv()?.TONOMAN_TOKEN }),
       cfg,
       signal,
       only,

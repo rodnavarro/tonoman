@@ -450,6 +450,19 @@ A tool needs a person's connection (their Plaud, a calendar). It asks Tonoman Cl
 - A tenant has at most one shared Plaud login (Cloud refuses a second with a clear `409`); each person may have their own.
 - In a v2 turn the person connects in the Hub. A chat command that saves a login in the worker would store it where Cloud cannot read it.
 
+## The recap in the vault
+
+Tonoman Cloud serves the vault (decision of Cloud #408): the v2 worker runs **no git** and keeps **no copy** for the recap. `tonoman meeting-recap file` files the recap through Cloud's turn vault routes, with the turn token of the tool call (`src/v2/worker/recapvault.ts`), the way Receipts files:
+
+- **One commit** holds the page and its `Transcript.md`, with the message `Meeting recap: <title> (<stamp>)`. Each file that is already in the vault is sent with `basedOn` (the revision that was read).
+- **The page is built by the v1 code**: `recapFilesFor` and `planRecapFiling` (`src/brains/skillpublish.ts`) name and build the files; the v1 brain store uses the same builder. A name held by another recording is not overwritten: this recording files beside it under its own key. A recording filed again with the same bytes is "already filed": no commit.
+- **A changed vault** (409 `revision_changed`) is read and planned again **once**. A second 409 is the failure class `conflict`.
+- **Who may write is Cloud's answer**: the vault must be in the person's list (`GET /v1/turn/vaults`) with mode `write` and state `active`. The worker never widens it. Failures are told by class (see "When a tool fails").
+- **Which vault**: the one the skill's settings name (`brain`: a vault id or name); else the agent's second brain (the id of its roster entry is the vault's id); else the person's own personal vault. A name that the person does not reach is **not** replaced by another vault.
+- **Which recordings are new** is asked of the vault too (`unpublished`): a recording is filed when a page of the journal folder (or `Meetings/`), one or two levels down, starts with its stamp and its front matter says it is this recording. A vault that cannot be read is an error, never "nothing is filed" (that would transcribe every recording again).
+- v1 is unchanged: it still files through its brain store or its checkout.
+- **Still on git in a v2 worker (listed, not moved here):** the recap that the older in-process path writes (`recap.publish` into the agent's second-brain checkout, `activities.ts`), the capability plane's `publishRecap` fallback, and the worker's second-brain mirror itself (the voice flow log says `brain at <checkout>`). The recap TOOL does not use them on v2 when the worker has the vault client.
+
 ## Per-person polls (Plaud)
 
 The schedule's `skills-tick` item reads the agent's shared login from Cloud like a `plaud-poll` item does, but only when a recap copy is due: one Cloud read for a tick that has a recap due, none for a tick with only agenda copies and none for `agenda-tick`. If Cloud has no login, the tick still ends `done`: the poll of the copy says it could not look, and the agenda copies in the tick run.

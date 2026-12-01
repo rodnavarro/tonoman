@@ -288,6 +288,18 @@ async function isPublished(brainDir: string, rec: Recording, journal?: Journal):
   return false;
 }
 
+/** PURE: which of a vault's file paths could be THIS recording's recap page: a page whose name starts with the recording's stamp, in `Meetings/` (no journal) or in the journal's folder one or two
+ *  levels down (a route, and a calendar series under it). Whether a candidate IS this recording's is decided by its front matter (`isSameRecording`), as `isPublished` does on a checkout. */
+export function candidatePagePaths(paths: string[], rec: Recording, journal?: Journal): string[] {
+  const root = journal ? `${journal.path}/` : "Meetings/";
+  return paths.filter((p) => {
+    if (!p.startsWith(root) || !p.endsWith(".md")) return false;
+    const parts = p.slice(root.length).split("/");
+    const name = parts[parts.length - 1]!;
+    return name.startsWith(rec.stamp) && (journal ? parts.length === 2 || parts.length === 3 : parts.length === 1);
+  });
+}
+
 /** Metering around a transcription the platform does (USAGE-TRANSCRIPTION-METERED in Tonoman Cloud):
  *  `before` may refuse — it throws, with the reason a person reads — and `after` is told the seconds of
  *  audio, under the recording's key, so a retry is counted once. */

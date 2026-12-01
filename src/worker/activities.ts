@@ -200,6 +200,8 @@ export interface TurnDeps {
   sentFiles?: import("./sentfiles").SentFiles;
   /** Where a Skill run files its pages (BRAIN-SKILL-TARGET). `undefined` = the agent's second brain,
    *  as it always has (BRAIN-MIGRATION); an error = the run cannot file, and says which brain and why. */
+  /** v2: which of these recordings are not filed yet, asked of the vault. Absent in v1 (a checkout answers, `recap.unpublished`). */
+  unpublished?(agent: string, recs: recap.Recording[], floorMs: number, journal?: recap.Journal): Promise<recap.Recording[]>;
   skillBrain?: {
     target(agent: string, user: string | undefined, skill: string): Promise<SkillBrainTarget | { error: string } | undefined>;
     store: Pick<BrainStore, "read" | "writeFiles">;
@@ -688,7 +690,7 @@ export function makeActivities(deps: TurnDeps) {
       // each recording is tagged with the member it belongs to so the poll can attribute and route it.
       for (const acct of accountsOf(v)) {
         const all = await recap.listRecordings(acct.creds, 20);
-        const fresh = await recap.unpublished(all, v.brainDir, acct.floorMs ?? v.floorMs, v.journal);
+        const fresh = deps.unpublished ? await deps.unpublished(input.agent, all, acct.floorMs ?? v.floorMs, v.journal) : await recap.unpublished(all, v.brainDir, acct.floorMs ?? v.floorMs, v.journal);
         for (const r of fresh) {
           out.push({
             id: r.id,
@@ -739,7 +741,7 @@ export function makeActivities(deps: TurnDeps) {
       // recording was summarised three times because each run of the list re-derived a slightly
       // different summary and so had something to commit. `publish` cannot catch this — a changed
       // summary IS a change.
-      if ((await recap.unpublished([rec], v.brainDir, floorMs, v.journal)).length === 0) {
+      if ((deps.unpublished ? await deps.unpublished(input.agent, [rec], floorMs, v.journal) : await recap.unpublished([rec], v.brainDir, floorMs, v.journal)).length === 0) {
         console.log(`recap: skipping ${rec.title} — already published`);
         return;
       }

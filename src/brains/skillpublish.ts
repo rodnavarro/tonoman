@@ -21,27 +21,45 @@ export interface RecapFiling {
   owner?: string;
 }
 
+/** PURE: the files of one recap: its page and its transcript, where `pathsFor` names them. The one place that builds them: the v1 brain store and the v2 vault commit both use it. */
+export function recapFilesFor(f: RecapFiling, disambiguator?: string): { page: string; folder: string; route: string; transcriptPath: string; files: { path: string; content: string }[] } {
+  const route = recap.resolveRoute(f.journal, f.recap.route);
+  const where = recap.pathsFor(f.journal, f.rec, route, recap.recapSlugHint(f.recap), disambiguator, f.recap.meeting);
+  const page = recap.overviewMarkdown(f.rec, { ...f.recap, route }, where.folder, f.candidates ?? [], f.by ?? [], f.timezone ?? "UTC", f.owner);
+  const transcript = `# Transcript — ${f.rec.title}\n\nTranscribed by ${recap.transcribedBy(f.by ?? [])} from the Plaud recording.\n\n---\n\n${f.transcript}\n`;
+  const transcriptPath = `${where.folder}/Transcript.md`;
+  return { page: where.page, folder: where.folder, route, transcriptPath, files: [{ path: where.page, content: page }, { path: transcriptPath, content: transcript }] };
+}
+
+/**
+ * What to write for a recap, given what the vault holds now (`read` answers a file's text, or undefined when it is not there). The name is free, or already this recording's; when another
+ * recording holds it, this one files beside it under its own recording key. `unchanged` is true when both files are already there with these exact bytes (a recording that is filed again).
+ */
+export async function planRecapFiling(f: RecapFiling, read: (path: string) => Promise<string | undefined>): Promise<ReturnType<typeof recapFilesFor> & { unchanged: boolean }> {
+  let built = recapFilesFor(f);
+  const held = await read(built.page);
+  if (held !== undefined && !recap.isSameRecording(recap.identityOf(held), f.rec)) built = recapFilesFor(f, recordingKey(f.rec.id).slice(0, 8));
+  let unchanged = true;
+  for (const file of built.files) if ((await read(file.path)) !== file.content) unchanged = false;
+  return { ...built, unchanged };
+}
+
 export async function publishRecapToBrain(
   store: Pick<BrainStore, "writeFiles">,
   target: { brain: BrainRef; who: string; authorize: () => Promise<boolean>; agentGuid?: string },
   f: RecapFiling,
 ): Promise<{ result: FilesResult; page: string; transcript: string; route: string }> {
   const route = recap.resolveRoute(f.journal, f.recap.route);
-  const hint = recap.recapSlugHint(f.recap);
   // Whether a name is free is asked INSIDE the store's serialized push, on the pushed tip, every
   // attempt: two recordings of the same minute filed at once must not both take one name. The one
   // that finds it held by another recording files beside it, under its own recording key.
   const mine = (existing: string) => recap.isSameRecording(recap.identityOf(existing), f.rec);
   const file = async (disambiguator?: string) => {
-    const where = recap.pathsFor(f.journal, f.rec, route, hint, disambiguator, f.recap.meeting);
-    const page = recap.overviewMarkdown(f.rec, { ...f.recap, route }, where.folder, f.candidates ?? [], f.by ?? [], f.timezone ?? "UTC", f.owner);
-    const transcript = `# Transcript — ${f.rec.title}\n\nTranscribed by ${recap.transcribedBy(f.by ?? [])} from the Plaud recording.\n\n---\n\n${f.transcript}\n`;
+    const built = recapFilesFor(f, disambiguator);
+    const where = built;
     const result = await store.writeFiles({
       brain: target.brain,
-      files: [
-        { path: where.page, content: page },
-        { path: `${where.folder}/Transcript.md`, content: transcript },
-      ],
+      files: built.files,
       claim: { path: where.page, mine },
       note: `Meeting recap: ${f.rec.title} (${f.rec.stamp})`,
       who: target.who,
@@ -50,7 +68,7 @@ export async function publishRecapToBrain(
       // and tells the person it was for.
       notify: target.agentGuid ? { agentGuid: target.agentGuid, slackUserId: target.who, unattended: true } : undefined,
     });
-    return { result, page: where.page, transcript: `${where.folder}/Transcript.md`, route };
+    return { result, page: where.page, transcript: built.transcriptPath, route };
   };
   const first = await file();
   if (first.result.ok || first.result.reason !== "taken") return first;

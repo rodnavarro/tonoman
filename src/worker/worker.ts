@@ -1260,6 +1260,11 @@ export interface TurnConnections {
 export interface TurnDepsCtx {
   /** Absent in v1, which has the registry. */
   turnConnections?: TurnConnections;
+  /** v2: files a recap into the vault through Tonoman Cloud (no git, no checkout). Absent in v1. */
+  recapVault?: {
+    publish(setting: { named?: string; secondbrainIds?: string[] }, filing: import("../brains/skillpublish").RecapFiling): Promise<{ published: boolean; path: string; route: string }>;
+    unpublished(setting: { named?: string; secondbrainIds?: string[] }, recs: recapFloor.Recording[], floorMs: number, journal?: recapFloor.Journal): Promise<recapFloor.Recording[]>;
+  };
   cfg: Config;
   signal: AbortSignal;
   only: Set<string>;
@@ -1761,6 +1766,12 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
     console.log(`worker: ${name} auth_state -> ${state} (${provider})`);
   };
 
+  /** v2: which vault the recap of this agent is filed into: the one the skill names (a vault id or name), else the agent's second brain (its id is the vault's), else the person's own vault. */
+  const recapVaultSetting = (name: string): { named?: string; secondbrainIds: string[] } => {
+    const cfg = wired.get(name)?.cfg;
+    const named = (cfg?.skills ?? []).find((t) => t.name === meetingRecap.name)?.config?.brain;
+    return { named: typeof named === "string" && named.trim() ? named : undefined, secondbrainIds: (cfg?.secondbrain ?? []).map((s) => s.id) };
+  };
   const deps = {
     transcriptionMeter: transcriptionMeterFor,
     agent: (name: string) => wired.get(name),
@@ -1812,6 +1823,8 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
     // Where a Skill files (BRAIN-SKILL-TARGET): the brain its settings name, else the personal brain
     // of the person the run is for. An agent that already files into a second brain keeps doing so
     // (BRAIN-MIGRATION). The run must be able to write there, now and again right before the push.
+    // v2: whether a recording is filed is asked of the vault, not of a checkout.
+    ...(ctx.recapVault ? { unpublished: (name: string, recs: recapFloor.Recording[], floorMs: number, journal?: recapFloor.Journal) => ctx.recapVault!.unpublished(recapVaultSetting(name), recs, floorMs, journal) } : {}),
     skillBrain: brainsSys
       ? {
           store: brainsSys.store,
@@ -2202,6 +2215,13 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
     publish: async (name, user, p) => {
       const v = voiceCreds.get(name);
       if (!v) throw new Error("this agent has no second brain to file into");
+      if (ctx.recapVault) {
+        // v2: Tonoman Cloud serves the vault; the worker runs no git.
+        return ctx.recapVault.publish(
+          recapVaultSetting(name),
+          { rec: p.rec, recap: p.recap as unknown as recapFloor.Recap, transcript: p.transcript, journal: v.journal, candidates: p.candidates, by: p.by, timezone: v.timezone, owner: user },
+        );
+      }
       const out = await publishRecap(deps as unknown as Parameters<typeof publishRecap>[0], v, name, user, "meeting-recap", {
         rec: p.rec,
         recap: p.recap as unknown as recapFloor.Recap,
