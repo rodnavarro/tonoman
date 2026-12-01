@@ -2304,6 +2304,8 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
   // In-channel commands. They read and write the same maps the status footer uses, so what
   // `!status` reports is exactly what the footer would have shown.
   const commandDeps: cmds.CommandDeps = {
+    // A v2 worker keeps no login: Tonoman Cloud does, and a person connects in the Hub (commands.ts, HUB_CONNECT_TEXT).
+    ...(ctx.turnConnections ? { connectInHub: cmds.HUB_CONNECT_TEXT } : {}),
     // Straight off the roster this worker already holds, rather than a call back to the registry.
     // The roster IS the worker's view of an agent, and answering from anything else would let
     // `!connections` disagree with what the flow is actually using — which is precisely the
