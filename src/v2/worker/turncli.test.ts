@@ -49,6 +49,21 @@ describe("createTurnCli: the command is installed once, from the one CLI source"
     expect(await install()).toBe(bin);
     expect((await fs.stat(path.join(dir, "tonoman-cli.cjs"))).mtimeMs).toBe(mtime);
   });
+  it.skipIf(!posix)("the folders and files are readable and runnable by every user even when the worker's umask is strict (Linux only: Windows has no such modes)", async () => {
+    // A strict umask makes every new folder 700 and every new file 600. Without the chmod of installCli a turn's own user could not run `tonoman`.
+    const old = process.umask(0o077);
+    try {
+      const dir = path.join(tmp, "strict", "tools");
+      const bin = await createTurnCli(dir)();
+      const mode = async (p: string) => (await fs.stat(p)).mode & 0o777;
+      expect(await mode(dir)).toBe(0o755); // the folder that holds both: others must be able to walk through it
+      expect(await mode(bin)).toBe(0o755);
+      expect(await mode(path.join(dir, "tonoman-cli.cjs"))).toBe(0o644); // read by others, written by the owner only
+      expect(await mode(path.join(bin, "tonoman"))).toBe(0o755);
+    } finally {
+      process.umask(old);
+    }
+  });
   it.skipIf(!posix)("the installed command really calls Tonoman Cloud with the turn token", async () => {
     const seen: { url?: string; auth?: string }[] = [];
     const cloud = createServer((req, res) => {
