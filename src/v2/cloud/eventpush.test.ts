@@ -255,27 +255,30 @@ describe("a reply reaches Cloud while the long poll is waiting", () => {
   it("a transaction that is stuck for good does not stop the chat for ever: after the hold limit the held rows are sent (and the log says so); a rolled-back writer leaves nothing to wait for", async () => {
     const stuck = await t.pool.connect();
     try {
+      await turnEnded("wearly", "before the stuck one"); // finished before the stuck transaction began: not "past" it
       await stuck.query("BEGIN");
       await stuck.query("INSERT INTO work (id, kind, pool_id, ref_id, state) VALUES ('wst','turn','p1','hub:echo:acct','running')");
       await stuck.query("INSERT INTO run_event (work_id, seq, kind, body) VALUES ('wst',1,'reply','{\"op\":\"send\",\"id\":\"1\",\"text\":\"never committed\"}')");
       await turnEnded("wafter", "after the stuck one");
       const sent: string[] = [];
-      const client = { events: async (_a: string, item: string) => void sent.push(item) };
+      let early = 0;
+      const client = { events: async (_a: string, item: string) => { if (item === "wearly" && early++ === 0) throw new Error("Cloud is down"); sent.push(item); } }; // wearly fails once: it is still unsent when the stuck row is let through
       const warnings: string[] = [];
-      await pushEvents(t.pool, "p1", client as never, { maxHoldMs: 60_000, warn: (s) => warnings.push(s) });
-      expect(sent).toEqual([]); // held
+      await expect(pushEvents(t.pool, "p1", client as never, { maxHoldMs: 60_000, warn: (s) => warnings.push(s) })).rejects.toThrow(/Cloud is down/);
+      expect(sent).toEqual([]); // wearly failed, and the rows after the open transaction are held
       expect(warnings).toEqual([]); // waiting is not a warning
       await new Promise((r) => setTimeout(r, 500));
       await pushEvents(t.pool, "p1", client as never, { maxHoldMs: 300, warn: (s) => warnings.push(s) }); // held for longer than the limit: sent
-      expect(sent).toEqual(["wafter"]);
+      expect(sent).toEqual(["wearly", "wafter"]); // two rows go in this push
       expect(warnings).toHaveLength(1); // never silent: it names the transaction id that is still open
+      expect(warnings[0]).toMatch(/; 1 event\(s\) sent;/); // the count is the rows sent PAST the open transaction (wafter): ONE of the two, not all rows of the push
       expect(warnings[0]).toMatch(/WARNING events pushed past an open transaction \(id \d+\)/);
       const open = (await stuck.query("SELECT pg_current_xact_id()::text AS x")).rows[0].x as string;
       expect(warnings[0]).toContain(`(id ${open})`);
       await stuck.query("ROLLBACK");
       await turnEnded("wnext", "next");
       await pushEvents(t.pool, "p1", client as never, { maxHoldMs: 60_000 });
-      expect(sent).toEqual(["wafter", "wnext"]);
+      expect(sent).toEqual(["wearly", "wafter", "wnext"]);
     } finally {
       await stuck.query("ROLLBACK").catch(() => {});
       stuck.release();
