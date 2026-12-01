@@ -79,15 +79,17 @@ describe("the worker's tools in a v2 turn", () => {
     const { answers, reqs } = await turn([skill("meeting-recap")], c.api, [{ group: "plaud", command: "logins" }]);
     expect(reqs[0].cli?.env.TONOMAN_LOCAL_TOOLS).toBe("plaud,calendar,meeting-recap");
     expect(answers).toEqual([{ status: 200, text: "mine (your own)\nTeam Plaud (shared)" }]);
-    // The first call is the context note's vault list (once per turn, the same token); the second is the tool's own.
-    expect(c.seen).toEqual([{ method: "GET", url: "/v1/turn/vaults", auth: `Bearer ${TOKEN}` }, { method: "GET", url: "/v1/turn/connections?kind=plaud", auth: `Bearer ${TOKEN}` }]);
+    // The context note asks once for the vault list and once for each kind of account (the same token); the tool's own `plaud logins` is the second plaud call.
+    const urls = c.seen.map((s) => s.url).sort();
+    expect(urls).toEqual(["/v1/turn/connections?kind=google", "/v1/turn/connections?kind=ics", "/v1/turn/connections?kind=plaud", "/v1/turn/connections?kind=plaud", "/v1/turn/vaults"]);
+    expect(c.seen.every((s) => s.auth === `Bearer ${TOKEN}`)).toBe(true);
   });
   it("a group the agent's skills do not bring is refused by the server (403), even for a valid token of that turn", async () => {
     const c = await fakeCloud();
     const { answers, reqs } = await turn([skill("agenda-brief")], c.api, [{ group: "plaud", command: "logins" }, { group: "calendar", command: "list" }]);
     expect(reqs[0].cli?.env.TONOMAN_LOCAL_TOOLS).toBe("calendar");
     expect(answers[0].status).toBe(403);
-    expect(c.seen.every((s) => !s.url.includes("plaud"))).toBe(true);
+    expect(c.seen.filter((s) => s.url.includes("kind=plaud"))).toHaveLength(1); // the context note's own question only: the refused tool made none
   });
   it("web fetch: an agent granted `web-fetch` has the web group, and the page is opened by the worker's own guarded fetch (a private address is refused: 422); an agent not granted it has 403", async () => {
     const c = await fakeCloud();

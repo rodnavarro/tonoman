@@ -203,8 +203,8 @@ export interface TurnDeps {
   /** v2: which of these recordings are not filed yet, asked of the vault. Absent in v1 (a checkout answers, `recap.unpublished`). */
   unpublished?(agent: string, recs: recap.Recording[], floorMs: number, journal?: recap.Journal): Promise<recap.Recording[]>;
   /** v2: files a recap into the vault (one commit through Tonoman Cloud). Absent in v1, which files with git. A failure throws a `ToolFailure`. */
-  /** v2: the vaults block of the context note, asked of Cloud for this turn (the speaker's own reach). Absent in v1, where the note names a checkout. */
-  vaultNote?(secondbrainIds: string[]): Promise<string>;
+  /** v2: the whole context note of the turn (name, zone, accounts, skills, vaults), made from Cloud's answers for this turn. Absent in v1, where the note is made at the sync. */
+  turnNote?(cfg: AgentConfig): Promise<string>;
   publishToVault?(agent: string, filing: import("../brains/skillpublish").RecapFiling): Promise<{ published: boolean; path: string; route: string }>;
   skillBrain?: {
     target(agent: string, user: string | undefined, skill: string): Promise<SkillBrainTarget | { error: string } | undefined>;
@@ -1108,7 +1108,7 @@ async function oneTurn(deps: TurnDeps, input: TurnInput, sink?: CaptureSink): Pr
     if (!found) throw new Error(`worker: no agent "${input.agent}" in the roster`);
     const { conn, run } = found;
     // v2: the vaults block of the note is asked of Cloud now, with this turn's token, and awaited where the note is joined, so it runs beside the rest of the turn's preparation.
-    const vaultNote = deps.vaultNote ? deps.vaultNote((found.cfg.secondbrain ?? []).map((s) => s.id)) : undefined;
+    const turnNote = deps.turnNote ? deps.turnNote(found.cfg) : undefined;
 
     // The turn's own answer: the one reply a channel like Teams streams (contracts.ts Connector.reply).
     // A tried turn posts nowhere: its reply keeps what it is given (CONVO-TRY-NOTHING-POSTED).
@@ -1390,7 +1390,7 @@ async function oneTurn(deps: TurnDeps, input: TurnInput, sink?: CaptureSink): Pr
     }
     const parts = [
       found.context ?? "",
-      (await vaultNote) ?? "",
+      (await turnNote) ?? "",
       brainTurn ? guidanceFor(provider, receipts, cloudTools, { search: webSearch, fetch: webFetch }, repo.notes) : "",
       input.afterInterruption
         ? "(your previous answer was interrupted by a new message; continue from what the user now says)"

@@ -54,14 +54,26 @@ afterEach(async () => {
 });
 
 /** Runs the turns given ({user}) at the same time, and gives back the prompt each one reached the harness with. Cloud answers by the token's user. */
-async function turns(users: string[], answerFor: (user: string) => { status: number; body: unknown }): Promise<{ prompts: Record<string, string>; calls: { user: string; auth: string }[] }> {
+const accountCalls: { kind: string; user: string }[] = [];
+async function turns(users: string[], answerFor: (user: string) => { status: number; body: unknown }, accountsFor: (user: string, kind: string) => { status: number; body: unknown } = () => ({ status: 200, body: { connections: [] } })): Promise<{ prompts: Record<string, string>; calls: { user: string; auth: string }[] }> {
+  accountCalls.length = 0;
   const calls: { user: string; auth: string }[] = [];
   cloud = createServer((req, res) => {
-    if ((req.url ?? "") === "/v1/turn/vaults") {
+    const url = req.url ?? "";
+    if (url === "/v1/turn/vaults") {
       const auth = String(req.headers.authorization);
       const user = users.find((u) => auth === `Bearer ${tokenOf(u)}`) ?? "?";
       calls.push({ user, auth });
       const a = answerFor(user);
+      res.writeHead(a.status, { "content-type": "application/json" });
+      return res.end(JSON.stringify(a.body));
+    }
+    const m = /^\/v1\/turn\/connections\?kind=(\w+)$/.exec(url);
+    if (m) {
+      const auth = String(req.headers.authorization);
+      const user = users.find((u) => auth === `Bearer ${tokenOf(u)}`) ?? "?";
+      accountCalls.push({ kind: m[1]!, user });
+      const a = accountsFor(user, m[1]!);
       res.writeHead(a.status, { "content-type": "application/json" });
       return res.end(JSON.stringify(a.body));
     }
@@ -110,5 +122,24 @@ describe("the vaults block in a v2 turn, through the real runtime", () => {
     expect(prompts.UANA).toMatch(/could not be read for this turn/);
     expect(prompts.UANA).toMatch(/hello UANA/);
     expect(prompts.UANA).not.toMatch(/10\.0\.0\.9/);
+  });
+  it("the rest of the note, through the real runtime: two speakers get their own accounts lines, the agent's name and the skills; a kind that fails is said, never 'none connected'", async () => {
+    const accounts = (u: string, kind: string) =>
+      kind === "plaud" ? { status: 200, body: { connections: [{ kind: "plaud", alias: "u-" + u, label: u === "UANA" ? "Ana's Plaud" : "Ben's Plaud", scope: "mine", status: "connected" }] } }
+      : kind === "google" ? { status: 500, body: {} }
+      : { status: 200, body: { connections: [] } };
+    const { prompts } = await turns(["UANA", "UBOB"], () => ({ status: 200, body: { vaults: [] } }), accounts);
+    expect(prompts.UANA).toContain("Ana's Plaud");
+    expect(prompts.UANA).not.toContain("Ben's Plaud");
+    expect(prompts.UBOB).toContain("Ben's Plaud");
+    expect(prompts.UBOB).not.toContain("Ana's Plaud");
+    for (const p of [prompts.UANA, prompts.UBOB]) {
+      expect(p).toMatch(/Your name is ana/);
+      expect(p).toMatch(/accounts of kind google could not be read for this turn/);
+      expect(p).not.toMatch(/no outside accounts connected/);
+    }
+    expect(accountCalls.filter((c) => c.user === "UANA").map((c) => c.kind).sort()).toEqual(["google", "ics", "plaud"]);
+    expect(accountCalls.filter((c) => c.user === "UBOB")).toHaveLength(3);
+    expect(accountCalls.some((c) => c.user === "?")).toBe(false);
   });
 });
