@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { Context } from "@temporalio/activity";
-import { makeActivities, accountsOf, accountFor, accountsFromUsers, loginAlertText, speakerContext, type TurnDeps, type VoiceConfig } from "./activities";
+import { guidanceFor, makeActivities, accountsOf, accountFor, accountsFromUsers, loginAlertText, speakerContext, type TurnDeps, type VoiceConfig } from "./activities";
 import * as recap from "./recap";
 import { isAuthError } from "../authflow";
 import { meetingRecap } from "./skills/meeting-recap";
@@ -482,5 +482,18 @@ describe("processRecording on a v2 worker: the recap goes into the vault, git do
     } finally {
       vi.restoreAllMocks();
     }
+  });
+});
+
+describe("guidanceFor: what every v2 turn is told about `tonoman` (it is added to the prompt of each turn)", () => {
+  // Measured 2026-12-02 (characters; tokens are about a quarter of them, 1.3 to 1.4 per word): 1.6 KB (296 words) with the plain command, 1.8 KB with web fetch, 3.1 KB (577 words) with Receipts on as well.
+  it("stays small: at most 2 KB for a plain agent, at most 4 KB with Receipts, web fetch and a tool of the tenant", () => {
+    expect(guidanceFor("claude").length).toBeLessThanOrEqual(2000);
+    expect(guidanceFor("claude", undefined, [], { search: true, fetch: true }).length).toBeLessThanOrEqual(2200);
+    expect(guidanceFor("claude", { entities: ["A LLC", "B Inc"] }, [], { search: true, fetch: true }).length).toBeLessThanOrEqual(4000);
+  });
+  it("names the syntax of web fetch only when it is granted", () => {
+    expect(guidanceFor("claude", undefined, [], { search: true, fetch: true })).toContain("tonoman web fetch <address>");
+    expect(guidanceFor("claude", undefined, [], { search: true, fetch: false })).not.toContain("tonoman web fetch");
   });
 });
