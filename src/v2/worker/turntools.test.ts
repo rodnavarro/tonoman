@@ -79,7 +79,8 @@ describe("the worker's tools in a v2 turn", () => {
     const { answers, reqs } = await turn([skill("meeting-recap")], c.api, [{ group: "plaud", command: "logins" }]);
     expect(reqs[0].cli?.env.TONOMAN_LOCAL_TOOLS).toBe("plaud,calendar,meeting-recap");
     expect(answers).toEqual([{ status: 200, text: "mine (your own)\nTeam Plaud (shared)" }]);
-    expect(c.seen).toEqual([{ method: "GET", url: "/v1/turn/connections?kind=plaud", auth: `Bearer ${TOKEN}` }]);
+    // The first call is the context note's vault list (once per turn, the same token); the second is the tool's own.
+    expect(c.seen).toEqual([{ method: "GET", url: "/v1/turn/vaults", auth: `Bearer ${TOKEN}` }, { method: "GET", url: "/v1/turn/connections?kind=plaud", auth: `Bearer ${TOKEN}` }]);
   });
   it("a group the agent's skills do not bring is refused by the server (403), even for a valid token of that turn", async () => {
     const c = await fakeCloud();
