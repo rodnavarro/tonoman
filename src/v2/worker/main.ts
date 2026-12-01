@@ -88,7 +88,8 @@ export async function runWorkerV2(env: NodeJS.ProcessEnv = process.env): Promise
   const dropped = dropAwsCredentials(process.env);
   if (dropped.length) process.stderr.write(`worker: removed ${dropped.join(", ")} from its environment\n`);
 
-  const slots = Math.max(1, Number(env.TONOMAN_WORKER_SLOTS ?? 2) || 2);
+  // At least 2: a recap run holds one poller while it waits for its turn, and the turn needs another (a worker with one poller would wait for itself).
+  const slots = Math.max(2, Number(env.TONOMAN_WORKER_SLOTS ?? 2) || 2);
   const turnUserUid = (env.TONOMAN_TURN_USERS ?? "").toLowerCase() === "on" ? Number(env.TONOMAN_JOB_UID ?? 20000) : undefined;
   const ac = new AbortController();
   process.once("SIGTERM", () => ac.abort());

@@ -72,7 +72,7 @@ import { registryClient } from "../brains/registry";
 import { adoProvisioner } from "../brains/ado";
 import type { Audience } from "../brains/delivery";
 import * as recapFloor from "./recap";
-import { recordingKey } from "./recordingkey";
+import { itemKeyOf, recordingKey } from "./recordingkey";
 import { skillRunStart } from "./skillstart";
 import { withAuthRaceRetry } from "./authrace";
 import { describe as describeVoice, voiceSettings, vocabularyFor } from "./flowcfg";
@@ -2246,8 +2246,8 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       if (!out.ok) throw new Error(out.error);
       return out;
     },
-    closeRun: (name, instance, id, summary) =>
-      deps.skillRun.close(name, meetingRecap.name, recordingKey(id), "done", undefined, { summary }, instance === meetingRecap.name ? undefined : instance),
+    closeRun: (name, instance, id, summary, person) =>
+      deps.skillRun.close(name, meetingRecap.name, itemKeyOf(id, ctx.recapVault ? person : undefined), "done", undefined, { summary }, instance === meetingRecap.name ? undefined : instance),
   });
 
   // Auto-register a Slack person into Tonoman Cloud the moment they connect an integration. The

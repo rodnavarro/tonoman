@@ -103,3 +103,14 @@ describe("budget in the config", () => {
     expect((await t.pool.query("SELECT config FROM agent WHERE id='plain'")).rows[0].config.budget).toBeUndefined();
   });
 });
+
+describe("config: a pool of one slot is said to be unable to finish a recap", () => {
+  it("applyConfig logs it for slots 1 and not for 2", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await applyConfig(t.pool, await readConfig(await write({ pools: [{ name: "one-slot", slots: 1 }, { name: "two-slots", slots: 2 }], agents: [] })), {}, "m");
+    const said = log.mock.calls.map((c) => String(c[0])).filter((s) => /cannot finish/.test(s));
+    log.mockRestore();
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatch(/one-slot/);
+  });
+});

@@ -82,6 +82,22 @@ describe("the claim", () => {
   });
 });
 
+describe("the refresh of a person's own vault", () => {
+  it("Cloud names the owner (payload.user, an account id): the claim's token is for THAT person, whose reach has their own vault (the agent's grants do not)", async () => {
+    await applyItem(t.pool, "p1", item(1, { payload: { vault: "v-person", user: "acct-uuid-1" } }), noTrace);
+    expect((await t.pool.query("SELECT payload FROM work")).rows[0].payload).toEqual({ vault: "v-person", agent: "a1", user: "acct-uuid-1" });
+    const c = await claim();
+    expect(verifyTurnToken(KEY, c.item!.payload.turnToken as string, Math.floor(Date.now() / 1000))).toMatchObject({ agent: "a1", user: "acct-uuid-1" });
+  });
+  it("a user that is not a sane string is not taken (no person: the agent's own reach, as before)", async () => {
+    for (const [n, user] of [[1, 5], [2, ""], [3, "x".repeat(300)], [4, { a: 1 }]] as const) {
+      await t.pool.query("DELETE FROM work");
+      await applyItem(t.pool, "p1", item(n, { payload: { vault: "v-" + n, user } }), noTrace);
+      expect((await t.pool.query("SELECT payload FROM work")).rows[0].payload).toEqual({ vault: "v-" + n, agent: "a1" });
+    }
+  });
+});
+
 describe("the result", () => {
   it("the index the worker worked out is published for the vault of the item, only its known fields, and the token ends", async () => {
     await applyItem(t.pool, "p1", item(1), noTrace);
@@ -125,6 +141,16 @@ describe("the result", () => {
     const d = await claim();
     await finish(d, { vault: "v1", publish: pub({ state: "stale" }), again: "soon" });
     expect((await t.pool.query("SELECT 1 FROM work WHERE state = 'queued'")).rowCount).toBe(0);
+  });
+});
+
+describe("a partial refresh of a person's own vault goes on as that person", () => {
+  it("the next round keeps the owner (user), so it can still reach the vault", async () => {
+    await applyItem(t.pool, "p1", item(1, { payload: { vault: "v-person", user: "acct-uuid-1" } }), noTrace);
+    const c = await claim();
+    await finish(c, { vault: "v-person", publish: pub({ state: "stale" }), again: "soon" });
+    const q = (await t.pool.query("SELECT payload FROM work WHERE state = 'queued' AND kind = 'vault_refresh'")).rows;
+    expect(q[0].payload).toMatchObject({ vault: "v-person", agent: "a1", user: "acct-uuid-1", round: 1 });
   });
 });
 
