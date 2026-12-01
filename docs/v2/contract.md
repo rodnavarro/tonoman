@@ -419,6 +419,16 @@ A budget limits what an agent, and each person of an agent, may use through the 
 - **Why 402:** tested with Claude Code 2.1.332 in Bedrock mode against a fake gateway that answered each status with that body. 402: it fails after 1 s and prints `API Error: 402 <the message>`. 403, 429 and 529: Claude Code retries with growing waits (1, 1, 2, 5, 10, 20, 38 s and more), and had printed nothing after 170 s, so a turn would hang for minutes. Use another status only if you accept that.
 - **Soft:** the amount spent is the sum of the rows written when calls ended, and a sum is used again for up to 5 seconds. Calls that run at the same time can pass a limit together, by the cost of those calls. A failure of the lookup lets the call through. The prices of `TONOMAN_PRICES` (and their uncertainty, see "Usage of a model call") decide what a dollar budget means.
 
+## Codex and the Bedrock route (checked 2026-11-30)
+
+**Codex cannot use the Bedrock route of the gateway as it is.** Checked with Codex CLI 0.172.0 against a fake server that logged each request, with a provider whose `base_url` was `<gateway>/v1/llm/bedrock`:
+- Codex sends `POST <base_url>/responses` with an OpenAI Responses body (`model`, `stream`, `input`, `tools`, `reasoning`, `prompt_cache_key` and more). It retries a failed call five times.
+- The older `wire_api = "chat"` is gone: Codex refuses the config with "`wire_api = "chat"` is no longer supported". So Codex cannot be pointed at a Chat Completions server either.
+- The Bedrock route accepts only Bedrock runtime paths (`/model/<id>/invoke`, `invoke-with-response-stream`, `converse`, `converse-stream`) and signs them with the runtime's AWS credential. `/responses` there is `404 not_found`. The model-server route (`/v1/llm/openai/<name>/...`) forwards only `/audio/transcriptions`, `/chat/completions`, `/embeddings` and `/models`, so `/responses` is not forwarded there either.
+- Codex's own login (`codex login`) is a ChatGPT login and is not a Bedrock credential (`D-LOGIN-IN-CHANNEL`).
+
+So a Codex turn today uses its login, outside the gateway, and has no budget stop and no `gateway_call` row. Making Codex use Bedrock would need a new gateway route that speaks the Responses API and turns it into Bedrock calls (or a Bedrock model that offers an OpenAI-compatible Responses endpoint). That is a new feature with its own decision, and it is not planned. Until then, budgets apply to the `claude-code` harness only.
+
 ## The turn token
 
 A turn reaches Tonoman Cloud's API (the context vaults, connections, Cloud-served tools, transcription) through the `tonoman` command line tool, or through Cloud's own MCP endpoint, which wraps the same API. Both inherit who is calling from the **turn token**. The agent never handles a credential, and the pool credential never enters a turn. A worker keeps no copy of a vault and runs no git: Cloud serves the vault (GitHub is behind it). A skill runs on the worker that has it, and reaches the platform through the API with the same token. (Design; the mint is built first, the rest follows the plan in cloud#408.)
