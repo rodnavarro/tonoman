@@ -276,6 +276,32 @@ CREATE TABLE job_secret (
 CREATE INDEX work_skillrun_key_idx ON work (pool_id, (payload->>'idempotencyKey')) WHERE kind = 'skill_run' AND payload->>'idempotencyKey' IS NOT NULL;
 CREATE INDEX work_skillrun_open_idx ON work (pool_id, (payload->>'agent'), (payload->>'skill')) WHERE kind = 'skill_run' AND state IN ('queued','running');`,
   },
+  {
+    id: "0018_pool_roster_version",
+    sql: `
+-- The version of a pool's roster is ONE counter on the pool row. It goes up by 1 for every change of an agent of the pool, in the SAME transaction as the change (a trigger: every writer of the table is covered, a
+-- rolled-back change leaves it alone). The sum of the agents' counters that it replaces fell when an agent moved to another pool, and could then equal a number a worker held. It starts at that sum, so the
+-- workers keep their 304 until the next change.
+ALTER TABLE pool ADD COLUMN roster_version integer NOT NULL DEFAULT 0;
+UPDATE pool SET roster_version = coalesce((SELECT sum(config_version) FROM agent WHERE agent.pool_id = pool.id), 0);
+CREATE FUNCTION agent_bumps_roster_version() RETURNS trigger AS $fn$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    UPDATE pool SET roster_version = roster_version + 1 WHERE id = OLD.pool_id;
+    RETURN OLD;
+  END IF;
+  IF TG_OP = 'UPDATE' AND NEW IS NOT DISTINCT FROM OLD THEN
+    RETURN NEW;
+  END IF;
+  UPDATE pool SET roster_version = roster_version + 1 WHERE id = NEW.pool_id;
+  IF TG_OP = 'UPDATE' AND OLD.pool_id IS DISTINCT FROM NEW.pool_id THEN
+    UPDATE pool SET roster_version = roster_version + 1 WHERE id = OLD.pool_id;
+  END IF;
+  RETURN NEW;
+END
+$fn$ LANGUAGE plpgsql;
+CREATE TRIGGER agent_roster_version AFTER INSERT OR UPDATE OR DELETE ON agent FOR EACH ROW EXECUTE FUNCTION agent_bumps_roster_version();`,
+  },
 ];
 
 /** Runs the migrations that have not run yet. Safe to call from several processes. */
