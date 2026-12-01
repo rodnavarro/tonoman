@@ -7,7 +7,7 @@
 # This runs them in a throwaway container as root. The checkout is mounted read-only and copied to /work
 # (the host's node_modules are for another system), so nothing is written back to it.
 #
-#   sh scripts/test-linux.sh                       # the Linux-only set (LINUX_SET below)
+#   sh scripts/test-linux.sh                       # the Linux-only set (LINUX_SET in scripts/linux-lane-run.sh)
 #   sh scripts/test-linux.sh src/harness           # a part, by vitest's usual filter
 #   sh scripts/test-linux.sh --all                 # every file (the ones that need the test database fail without it)
 #   npm run test:linux -- src/tonomanctl-v2-ps1    # the same, through npm
@@ -15,11 +15,8 @@
 # The container has network access: `npm ci` installs from the lock file. Nothing else uses it.
 # The image (localhost/tonoman-linux-lane) is built once from scripts/Containerfile.linux-lane; set
 # TONOMAN_LANE_REBUILD=1 to build it again. A report of the run is written to artifacts/linux-lane/report.json.
+# What runs inside is scripts/linux-lane-run.sh, the same file the `linux-lane` workflow runs on a CI runner.
 set -eu
-
-# Files whose Linux-only blocks skip on Windows or Mac, and need no database. One list, here.
-LINUX_SET="src/harness src/v2/worker/turnrunner.test.ts src/v2/worker/job.test.ts src/v2/worker/jobmcp.test.ts src/v2/worker/receiptsfile.test.ts src/tonomanctl src/skills.test.ts src/brains src/receipts"
-if [ "${1:-}" = "--all" ]; then shift; set -- "$@"; elif [ "$#" -eq 0 ]; then set -- $LINUX_SET; fi
 
 IMAGE="${TONOMAN_LANE_IMAGE:-localhost/tonoman-linux-lane:1}"
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
@@ -37,7 +34,7 @@ fi
 exec podman run --rm --name tonoman-linux-lane \
   -v "$(winp "$SRC"):/src:ro" \
   -v "$(winp "$OUT"):/out" \
-  -e CI=1 \
+  -e CI=1 -e LANE_OUT=/out \
   "$IMAGE" \
   sh -c '
     set -eu
@@ -49,10 +46,5 @@ exec podman run --rm --name tonoman-linux-lane \
     done
     cd /work
     npm ci --no-audit --no-fund >/tmp/npm-ci.log 2>&1 || { tail -20 /tmp/npm-ci.log; exit 1; }
-    # Proof, in the run itself, that the Linux-only blocks are not being skipped.
-    [ "$(id -u)" = 0 ] || { echo "test:linux: not root in the container: the blocks would skip" >&2; exit 1; }
-    command -v setpriv >/dev/null || { echo "test:linux: no setpriv: the blocks would skip" >&2; exit 1; }
-    command -v pwsh >/dev/null || { echo "test:linux: no pwsh: the PowerShell tests would skip" >&2; exit 1; }
-    ln -s /work/package.json /tmp/symlink-probe 2>/dev/null || { echo "test:linux: symlinks do not work here" >&2; exit 1; }
-    npx vitest run "$@" --reporter=default --reporter=json --outputFile=/out/report.json
+    exec sh scripts/linux-lane-run.sh "$@"
   ' sh "$@"
