@@ -127,6 +127,8 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
   const sessions = new AsyncLocalStorage<{ key: string; resume: boolean }>();
   /** The trace of the turn that is running. */
   const traces = new AsyncLocalStorage<{ rec: EventRecorder; tools: ToolTracker; state: { usage?: TurnUsage } }>();
+  // The connections of a WORK ITEM (a poll or a run of a skill): the item's own turn token and Cloud address are in its harness environment.
+  const itemConnections = createTurnConnections({ connections: createConnections({ apiUrl: () => currentHarnessEnv()?.TONOMAN_API_URL ?? "" }), turnToken: () => currentHarnessEnv()?.TONOMAN_TOKEN });
   let built: Built | undefined;
   let building: Promise<Built> | undefined;
   // The loopback server of the worker's tools: one for the life of this runtime, started by the first turn that needs it, answering with the tools of the roster that was built last.
@@ -301,6 +303,15 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       return (await current()).activities as unknown as Awaited<ReturnType<SkillRuntime["skillActs"]>>;
     },
     startSkillRun: (workflowId, run) => client.startSkillRun(workflowId, run),
+    /** The Plaud login of the work item that runs (voiceoverlay.ts): read from Cloud with the item's own turn token. */
+    async plaudLogin(agent: string, person?: string) {
+      const a = (await current()).wired.get(agent);
+      if (!a || !(a.cfg.connections ?? []).some((c) => c.kind === "plaud")) return undefined;
+      const perPerson = plaudPerPerson(a.cfg.flows?.voice);
+      if (perPerson && !person) return undefined; // the tick of a per-person agent reads no recording
+      const creds = await itemConnections.plaudCreds(agent, perPerson ? { label: "mine", user: person } : { label: "shared" }).catch(() => undefined);
+      return creds ? { perPerson, ...(perPerson ? { user: person } : {}), creds } : ("not_connected" as const);
+    },
     /** The tick of an agent whose Plaud is per person: one poll for each person with a connected login (plaudpersons.ts). Undefined for any other agent. */
     async personPolls(agent: string, input: Record<string, unknown>) {
       const a = (await current()).wired.get(agent);

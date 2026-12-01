@@ -18,6 +18,8 @@ export function lazyTurnRuntime(lazy: () => Promise<Real>, startSkillRun: SkillR
     runTurn: async (i, k) => (await lazy()).runTurn(i, k),
     postNotice: async (i) => (await lazy()).postNotice(i),
     skillActs: async () => (await lazy()).skillActs(),
+    personPolls: async (a, i) => (await lazy()).personPolls?.(a, i),
+    plaudLogin: async (a, p) => (await lazy()).plaudLogin?.(a, p),
     refresh: async () => void (await (await lazy()).refresh?.()),
     startSkillRun,
   };
