@@ -1,7 +1,7 @@
 // A budget is a soft limit for an agent, and for each person of an agent, for a day and for a month (UTC), in dollars or in tokens.
 // It comes from the config of the runtime only. A call that is over it is refused before it goes upstream.
 import { describe, it, expect } from "vitest";
-import { makeBudgetGuard, mergeBudget, parseBudget, periodStart, refusalBody, resetAt, type Budget, type Spent } from "./budget";
+import { makeBudgetGuard, mergeBudget, parseBudget, parseAgentBudgets, withAgentBudgets, periodStart, refusalBody, resetAt, type Budget, type Spent } from "./budget";
 
 describe("parseBudget", () => {
   it("reads limits in dollars (the default) or tokens, for an agent and for a person", () => {
@@ -105,5 +105,29 @@ describe("refusalBody", () => {
   });
   it("does not show the limit or what was spent (they are not for the person)", () => {
     expect(JSON.stringify(refusalBody({ scope: "agent", period: "day", unit: "usd", limit: 12.34, spent: 56.78, resetAt: new Date("2026-11-30T00:00:00Z") }))).not.toMatch(/12\.34|56\.78/);
+  });
+});
+
+describe("TONOMAN_AGENT_BUDGETS: the budget of named agents, set in the runtime's environment (a Cloud agent's config cannot carry one)", () => {
+  it("reads {\"<agent id>\": a budget}; a bad one stops the start with a message that names the agent", () => {
+    expect(parseAgentBudgets('{"test-a":{"unit":"tokens","perAgent":{"day":50}}}', "X")).toEqual({ "test-a": { unit: "tokens", perAgent: { day: 50 } } });
+    expect(parseAgentBudgets(undefined, "X")).toEqual({});
+    for (const bad of ["[]", '"x"', "{", '{"a":{"unit":"euros"}}', '{"":{"unit":"usd"}}', '{"a":[]}']) expect(() => parseAgentBudgets(bad, "X"), bad).toThrow(/X/);
+    expect(() => parseAgentBudgets('{"test-a":{"unit":"euros"}}', "X")).toThrow(/test-a/);
+  });
+  it("a named agent has that budget (it wins over the one in its config); any other agent has what it had, and no default is added", async () => {
+    const base = async (a: string) => (a === "cfg" ? ({ unit: "usd", perAgent: { day: 9 } } as Budget) : undefined);
+    const budgetOf = withAgentBudgets(base, { "test-a": { unit: "tokens", perAgent: { day: 50 } }, cfg: { unit: "tokens", perAgent: { day: 1 } } });
+    expect(await budgetOf("test-a")).toEqual({ unit: "tokens", perAgent: { day: 50 } });
+    expect(await budgetOf("cfg")).toEqual({ unit: "tokens", perAgent: { day: 1 } });
+    expect(await budgetOf("andrion-agent")).toBeUndefined();
+  });
+  it("through the guard: only the named agent is stopped", async () => {
+    const budgetOf = withAgentBudgets(async () => undefined, { "test-a": { unit: "tokens", perAgent: { day: 50 } } });
+    const spent: Spent = { usd: 0, tokens: 1000 };
+    const guard = makeBudgetGuard({ budgetOf, spent: async () => spent });
+    expect(await guard({ agent: "test-a" })).not.toBeNull();
+    expect(await guard({ agent: "andrion-agent" })).toBeNull();
+    expect(await guard({})).toBeNull();
   });
 });

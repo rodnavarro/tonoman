@@ -10,7 +10,7 @@ import { migrate } from "../db/migrations";
 import { createGateway } from "../gateway/gateway";
 import { parseKeys, parseUpstreams } from "../gateway/openai";
 import { parsePrices } from "../gateway/prices";
-import { makeBudgetGuard, parseBudget } from "../gateway/budget";
+import { makeBudgetGuard, parseAgentBudgets, parseBudget, withAgentBudgets } from "../gateway/budget";
 import { budgetOfAgent, purgeOldCalls, recordCalls, spentSince, whoOfWork } from "../gateway/calls";
 import { createApi } from "./server";
 import { VaultIndex } from "../cloud/vaultindex";
@@ -60,7 +60,9 @@ export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void
       : undefined;
     // Budgets: the limits are in the config of each agent and in TONOMAN_BUDGET_DEFAULT (JSON, the same shape). Soft limits (gateway/budget.ts).
     const defaultBudget = env.TONOMAN_BUDGET_DEFAULT ? parseBudget(JSON.parse(env.TONOMAN_BUDGET_DEFAULT), "TONOMAN_BUDGET_DEFAULT") : undefined;
-    const guard = makeBudgetGuard({ budgetOf: budgetOfAgent(db), spent: spentSince(db), defaultBudget });
+    // The budget of named agents only (a test agent): `TONOMAN_AGENT_BUDGETS` = {"<agent id>": a budget}. It adds no default for any other agent.
+    const agentBudgets = parseAgentBudgets(env.TONOMAN_AGENT_BUDGETS, "TONOMAN_AGENT_BUDGETS");
+    const guard = makeBudgetGuard({ budgetOf: withAgentBudgets(budgetOfAgent(db), agentBudgets), spent: spentSince(db), defaultBudget });
     const budgetStatus = env.TONOMAN_BUDGET_STATUS ? Number(env.TONOMAN_BUDGET_STATUS) : undefined;
     if (budgetStatus !== undefined && !(Number.isInteger(budgetStatus) && budgetStatus >= 400 && budgetStatus <= 599)) throw new Error("TONOMAN_BUDGET_STATUS must be an HTTP status from 400 to 599");
     gateway = createGateway({ secret, bedrock, anthropic, openai, record: recordCalls(db), whoOf: whoOfWork(db), guard, budgetStatus, prices: parsePrices(env.TONOMAN_PRICES), log: (l) => process.stderr.write(`${l}\n`) });
