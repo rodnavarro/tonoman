@@ -89,8 +89,8 @@ export class ApiClient {
   }
 
   /** Starts a run of a Skill as its own work item. Throws `AlreadyStarted` when that run is still open. */
-  async startSkillRun(workflowId: string, run: Record<string, unknown>): Promise<void> {
-    const r = await fetch(this.base.replace(/\/+$/, "") + "/v1/skill-runs", { method: "POST", headers: this.headers(), body: JSON.stringify({ workflowId, run }) });
+  async startSkillRun(workflowId: string, run: Record<string, unknown>, parent?: string): Promise<void> {
+    const r = await fetch(this.base.replace(/\/+$/, "") + "/v1/skill-runs", { method: "POST", headers: this.headers(), body: JSON.stringify({ workflowId, run, ...(parent ? { parent } : {}) }) });
     if (r.status === 409) throw new AlreadyStarted();
     if (!r.ok) throw new Error(`runtime-api POST /v1/skill-runs: ${r.status} ${await r.text().catch(() => "")}`);
   }

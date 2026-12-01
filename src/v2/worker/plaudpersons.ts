@@ -41,8 +41,10 @@ export function personRuns(
       continue;
     }
     runs.push({
-      workflowId: `plaud-poll:${input.agent}:${accountId}`,
-      run: { agent: input.agent, skill: "plaud-poll", body: "plaud-poll", user: accountId, input: { agent: input.agent, ...(input.copy ? { copy: input.copy } : {}), person: accountId, notify: chat } },
+      // The copy is in the id, so two recap copies of one agent each get their own run for the same person.
+      workflowId: `plaud-poll:${input.agent}:${input.copy ? input.copy + ":" : ""}${accountId}`,
+      // FLAT: the work item's input is this run, and the poll body reads `person`, `notify` and `agent` from the top of it (a nested `input` made every person run fan out again).
+      run: { agent: input.agent, skill: "plaud-poll", body: "plaud-poll", user: accountId, ...(input.copy ? { copy: input.copy } : {}), person: accountId, notify: chat },
     });
   }
   return { runs, skipped };

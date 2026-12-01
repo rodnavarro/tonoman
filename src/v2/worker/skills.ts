@@ -37,14 +37,15 @@ export interface SkillRuntime {
   /** The activities the bodies call (the same ones v1 calls through Temporal). */
   skillActs(): Promise<SkillEnv["act"]>;
   /** Starts a run as its own item. Throws `AlreadyStarted` when that run is still open. */
-  startSkillRun(workflowId: string, run: Record<string, unknown>): Promise<void>;
+  startSkillRun(workflowId: string, run: Record<string, unknown>, parent?: string): Promise<void>;
   /** For a per-person agent: the poll runs to start, one for each person with a connected Plaud login (plaudpersons.ts). Undefined for any other agent. */
   /** The Plaud login that THIS work item reads, from Tonoman Cloud with the item's own turn token: for the poll or the run of one person (`person`), or the agent's shared login. Undefined: this agent has no Plaud login in the roster, nothing to overlay. `"not_connected"`: it has, but this item's login cannot be had (not connected, or expired). */
   plaudLogin?(agent: string, person?: string): Promise<PlaudOverlay | undefined | "not_connected">;
   personPolls?(agent: string, input: Record<string, unknown>): Promise<{ runs: { workflowId: string; run: Record<string, unknown> }[]; skipped: { accountId: string; why: string }[] } | undefined>;
 }
 
-export function makeSkillEnv(rt: SkillRuntime, act: SkillEnv["act"], signal: AbortSignal, startedAt = Date.now()): SkillEnv {
+/** `parent` is the work item that runs this body: a run it starts names it, and runtime-api works out the depth from it (skillruns.ts). */
+export function makeSkillEnv(rt: SkillRuntime, act: SkillEnv["act"], signal: AbortSignal, startedAt = Date.now(), parent?: string): SkillEnv {
   return {
     act,
     sleep: (d) =>
@@ -54,7 +55,7 @@ export function makeSkillEnv(rt: SkillRuntime, act: SkillEnv["act"], signal: Abo
       }),
     patched: () => true, // v2 has no history that began before a change
     startedAt: () => startedAt,
-    startRun: (workflowId, input) => rt.startSkillRun(workflowId, input as unknown as Record<string, unknown>),
+    startRun: (workflowId, input) => rt.startSkillRun(workflowId, input as unknown as Record<string, unknown>, parent),
     isAlreadyStarted: (e) => e instanceof AlreadyStarted,
     nonRetryable: (message, type) => new SkillFailure(message, type),
     isFailure: (e) => e instanceof SkillFailure,
@@ -76,26 +77,13 @@ export async function runSkillItem(rt: SkillRuntime, item: WorkItem, ctx: Handle
   try {
     // A tick runs for the time it was scheduled, not for the time a busy worker took it (v1: the workflow start).
     const scheduled = p.scheduledAt ? Date.parse(p.scheduledAt) : NaN;
-    // The tick of a per-person agent starts one poll for each person, and does nothing else.
-    if (p.body === "plaud-poll" && rt.personPolls && !(p.input as { person?: unknown } | undefined)?.person) {
+    // The tick of a per-person agent starts one poll for each person, and does nothing else. A poll of ONE person never does this (see `isPersonRun`): it would start the others again, without end.
+    if (p.body === "plaud-poll" && rt.personPolls && !isPersonRun(p)) {
       const agent = String((p.input as { agent?: unknown } | undefined)?.agent ?? (p as { agent?: unknown }).agent ?? "");
-      const plan = agent ? await rt.personPolls(agent, p.input ?? {}) : undefined;
-      if (plan) {
-        const started: string[] = [];
-        const alreadyRunning: string[] = [];
-        for (const r of plan.runs) {
-          try {
-            await rt.startSkillRun(r.workflowId, r.run);
-            started.push(String(r.run.user));
-          } catch (e) {
-            if (!(e instanceof AlreadyStarted)) throw e;
-            alreadyRunning.push(String(r.run.user));
-          }
-        }
-        return { state: "done", result: { started, alreadyRunning, skipped: plan.skipped } };
-      }
+      const out = agent ? await fanOut(rt, agent, p.input ?? {}, item.id, tickOf(scheduled)) : undefined;
+      if (out) return { state: "done", result: out };
     }
-    const env = makeSkillEnv(rt, await rt.skillActs(), ctx.signal, Number.isFinite(scheduled) ? scheduled : Date.now());
+    const env = makeSkillEnv(rt, await rt.skillActs(), ctx.signal, Number.isFinite(scheduled) ? scheduled : Date.now(), item.id);
     // The bodies take their own input types. The schedule or the starter made the input.
     // A skill reaches Cloud's API with the token of this work item: the harness runs it starts get the two variables (turn token, see turnTokenEnv).
     await withHarnessEnv(turnTokenEnv(p), async () => {
@@ -105,7 +93,29 @@ export async function runSkillItem(rt: SkillRuntime, item: WorkItem, ctx: Handle
       // A tick reads the login only when a recap copy is due (a tick of an agenda-only minute makes no Cloud call).
       // The answer is kept: the body asks the same question and must not run a second time.
       let dueAnswer: ReturnType<SkillEnv["act"]["skillsDue"]> | undefined;
-      const tickEnv: SkillEnv = p.body === "skills-tick" ? { ...env, act: { ...env.act, skillsDue: (i) => (dueAnswer ??= env.act.skillsDue(i)) } } : env;
+      // On the tick of a per-person agent the recap copies are not polled inline (there is no person here, so no login): the poll of each person is started, and only the agenda stays in the tick.
+      const tickEnv: SkillEnv =
+        p.body === "skills-tick"
+          ? {
+              ...env,
+              act: {
+                ...env.act,
+                skillsDue: (i) =>
+                  (dueAnswer ??= (async () => {
+                    const due = await env.act.skillsDue(i);
+                    if (!rt.personPolls || !due.recaps.length || !agentOf(p, inp)) return due;
+                    let perPerson = false;
+                    for (const copy of due.recaps) {
+                      const out = await fanOut(rt, agentOf(p, inp), { ...(copy !== "meeting-recap" ? { copy } : {}), notify: due.notify }, item.id, tickOf(scheduled));
+                      if (!out) break;
+                      perPerson = true;
+                    }
+                    if (!perPerson) return due;
+                    return { ...due, recaps: [] };
+                  })()),
+              },
+            }
+          : env;
       const tickDue = p.body === "skills-tick" && agentOf(p, inp) ? (await tickEnv.act.skillsDue({ agent: agentOf(p, inp), at: env.startedAt() })).recaps.length > 0 : false;
       const plaudItem = p.body === "plaud-poll" || tickDue || (p.body === "run-skill" && (inp.skill === "meeting-recap" || typeof inp.user === "string"));
       const agent = agentOf(p, inp);
@@ -120,6 +130,35 @@ export async function runSkillItem(rt: SkillRuntime, item: WorkItem, ctx: Handle
     if (ctx.signal.aborted) return { state: "cancelled" };
     return { state: "failed", error: `harness_error: ${(e as Error).message.slice(0, 500)}` };
   }
+}
+
+/** The minute of a tick, the part of the key that says which tick it was. */
+function tickOf(scheduledMs: number): string {
+  return new Date(Math.floor((Number.isFinite(scheduledMs) ? scheduledMs : Date.now()) / 60_000) * 60_000).toISOString().slice(0, 16);
+}
+
+/** A poll of ONE person: its input holds `person` (the account), or its id is a person's (`plaud-poll:<agent>:[<copy>:]<account>`). It must never start the polls of the others. */
+function isPersonRun(p: { input?: Record<string, unknown>; workflowId?: unknown }): boolean {
+  return (typeof p.input?.person === "string" && p.input.person.length > 0) || (typeof p.workflowId === "string" && p.workflowId.startsWith("plaud-poll:"));
+}
+
+/** Starts the poll of each person of a per-person agent. Undefined when the agent is not one. A run that is still open is left alone (and said). */
+async function fanOut(rt: SkillRuntime, agent: string, input: Record<string, unknown>, parent: string, tick: string): Promise<{ started: string[]; alreadyRunning: string[]; skipped: { accountId: string; why: string }[] } | undefined> {
+  const plan = await rt.personPolls?.(agent, input);
+  if (!plan) return undefined;
+  const started: string[] = [];
+  const alreadyRunning: string[] = [];
+  for (const r of plan.runs) {
+    try {
+      // The key is (agent, skill, person, copy, tick): the same tick never starts the same person twice, whatever the state of the first run.
+      await rt.startSkillRun(r.workflowId, { ...r.run, idempotencyKey: `${agent}:plaud-poll:${String(r.run.user)}:${String(r.run.copy ?? "")}:${tick}` }, parent);
+      started.push(String(r.run.user));
+    } catch (e) {
+      if (!(e instanceof AlreadyStarted)) throw e;
+      alreadyRunning.push(String(r.run.user));
+    }
+  }
+  return { started, alreadyRunning, skipped: plan.skipped };
 }
 
 function agentOf(p: { body?: string }, inp: { agent?: unknown }): string {

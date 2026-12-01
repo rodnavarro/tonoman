@@ -101,7 +101,7 @@ export async function runWorkerV2(env: NodeJS.ProcessEnv = process.env): Promise
   // The turn runtime is made at the first turn, so a worker that only runs jobs never loads the v1 turn code.
   let made: Promise<TurnRuntime & SkillRuntime> | undefined;
   const lazy = (): Promise<TurnRuntime & SkillRuntime> => (made ??= import("./runtime").then((m) => m.createTurnRuntime(client, ac.signal, (l) => process.stderr.write(`worker: ${l}\n`), { inference, servesLogins: gatewayServesLogins(inference, env) })));
-  const turns = lazyTurnRuntime(lazy, (w, r) => client.startSkillRun(w, r));
+  const turns = lazyTurnRuntime(lazy, (w, r, parent) => client.startSkillRun(w, r, parent));
   // A worker whose agents only have scheduled Skills gets no message, so it looks at the roster itself.
   const stopRefresh = startRosterRefresh({ client, runtime: lazy, intervalMs: refreshIntervalMs(env), log: (l) => process.stderr.write(`worker: ${l}
 `) });

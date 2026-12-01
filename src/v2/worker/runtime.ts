@@ -307,7 +307,7 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     async skillActs() {
       return (await current()).activities as unknown as Awaited<ReturnType<SkillRuntime["skillActs"]>>;
     },
-    startSkillRun: (workflowId, run) => client.startSkillRun(workflowId, run),
+    startSkillRun: (workflowId, run, parent) => client.startSkillRun(workflowId, run, parent),
     /** The Plaud login of the work item that runs (voiceoverlay.ts): read from Cloud with the item's own turn token. */
     async plaudLogin(agent: string, person?: string) {
       const a = (await current()).wired.get(agent);
