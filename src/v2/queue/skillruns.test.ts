@@ -105,3 +105,32 @@ describe("(c) cap of open runs of one skill of one agent", () => {
     log.mockRestore();
   });
 });
+
+describe("(c) under a race", () => {
+  it("120 starts at the same time: at most 50 get in (the count and the insert are one step for one agent and skill)", async () => {
+    const r = await Promise.all(
+      Array.from({ length: 120 }, (_, i) =>
+        startSkillRun(t.pool, { poolId: "p1", workflowId: "r" + i, run: run() }).then(
+          (ok) => (ok ? "in" : "dup"),
+          (e) => (e instanceof SkillRunRefused ? e.code : "error"),
+        ),
+      ),
+    );
+    expect(r.filter((x) => x === "in")).toHaveLength(MAX_OPEN_RUNS);
+    expect(r.filter((x) => x === "too_many")).toHaveLength(120 - MAX_OPEN_RUNS);
+    expect((await t.pool.query("SELECT count(*)::int AS n FROM work WHERE state = 'queued'")).rows[0].n).toBe(MAX_OPEN_RUNS);
+  });
+  it("another agent is not held up by that lock or that cap", async () => {
+    const r = await Promise.all([...Array.from({ length: 60 }, (_, i) => startSkillRun(t.pool, { poolId: "p1", workflowId: "a" + i, run: run() }).catch(() => false)), startSkillRun(t.pool, { poolId: "p1", workflowId: "z", run: { ...run(), agent: "g-other" } })]);
+    expect(r[60]).toBe(true);
+  });
+});
+
+describe("the lookups have indexes (migration 0017)", () => {
+  it("the idempotency key and the open-run count each have a partial index on skill runs", async () => {
+    const idx = (await t.pool.query("SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'work'")).rows.map((r) => r.indexdef as string).join("
+");
+    expect(idx).toMatch(/idempotencyKey/);
+    expect(idx).toMatch(/'agent'.*'skill'|agent.*skill/s);
+  });
+});

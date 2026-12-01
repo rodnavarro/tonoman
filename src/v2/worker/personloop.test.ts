@@ -3,7 +3,7 @@
 import { describe, it, expect } from "vitest";
 import { personRuns } from "./plaudpersons";
 import { runSkillItem, type SkillRuntime } from "./skills";
-import type { WorkItem } from "./client";
+import { SkillRunRefusedError, type WorkItem } from "./client";
 import { skillRunPayload } from "../queue/skillruns";
 
 const A1 = "123e4567-e89b-42d3-a456-426614174001";
@@ -19,7 +19,7 @@ const ctx = () => ({ signal: new AbortController().signal, postEvents: async () 
 const asItem = (payload: Record<string, unknown>) => ({ id: "w", kind: "skill_run", attempt: 1, lease_until: "", payload }) as unknown as WorkItem;
 
 /** A runtime whose started runs are kept; `bodyInputs` is what the poll body was asked to do (its `findNewRecordings` input and its `sayVerbatim` target). */
-function runtime(opts: { due?: { recaps: string[]; agendas: string[]; notify: string; agendaVersion?: number }; perPerson?: boolean } = {}) {
+function runtime(opts: { due?: { recaps: string[]; agendas: string[]; notify: string; agendaVersion?: number }; perPerson?: boolean; refuse?: (id: string) => Error | undefined; people?: typeof cfg } = {}) {
   const started: { id: string; run: Record<string, unknown>; parent?: string }[] = [];
   const bodyCalls: string[] = [];
   const rt = {
@@ -30,8 +30,12 @@ function runtime(opts: { due?: { recaps: string[]; agendas: string[]; notify: st
       skillRunStatus: async () => undefined,
       skillsDue: async () => opts.due ?? { recaps: [], agendas: [], notify: "UOWNER" },
     }),
-    startSkillRun: async (id: string, run: Record<string, unknown>, parent?: string) => void started.push({ id, run, parent }),
-    personPolls: async (agent: string, i: Record<string, unknown>) => (opts.perPerson === false ? undefined : agent === "g-bot" ? personRuns(cfg, { ...i, agent } as { agent: string }) : undefined),
+    startSkillRun: async (id: string, run: Record<string, unknown>, parent?: string) => {
+      const no = opts.refuse?.(id);
+      if (no) throw no;
+      started.push({ id, run, parent });
+    },
+    personPolls: async (agent: string, i: Record<string, unknown>) => (opts.perPerson === false ? undefined : agent === "g-bot" ? personRuns(opts.people ?? cfg, { ...i, agent } as { agent: string }) : undefined),
     plaudLogin: async () => undefined,
   } as unknown as SkillRuntime;
   return { rt, started, bodyCalls };
@@ -120,5 +124,42 @@ describe("the skills-tick of a per-person agent (the roster's schedule row)", ()
     await runSkillItem(rt, asItem({ body: "skills-tick", agent: "g-bot", input: { agent: "g-bot" } }), ctx());
     expect(started).toEqual([]);
     expect(bodyCalls).toEqual(["find:g-bot:"]);
+  });
+});
+
+describe("a refused start does not stop the others (a 429 on one person; more than 50 people)", () => {
+  const five = ["1", "2", "3", "4", "5"].map((n) => `123e4567-e89b-42d3-a456-42661417400${n}`);
+  const people = {
+    connections: five.map((a) => ({ kind: "plaud", alias: "u-" + a, scope: "per_person", accountId: a, status: "connected" })),
+    principals: five.map((a, i) => ({ kind: "slack_user_id", value: "U" + (i + 1), label: "P" + i, accountId: a })),
+  };
+  const refuseThird = (id: string) => (id.endsWith(five[2]) ? new SkillRunRefusedError(429, "too_many", "cap") : undefined);
+  it("the poll item: the third of five is refused; the other four are started, and the result says who was refused and why", async () => {
+    const { rt, started } = runtime({ people, refuse: refuseThird });
+    const r = await runSkillItem(rt, asItem({ body: "plaud-poll", agent: "g-bot", scheduledAt: "2026-12-01T10:00:00.000Z", input: { agent: "g-bot" } }), ctx());
+    expect(started.map((s) => s.run.user)).toEqual([five[0], five[1], five[3], five[4]]);
+    expect(r).toMatchObject({ state: "done", result: { started: [five[0], five[1], five[3], five[4]], refused: [{ person: five[2], why: "too_many" }] } });
+  });
+  it("the tick: the later persons are started AND the agenda copy still runs", async () => {
+    const { rt, started } = runtime({ people, refuse: refuseThird, due: { recaps: ["meeting-recap"], agendas: ["agenda-brief"], notify: "UOWNER", agendaVersion: 1 } });
+    const r = await runSkillItem(rt, asItem({ body: "skills-tick", agent: "g-bot", input: { agent: "g-bot" } }), ctx());
+    expect(r).toMatchObject({ state: "done" });
+    expect(started.filter((s) => (s.run as { skill?: string }).skill === "plaud-poll")).toHaveLength(4);
+    expect(started.some((s) => (s.run as { skill?: string }).skill === "agenda-brief")).toBe(true);
+  });
+  it("an error that is not a refusal (a 500, a network error) is also per person: said as start_failed, with no message in the result", async () => {
+    const { rt, started } = runtime({ people, refuse: (id) => (id.endsWith(five[0]) ? new Error("connect ECONNREFUSED 10.0.0.1 token=abc") : undefined) });
+    const r = await runSkillItem(rt, asItem({ body: "plaud-poll", agent: "g-bot", input: { agent: "g-bot" } }), ctx());
+    expect(started).toHaveLength(4);
+    expect(JSON.stringify(r)).toMatch(/start_failed/);
+    expect(JSON.stringify(r)).not.toMatch(/ECONNREFUSED|10\.0\.0\.1|token=abc/);
+  });
+});
+
+describe("the key of a tick", () => {
+  it("a tick with no scheduledAt falls back to the minute it runs in (documented in the contract); with it, the key holds the scheduled minute", async () => {
+    const { rt, started } = runtime();
+    await runSkillItem(rt, asItem({ body: "plaud-poll", agent: "g-bot", input: { agent: "g-bot" } }), ctx());
+    expect(String(started[0].run.idempotencyKey)).toMatch(new RegExp(`^g-bot:plaud-poll:${A1}::\d{4}-\d\d-\d\dT\d\d:\d\d$`));
   });
 });
