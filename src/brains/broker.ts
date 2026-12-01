@@ -19,7 +19,7 @@ import * as path from "node:path";
 import type { BrainRef, BrainStore } from "./store";
 import { seed, seedFiles, safePagePath } from "./store";
 import { brainFailureText, isSetupFault, SETUP_FAULT_TEXT } from "./credential";
-import { cliSource, toolShimSource } from "./cli";
+import { installCli, toolShimSource } from "./cli";
 import { checkReceipt, documentTrouble, planReceipt, reportOf, totals, type FiledOutcome, type Plan } from "../receipts/receipts";
 import { fetchPage } from "../web/fetch";
 
@@ -708,12 +708,9 @@ export function createBroker(o: BrokerOptions) {
       // The `tonoman` command: a folder holding it and nothing else, which is the turn's whole PATH
       // (CLI-ONLY-THIS-COMMAND). The wrapper runs the CLI with an absolute node, so nothing else need
       // be reachable.
-      cliBin = path.join(tools, "bin");
-      await fs.mkdir(cliBin, { recursive: true });
-      cliPath = path.join(tools, "tonoman-cli.cjs");
-      await fs.writeFile(cliPath, cliSource, { mode: 0o644 });
-      if (o.toolsDir) for (const p of [cliBin, shimPath, cliPath]) await fs.chmod(p, p === cliBin ? 0o755 : 0o644);
-      await fs.writeFile(path.join(cliBin, "tonoman"), `#!/bin/sh\nexec ${JSON.stringify(o.node ?? process.execPath)} ${JSON.stringify(cliPath)} "$@"\n`, { mode: 0o755 });
+      // `installCli` writes the script and the folder that holds `tonoman` alone (the v2 worker calls the same function).
+      ({ binDir: cliBin, cliPath } = await installCli(tools, o.node ?? process.execPath, !!o.toolsDir));
+      if (o.toolsDir) await fs.chmod(shimPath, 0o644);
     },
     get url() {
       return baseUrl;
