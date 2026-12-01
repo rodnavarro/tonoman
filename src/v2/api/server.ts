@@ -83,7 +83,7 @@ export interface ApiOptions {
   gateway?: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<boolean>;
   /** The pool's turn key (64 hex characters). With it, a claimed turn or skill run carries a turn token (turntoken.ts). Without it, none. */
   turnKey?: string;
-  /** The turn key and Cloud pool id that enrolment stored for each pool (cloud/turnkeys.ts). `turnKey` above, when set, is an override of the key only. */
+  /** The turn key and Cloud pool id that enrolment stored for each pool (cloud/turnkeys.ts). `turnKey` above is only for a pool that has no stored key. */
   turnKeys?: { of(poolId: string): Promise<{ key: string; pool: string } | undefined> };
   /** Cloud's API base, sent with a turn token so the harness knows where to call (`TONOMAN_API_URL`). */
   cloudApiUrl?: string;
@@ -181,7 +181,7 @@ export function createApi(opts: ApiOptions): http.Server {
           }
           // A turn or a skill run shows Cloud's API a token for this one work item, this agent and this person (turntoken.ts). Nothing is stored for it.
           const stored = await opts.turnKeys?.of(poolId);
-          const signKey = opts.turnKey ?? stored?.key;
+          const signKey = stored?.key ?? opts.turnKey; // the key of the enrolment wins: a stale environment key cannot break a re-enrolled runtime
           if (signKey && (w.kind === "turn" || w.kind === "skill_run" || w.kind === "vault_refresh")) {
             const p = w.payload as { agent?: string; agentId?: string; user?: string };
             const agent = p.agent ?? p.agentId;

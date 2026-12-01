@@ -73,7 +73,7 @@ export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void
   const registryRefs = env.TONOMAN_CLOUD_URL ? new RegistryRefs(db, { sealKey: env.TONOMAN_SEAL_KEY, cloudUrl: env.TONOMAN_CLOUD_URL, log: (l) => process.stderr.write(`${l}
 `) }) : undefined;
   // Turn tokens: with a turn key and Cloud's address, a turn and a skill run carry a token for Cloud's API. The key and Cloud's pool id come from the enrolment answer (cloud/turnkeys.ts);
-  // `TONOMAN_TURN_KEY` overrides the key (a local stack, or a pool enrolled before the key was stored).
+  // `TONOMAN_TURN_KEY` serves a pool with no stored key (a local stack, or one enrolled before the key was stored).
   const turnKey = env.TONOMAN_TURN_KEY || undefined;
   if (turnKey && !/^[0-9a-f]{64}$/.test(turnKey)) throw new Error("TONOMAN_TURN_KEY must be 64 lowercase hex characters");
   const turnEnds = env.TONOMAN_CLOUD_URL ? new TurnEnds(db, { sealKey: env.TONOMAN_SEAL_KEY, cloudUrl: env.TONOMAN_CLOUD_URL, log: (l) => process.stderr.write(`${l}

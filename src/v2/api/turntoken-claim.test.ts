@@ -94,6 +94,44 @@ describe("a runtime that was enrolled with Cloud: the token names CLOUD's pool a
     expect(verifyTurnToken(derive(claimed.pool), token)).toMatchObject({ pool: CLOUD_POOL, agent: "bot", user: "U1", turn: w.id });
     expect(verifyTurnToken(derive("p1"), token)).toBeNull(); // the key of the runtime's own pool name does not check it
   });
+  it("a new enrolment (the credential row was removed) replaces the old key and the old pool id, never keeps them", async () => {
+    const answers = [{ id: "11111111-1111-4111-8111-111111111111", key: "aa".repeat(32) }, { id: "22222222-2222-4222-8222-222222222222", key: "bb".repeat(32) }];
+    let n = 0;
+    const exchange = async () => ({ credential: `tpc_${n}`, cloudPoolId: answers[n]!.id, turnKey: answers[n++]!.key });
+    await enrolPools(t.pool, "https://cloud.example", [{ name: "p1", cloudEnrolEnv: "ENROL" }], { TONOMAN_SEAL_KEY: SEAL, ENROL: "t" }, "1", exchange);
+    await t.pool.query("DELETE FROM sealed_credential WHERE pool_id = 'p1' AND name = 'cloud'");
+    await enrolPools(t.pool, "https://cloud.example", [{ name: "p1", cloudEnrolEnv: "ENROL" }], { TONOMAN_SEAL_KEY: SEAL, ENROL: "t" }, "1", exchange);
+    expect(await new TurnKeys(t.pool, { sealKey: SEAL }).of("p1")).toEqual({ key: "bb".repeat(32), pool: answers[1]!.id });
+  });
+  it("a key that is not 64 lowercase hex characters is not stored from an answer, and is not used when found stored", async () => {
+    for (const bad of ["xyz", "AA".repeat(32), "aa".repeat(31)]) {
+      await t.pool.query("DELETE FROM sealed_credential WHERE pool_id = 'p1'");
+      await enrolPools(t.pool, "https://cloud.example", [{ name: "p1", cloudEnrolEnv: "ENROL" }], { TONOMAN_SEAL_KEY: SEAL, ENROL: "t" }, "1", async () => ({ credential: "c", cloudPoolId: "33333333-3333-4333-8333-333333333333", turnKey: bad }));
+      expect((await t.pool.query("SELECT 1 FROM sealed_credential WHERE pool_id = 'p1' AND name = 'turn-key'")).rowCount, bad).toBe(0);
+      await t.pool.query("INSERT INTO sealed_credential (pool_id, name, sealed) VALUES ('p1', 'turn-key', $1)", [seal(bad, SEAL)]);
+      expect(await new TurnKeys(t.pool, { sealKey: SEAL }).of("p1"), bad).toBeUndefined();
+    }
+  });
+  it("the stored key of the enrolment wins over TONOMAN_TURN_KEY (a stale environment key cannot break a re-enrolled runtime); the env key serves a pool with none", async () => {
+    const OVERRIDE = "cc".repeat(32);
+    const over = createApi({ db: t.pool, sealKey: SEAL, turnKey: OVERRIDE, turnKeys: new TurnKeys(t.pool, { sealKey: SEAL }), cloudApiUrl: "https://cloud.example.test", extraRoutes: [createJobRoutes(t.pool)] });
+    const b = await listen(over);
+    try {
+      await t.pool.query("INSERT INTO sealed_credential (pool_id, name, sealed) VALUES ('p1', 'turn-key', $1), ('p1', 'cloud-pool', $2)", [seal("dd".repeat(32), SEAL), seal(CLOUD_POOL, SEAL)]);
+      await message(b);
+      const w = await claim(b);
+      expect(verifyTurnToken("dd".repeat(32), String(w.payload.turnToken))).toMatchObject({ pool: CLOUD_POOL });
+      expect(verifyTurnToken(OVERRIDE, String(w.payload.turnToken))).toBeNull();
+      await t.pool.query("DELETE FROM sealed_credential WHERE pool_id = 'p1'");
+      await t.pool.query("DELETE FROM work");
+      await t.pool.query("DELETE FROM conversation");
+      await message(b);
+      expect(verifyTurnToken(OVERRIDE, String((await claim(b)).payload.turnToken))).toMatchObject({ pool: "p1" });
+    } finally {
+      over.closeAllConnections();
+      over.close();
+    }
+  });
   it("a pool that was not enrolled with a key gets no token, and a pool whose enrolment answer had no Cloud pool id signs with its own pool name", async () => {
     await message(apiBase);
     expect(String((await claim(apiBase)).payload.turnToken ?? "")).toBe("");

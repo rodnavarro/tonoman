@@ -362,7 +362,7 @@ export async function enrolPools(
     if ((await db.query("SELECT 1 FROM sealed_credential WHERE pool_id = $1 AND name = 'cloud'", [p.name])).rowCount) continue;
     const answer = await exchange(cloudUrl, token, version);
     const a = typeof answer === "string" ? { credential: answer } : answer;
-    const put = (name: string, value: string) => db.query("INSERT INTO sealed_credential (pool_id, name, sealed) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", [p.name, name, seal(value, env.TONOMAN_SEAL_KEY)]);
+    const put = (name: string, value: string) => db.query("INSERT INTO sealed_credential (pool_id, name, sealed) VALUES ($1, $2, $3) ON CONFLICT (pool_id, name) DO UPDATE SET sealed = EXCLUDED.sealed", [p.name, name, seal(value, env.TONOMAN_SEAL_KEY)]);
     // The turn key and Cloud's pool id first: the credential row is what says "enrolled", so a failure here is tried again at the next start.
     if (a.turnKey && /^[0-9a-f]{64}$/.test(a.turnKey)) await put(TURN_KEY_NAME, a.turnKey);
     if (a.cloudPoolId) await put(CLOUD_POOL_NAME, a.cloudPoolId);
