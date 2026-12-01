@@ -78,8 +78,19 @@ describe("the loopback server of the tools of a turn", () => {
     const other = token({ turn: "w2" });
     t.grant(other, ["plaud"]);
     expect((await post(t.url, "/web/fetch", { token: other })).status).toBe(403); // an agent without web fetch
-    for (const p of ["/web/other", "/web", "/web/fetch/x", "/plaud/list", "/receipts/file"]) expect((await post(t.url, p, { token: tk })).status, p).toBe(404);
+    for (const p of ["/web/other", "/web", "/web/fetch/x", "/plaud/list", "/receipts", "/receipts/other", "/receipts/totals/x"]) expect((await post(t.url, p, { token: tk })).status, p).toBe(404);
     expect(calls).toHaveLength(1);
+  });
+  it("`POST /receipts/totals` and `/receipts/file` are the receipts tool (group receipts), with the same grants", async () => {
+    const t = await start();
+    const tk = token();
+    t.grant(tk, ["receipts"]);
+    expect(await post(t.url, "/receipts/totals", { token: tk, body: "{}" })).toEqual({ status: 200, text: "ok receipts totals" });
+    expect((await post(t.url, "/receipts/file", { token: tk })).status).toBe(200);
+    const other = token({ turn: "w3" });
+    t.grant(other, ["web"]);
+    expect((await post(t.url, "/receipts/totals", { token: other })).status).toBe(403);
+    expect(calls.map((c) => c.group + "/" + c.command)).toEqual(["receipts/totals", "receipts/file"]);
   });
   it("a token that was never granted, one that is released, one that is past its expiry, and a request with no token get 401, and reach nothing", async () => {
     const t = await start();

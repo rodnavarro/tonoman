@@ -10,6 +10,7 @@ import { runTurnItem } from "./turns";
 import type { RosterRow } from "./rosterrow";
 import type { ApiClient, WorkItem } from "./client";
 import { mintTurnToken } from "../turntoken";
+import { startFakeVault } from "./fakevault";
 
 vi.setConfig({ testTimeout: 30_000 });
 let cloud: Server | undefined;
@@ -21,7 +22,7 @@ afterEach(() => {
 });
 
 const TOKEN = mintTurnToken("0123456789abcdef".repeat(4), { pool: "p1", agent: "g-ana", user: "UANA", turn: "w1", iat: 1_000_000, exp: Math.floor(Date.now() / 1000) + 600 });
-const skill = (name: string) => ({ id: name + "-id", name, instance: name, since: "2026-01-01T00:00:00.000Z", config: {}, source: null, version: 1, bindings: {}, requires: [], scheduleEnabled: false });
+const skill = (name: string, config: Record<string, unknown> = {}) => ({ id: name + "-id", name, instance: name, since: "2026-01-01T00:00:00.000Z", config, source: null, version: 1, bindings: {}, requires: [], scheduleEnabled: false });
 const row = (skills: unknown[], extra: Record<string, unknown> = {}) =>
   ({ id: "g-ana", source: "cloud", config: { guid: "g-ana", name: "ana", channel: "slack", skills, ...extra, principals: [{ kind: "slack_user_id", value: "UANA", label: "Ana" }], botTokenRef: "registry:bot", appTokenRef: "registry:app" }, resolved: { botToken: "xoxb-test", appToken: "xapp-test" } }) as unknown as RosterRow;
 
@@ -51,7 +52,7 @@ async function turn(skills: unknown[], api: string, calls: { group: string; comm
         answers.push({ status: -1, text: "no local url" });
         continue;
       }
-      const path = c.group === "web" ? "/web/fetch" : `/tool/${c.group}/${c.command}`;
+      const path = c.group === "web" ? "/web/fetch" : c.group === "receipts" ? `/receipts/${c.command}` : `/tool/${c.group}/${c.command}`;
       const r = await fetch(`${e.TONOMAN_LOCAL_URL}${path}`, { method: "POST", headers: { authorization: `Bearer ${e.TONOMAN_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify(c.body ?? {}) });
       answers.push({ status: r.status, text: await r.text() });
     }
@@ -96,6 +97,22 @@ describe("the worker's tools in a v2 turn", () => {
     expect(none.answers[0].status).toBe(-1); // no group at all: the command is not even told where the server is
     const other = await turn([skill("agenda-brief")], c.api, [{ group: "web", command: "fetch" }], { tools: ["web-search"] });
     expect(other.answers[0].status).toBe(403); // has a server for its calendar, but not for the web
+  });
+  it("receipts: an agent with the Receipts skill has the receipts group, and `receipts totals` reads the ledger from the vault through Cloud with the turn token", async () => {
+    const vault = await startFakeVault("v-fin");
+    try {
+      const year = String(new Date().getFullYear());
+      vault.files[`${year}/spreadsheet/deductions_ledger.csv`] = { text: ["status,category,amount", "filed,Meals,12.50", ""].join(String.fromCharCode(10)), revision: "r1" };
+      const { answers, reqs } = await turn([skill("receipts", { brain: "v-fin" })], vault.url, [{ group: "receipts", command: "totals" }]);
+      expect(reqs[0].cli?.env.TONOMAN_LOCAL_TOOLS).toBe("receipts");
+      expect(answers[0].status).toBe(200);
+      expect(answers[0].text).toContain(`${year}: 1 entries, $12.50`);
+      expect(vault.seen.every((s) => s.auth === `Bearer ${TOKEN}`)).toBe(true);
+      const none = await turn([skill("agenda-brief")], vault.url, [{ group: "receipts", command: "totals" }]);
+      expect(none.answers[0].status).toBe(403);
+    } finally {
+      await vault.close();
+    }
   });
   it("an agent with no skill that brings a tool has no server address in its command, and the shell is still `tonoman`", async () => {
     const c = await fakeCloud();
