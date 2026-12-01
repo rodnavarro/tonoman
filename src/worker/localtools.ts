@@ -371,7 +371,8 @@ export function localTools(deps: LocalToolDeps) {
 
       const id = String(body.id ?? "").trim();
       if (!id) return { status: 400, text: "Which recording? --id <id>, from tonoman plaud list." };
-      const key = `${name}:${login.label}:${id}`;
+      // The person is in the key: on a per-person agent every person's own login is called "mine", and a transcript is never another person's.
+      const key = `${name}:${login.user ?? ""}:${login.label}:${id}`;
       let got = made.get(key);
       if (!got) {
         const rec = (await deps.listRecordings(creds, 50)).find((r) => r.id === id);

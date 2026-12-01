@@ -86,7 +86,7 @@ describe("a recap is checked before it is filed", () => {
 
 describe("the tools, answered", () => {
   const rec = { id: "R-1", title: "Launch sync", startTime: Date.parse("2026-10-06T10:00:00Z"), duration: 30 * 60000, stamp: "2026-10-06-1000" };
-  const made = () => {
+  const made = (extra: Record<string, unknown> = {}) => {
     const calls = { transcribed: 0, published: [] as unknown[], closed: [] as unknown[] };
     const deps = {
       agentByGuid: (g: string) => (g === "g-1" ? { name: "Rex", cfg: cfg([recap("meeting-recap", { mode: "each_person", credentials: [OWN] }, { mode: "credentials", credentials: [WORK] })]) } : undefined),
@@ -106,8 +106,22 @@ describe("the tools, answered", () => {
       },
       closeRun: async (...a: unknown[]) => void calls.closed.push(a),
     };
-    return { call: localTools(deps as never), calls };
+    return { call: localTools({ ...deps, ...extra } as never), calls };
   };
+
+  it("a transcript is never another person's: two people with a login called \"mine\" and one recording id each get a transcript made through their own login", async () => {
+    const asked: string[] = [];
+    const { call } = made({
+      voice: () => ({ creds: { tokenJson: "" }, accounts: [{ user: "UANA", creds: { tokenJson: "", cliUser: "UANA" } }, { user: "UBEN", creds: { tokenJson: "", cliUser: "UBEN" } }], floorMs: 0, calendarPadMinutes: 30 }),
+      transcribe: async (_n: string, _c: unknown, _r: unknown, user: string | undefined) => (asked.push(String(user)), { text: `words of ${user}`, seconds: 1, by: ["groq"] }),
+    });
+    const a = await call("g-1", "UANA", "plaud", "transcript", { id: "R-1" });
+    const b = await call("g-1", "UBEN", "plaud", "transcript", { id: "R-1" });
+    expect(a.text).toContain("words of UANA");
+    expect(b.text).toContain("words of UBEN");
+    expect(b.text).not.toContain("UANA");
+    expect(asked).toEqual(["UANA", "UBEN"]);
+  });
 
   it("TOOL-CALLED-BY-LABEL a transcript is read through your own login and kept for the filing a moment later", async () => {
     const { call, calls } = made();
