@@ -61,11 +61,11 @@ Owner: whoever has a loopback book stack (QA's broad pass, or an integration slo
 
 ## Still git on a v2 worker (after the recap went to the vault)
 
-Owner: engine. Plan: a next feature, not in the first pass. The recap TOOL (`meeting-recap file`) and the poll's "which recordings are new" use Cloud's vault routes (contract, "The recap in the vault"). Three paths still use git, listed so nobody is surprised:
+Owner: engine. Plan: a next feature, not in the first pass. The recap TOOL (`meeting-recap file`) and the poll's "which recordings are new" use Cloud's vault routes (contract, "The recap in the vault"). Of three paths that used git, two now file into the vault when the worker has the vault client (`deps.publishToVault`, set from `ctx.recapVault`; branch `feat/v2-no-git`, tests in `activities.test.ts` and `capability-plane.test.ts`):
 
-1. The older in-process recap path (`recap.publish` into the agent's second-brain checkout, `activities.ts`). Plan: remove it from v2 or move it onto `recapvault`.
-2. The capability plane's `publishRecap` fallback (`capability-plane.ts`): used when a Skill process files. Plan: the same vault client.
-3. The second-brain mirror itself: the voice flow is still wired from the agent's second-brain source (checkout, `brain at ...` in the log), and the agent, agenda and journal flows read it. Plan: serve those reads from the vault, then drop the mirror and the need of a second-brain source for the voice flow.
+1. DONE: the older in-process recap path (`processRecording` in `activities.ts`).
+2. DONE: the capability plane's `publishRecap` fallback (`capability-plane.ts`). A skill's own brain target (`skillBrain`) still goes first; it is a v1 feature.
+3. STILL GIT: The second-brain mirror itself: the voice flow is still wired from the agent's second-brain source (checkout, `brain at ...` in the log), and the agent, agenda and journal flows read it. Plan: serve those reads from the vault, then drop the mirror and the need of a second-brain source for the voice flow.
 
 **Gap to decide with the hub:** the roster carries no vault grants, so a v2 recap agent with no writable vault is only found at the filing (class `write_refused`). If the roster carried the agent's vault grants (names only), the voice flow could say "needs a vault" at the start. Owner: engine with hub.
 

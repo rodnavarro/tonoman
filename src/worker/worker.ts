@@ -1827,6 +1827,7 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
     // of the person the run is for. An agent that already files into a second brain keeps doing so
     // (BRAIN-MIGRATION). The run must be able to write there, now and again right before the push.
     // v2: whether a recording is filed is asked of the vault, not of a checkout.
+    ...(ctx.recapVault ? { publishToVault: (name: string, filing: import("../brains/skillpublish").RecapFiling) => ctx.recapVault!.publish(recapVaultSetting(name), filing) } : {}),
     ...(ctx.recapVault ? { unpublished: (name: string, recs: recapFloor.Recording[], floorMs: number, journal?: recapFloor.Journal) => ctx.recapVault!.unpublished(recapVaultSetting(name), recs, floorMs, journal) } : {}),
     skillBrain: brainsSys
       ? {

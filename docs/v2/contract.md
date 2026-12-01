@@ -462,7 +462,7 @@ Tonoman Cloud serves the vault (decision of Cloud #408): the v2 worker runs **no
 - **Which recordings are new** is asked of the vault too (`unpublished`): a recording is filed when a page of the journal folder (or `Meetings/`), one or two levels down, starts with its stamp and its front matter says it is this recording. A vault that cannot be read is an error, never "nothing is filed" (that would transcribe every recording again).
 - v1 is unchanged: it still files through its brain store or its checkout.
 - **The voice flow needs no second-brain source on v2.** The vault is chosen when the recap is filed, because the roster carries no vault grants. An agent with no vault the person may write fails at the filing, by class (`write_refused`), and the agent says so; the flow does not say "needs a vault" up front. (Open: whether the roster should carry the agent's vault grants, names only, so the flow can say it at the start. To decide with the hub.)
-- **Still on git in a v2 worker (listed, not moved here):** the recap that the older in-process path writes (`recap.publish` into the agent's second-brain checkout, `activities.ts`), the capability plane's `publishRecap` fallback, and the worker's second-brain mirror itself (the voice flow log says `brain at <checkout>`). The recap TOOL does not use them on v2 when the worker has the vault client.
+- **Still on git in a v2 worker (listed, not moved here):** the worker's second-brain mirror itself (the in-process recap path and the capability plane's `publishRecap` fallback file into the vault when the worker has the vault client) (the voice flow log says `brain at <checkout>`). The recap TOOL does not use them on v2 when the worker has the vault client.
 
 ## Per-person polls (Plaud)
 

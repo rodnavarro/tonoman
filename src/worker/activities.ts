@@ -202,6 +202,8 @@ export interface TurnDeps {
    *  as it always has (BRAIN-MIGRATION); an error = the run cannot file, and says which brain and why. */
   /** v2: which of these recordings are not filed yet, asked of the vault. Absent in v1 (a checkout answers, `recap.unpublished`). */
   unpublished?(agent: string, recs: recap.Recording[], floorMs: number, journal?: recap.Journal): Promise<recap.Recording[]>;
+  /** v2: files a recap into the vault (one commit through Tonoman Cloud). Absent in v1, which files with git. A failure throws a `ToolFailure`. */
+  publishToVault?(agent: string, filing: import("../brains/skillpublish").RecapFiling): Promise<{ published: boolean; path: string; route: string }>;
   skillBrain?: {
     target(agent: string, user: string | undefined, skill: string): Promise<SkillBrainTarget | { error: string } | undefined>;
     store: Pick<BrainStore, "read" | "writeFiles">;
@@ -834,7 +836,9 @@ export function makeActivities(deps: TurnDeps) {
         route,
         summary.meeting || summary.highlights?.[0] || summary.summary,
       );
-      const published = await recap.publish(v.brainDir, rec, summary, text, v.pushUrl, v.journal, candidates, by, v.timezone, input.user);
+      const published = deps.publishToVault
+        ? (await deps.publishToVault(input.agent, { rec, recap: summary, transcript: text, journal: v.journal, candidates, by, timezone: v.timezone, owner: input.user })).published
+        : await recap.publish(v.brainDir, rec, summary, text, v.pushUrl, v.journal, candidates, by, v.timezone, input.user);
       console.log(
         `recap: ${rec.title} ${published ? "published" : "already present"} at ${where.page}` +
           (route ? ` (route ${route}${summary.route && summary.route !== route ? `, model said "${summary.route}"` : ""})` : "") +
