@@ -224,6 +224,8 @@ async function create(db: Pool, poolId: string, body: unknown, o: ViewOptions): 
   const jobId = randomUUID();
   const workId = randomUUID();
   const payload = {
+    // The agent the job runs as. The gateway names the agent of a model call from this field, so the job's calls are counted for it and its budget applies.
+    agent: b.agent,
     prompt: buildPrompt({ agentInstructions: cfg.instructions ?? "", instructions: b.instructions as string | undefined, input: b.input, resultSchema: b.resultSchema as object }),
     resultSchema: b.resultSchema,
     model: cfg.model ?? undefined,
