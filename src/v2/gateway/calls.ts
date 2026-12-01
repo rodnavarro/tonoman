@@ -36,11 +36,12 @@ export function whoOfWork(db: Pool): (workId: string) => Promise<{ agent?: strin
 export function spentSince(db: Pool): (q: { agent: string; user?: string; since: Date }) => Promise<Spent> {
   return async ({ agent, user, since }) => {
     const r = await db.query(
-      `SELECT COALESCE(sum(cost_usd), 0)::float8 AS usd, COALESCE(sum(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)), 0)::float8 AS tokens
+      `SELECT COALESCE(sum(cost_usd), 0)::float8 AS usd, COALESCE(sum(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)), 0)::float8 AS tokens,
+              count(*) FILTER (WHERE price_unknown)::int AS unpriced
          FROM gateway_call WHERE agent_id = $1 AND at >= $2 AND upstream IN ('bedrock', 'anthropic') AND ($3::text IS NULL OR user_id = $3)`,
       [agent, since, user ?? null],
     );
-    return { usd: Number(r.rows[0].usd), tokens: Number(r.rows[0].tokens) };
+    return { usd: Number(r.rows[0].usd), tokens: Number(r.rows[0].tokens), unpriced: Number(r.rows[0].unpriced) };
   };
 }
 

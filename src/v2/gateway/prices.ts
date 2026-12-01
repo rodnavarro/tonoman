@@ -52,15 +52,27 @@ function round(n: number): number {
 const REGIONAL_PROFILE = /^(us|eu|apac|au|jp|ca)\./;
 const REGIONAL_PREMIUM = 1.1;
 
-/** The price of a model: the longest name of the table that is in the model id. An id with a region, a vendor and a version (`us.anthropic.claude-haiku-4-5-20251001-v1:0`) works, and a regional profile costs 10 percent more. */
+/** What may follow the name of a model in an id: nothing, a date (`-20251001`), a version (`-v1`, `-v1:0`), or `:` or `@` and a suffix of the platform. Anything else (`-6`, `-fast`, `-1m`) is another model. */
+const AFTER_NAME = /^(-\d{8})?(-v\d+)?([:@][A-Za-z0-9._-]*)?$/;
+
+/** Whether `name` is in the model id on both boundaries: the id starts there or the character before is `.` or `/`, and what follows is allowed. */
+function namedIn(model: string, name: string): boolean {
+  for (let i = model.indexOf(name); i !== -1; i = model.indexOf(name, i + 1)) {
+    const before = i === 0 ? "" : model[i - 1]!;
+    if ((before === "" || before === "." || before === "/") && AFTER_NAME.test(model.slice(i + name.length))) return true;
+  }
+  return false;
+}
+
+/** The price of a model: the longest name of the table that is in the model id, on a boundary (`claude-opus-5-6` is not Opus 5; a model with no price here is counted at the ceiling by the gateway). An id with a region, a vendor and a version (`us.anthropic.claude-haiku-4-5-20251001-v1:0`) works, and a regional profile costs 10 percent more. */
 export function priceFor(table: PriceTable, model: string | undefined): Price | undefined {
   if (!model) return undefined;
   let best: string | undefined;
-  for (const name of Object.keys(table)) if (model.includes(name) && (!best || name.length > best.length)) best = name;
+  for (const name of Object.keys(table)) if (namedIn(model, name) && (!best || name.length > best.length)) best = name;
   if (!best) return undefined;
   const p = table[best]!;
   // The premium is Anthropic's for the built-in prices only: a price that an operator set (`TONOMAN_PRICES`) is used as it is.
-  if (!REGIONAL_PROFILE.test(model) || p !== DEFAULT_PRICES[best]) return p;
+  if (!REGIONAL_PROFILE.test(model.slice(model.lastIndexOf("/") + 1)) || p !== DEFAULT_PRICES[best]) return p;
   const up = (n: number) => round(n * REGIONAL_PREMIUM);
   return {
     input: up(p.input), output: up(p.output), cacheRead: up(p.cacheRead), cacheWrite: up(p.cacheWrite),

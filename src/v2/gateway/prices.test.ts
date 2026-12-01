@@ -69,6 +69,35 @@ describe("the regional premium of Bedrock", () => {
   });
 });
 
+describe("the match of a model id is on a boundary (a name is not a prefix of another model)", () => {
+  const input = (id: string) => priceFor(DEFAULT_PRICES, id)?.input;
+  it("after the name only the end, a date (-8 digits), a version (-v1, -v1:0), a : or an @ may follow", () => {
+    for (const id of ["claude-opus-5-5", "claude-opus-5-5-20261101", "anthropic.claude-opus-5-5-20261101-v1:0", "claude-opus-5-5-v1:0", "claude-opus-5-5:0", "claude-opus-5-5@20261101", "us.anthropic.claude-opus-5-5-v1:0"]) expect(input(id), id).toBeDefined();
+    expect(input("claude-opus-5-5-20261101")).toBe(4);
+    expect(input("claude-opus-5-20260901")).toBe(5);
+  });
+  it("another model, a variant or a speed is NOT priced as the model it starts with: claude-opus-5-6, claude-opus-5-5-fast, claude-haiku-5, claude-3-5-sonnet, claude-sonnet-4-6-1m", () => {
+    for (const id of ["claude-opus-5-6", "claude-opus-5-5-fast", "claude-opus-5-5-fast-20261101", "claude-haiku-5", "claude-3-5-sonnet-20241022", "claude-sonnet-4-6-1m", "claude-opus-5-5x", "claude-opus-5-55", "claude-opus-5-12345678x"]) expect(priceFor(DEFAULT_PRICES, id), id).toBeUndefined();
+  });
+  it("a name inside a longer word is not a match: what comes before must be the start, a dot or a slash", () => {
+    expect(input("xclaude-opus-5")).toBeUndefined();
+    expect(input("my-claude-opus-5")).toBeUndefined();
+    expect(input("anthropic/claude-opus-5")).toBe(5);
+    expect(input("anthropic.claude-opus-5")).toBe(5);
+  });
+  it("the longest valid name wins, and a shorter name that is only valid by accident does not (opus 5 inside opus 5.5 with a date)", () => {
+    expect(input("claude-opus-5-5-20261101")).toBe(4);
+    expect(input("claude-sonnet-5-5-v1:0")).toBe(2);
+    expect(input("claude-sonnet-5-v1:0")).toBe(2);
+  });
+  it("the regional prefix is the first part of the id: a model that merely CONTAINS us. (focus., status., bonus.) is not raised", () => {
+    const base = DEFAULT_PRICES["claude-sonnet-4-6"]!;
+    for (const id of ["focus.anthropic.claude-sonnet-4-6-v1:0", "status.claude-sonnet-4-6", "bonus.us.anthropic.claude-sonnet-4-6-v1:0", "usa.anthropic.claude-sonnet-4-6-v1:0", "x.us.claude-sonnet-4-6"]) expect(priceFor(DEFAULT_PRICES, id), id).toEqual(base);
+    expect(priceFor(DEFAULT_PRICES, "us.anthropic.claude-sonnet-4-6-v1:0")?.input).toBe(3.3);
+    expect(priceFor(DEFAULT_PRICES, "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-sonnet-4-6-v1:0")?.input).toBe(3.3); // the profile id after the last slash
+  });
+});
+
 describe("ceilingPrice: what a model with no price is counted at", () => {
   it("each of the four prices is the highest of the table (the long-prompt prices too), so an unknown model is never cheaper than a known one", () => {
     expect(ceilingPrice(DEFAULT_PRICES)).toEqual({ input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 });
