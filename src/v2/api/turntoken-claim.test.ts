@@ -65,6 +65,22 @@ describe("a turn that is claimed", () => {
     expect(w.payload.cloudApiUrl).toBe("https://cloud.example.test");
   });
 
+  it("a skill run started for a person (a per-person Plaud poll: user is their Hub account uuid, or a chat id) carries that person in its token; one started with no person is the agent's own reach (user \"-\")", async () => {
+    const uuid = "123e4567-e89b-42d3-a456-426614174000";
+    const start = async (workflowId: string, run: Record<string, unknown>) => {
+      const r = await fetch(base + "/v1/skill-runs", { method: "POST", headers: W, body: JSON.stringify({ workflowId, run: { agent: "bot", skill: "meeting-recap", ...run } }) });
+      expect(r.status).toBe(202);
+      const w = await claim(base);
+      await t.pool.query("UPDATE work SET state = 'done' WHERE id = $1", [w.id]);
+      return verifyTurnToken(KEY, String(w.payload.turnToken))!;
+    };
+    expect((await start("skill:bot:a", { user: uuid })).user).toBe(uuid);
+    expect((await start("skill:bot:b", { user: "U1" })).user).toBe("U1");
+    expect((await start("skill:bot:c", {})).user).toBe("-");
+    expect((await start("skill:bot:d", { user: 42 })).user).toBe("-"); // not a string: not a person
+    expect((await start("skill:bot:e", { user: "x".repeat(300) })).user).toBe("-"); // not an id
+  });
+
   it("is bound to its own work item: the token of one turn does not name another", async () => {
     await message(base);
     const a = await claim(base);
