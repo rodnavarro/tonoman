@@ -3,6 +3,7 @@
 // that file and nowhere else: not in an event, a log, the prompt or the result.
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { promises as fs } from "node:fs";
+import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { TurnEvent, TurnRequest, TurnRunner } from "../../core/contracts";
@@ -23,6 +24,8 @@ const fake = (f: (req: TurnRequest, signal?: AbortSignal) => AsyncIterable<TurnE
 const deps = (r: TurnRunner, seen?: (o: unknown) => void) => ({
   inference: "bedrock" as const,
   apiUrl: "http://api:8080/",
+  // every name resolves to an ordinary address: no test here asks the real DNS
+  lookup: async () => [{ address: "93.184.216.34" }],
   makeRunner: (_env: Record<string, string>, o?: unknown) => (seen?.(o), r),
 });
 const done = (text = "{}"): TurnEvent => ({ kind: "done", final: text, usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0 } }) as TurnEvent;
@@ -44,8 +47,9 @@ describe("a job with MCP servers", () => {
     expect(path.dirname(seen!.req.mcpConfigFile!)).toBe(seen!.req.cwd); // in the run's own folder
     expect(JSON.parse(seen!.file)).toEqual({
       mcpServers: {
-        crm: { type: "http", url: "https://crm.example.test/mcp", headers: { Authorization: SECRET } },
-        docs: { type: "http", url: "http://localhost:9000/mcp", headers: { "X-Api-Key": "SECRET-KEY-abcdef" } },
+        // the harness is given the worker's local proxy, which connects to the address that was checked (mcppin.test.ts)
+        crm: { type: "http", url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/[\w-]+\/crm\/mcp$/), headers: { Authorization: SECRET } },
+        docs: { type: "http", url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/[\w-]+\/docs\/mcp$/), headers: { "X-Api-Key": "SECRET-KEY-abcdef" } },
       },
     });
     if (posix) {
@@ -159,6 +163,35 @@ describe("a job with MCP servers", () => {
     expect(started).toBe(false);
     // and an ordinary address goes on to run
     await expect(runHarnessJob({ ...deps(r), lookup: async () => [{ address: "93.184.216.34" }] }, "j", payload, new AbortController().signal)).resolves.toBeDefined();
+  });
+
+  it("a name that does not resolve fails the job (it no longer passes to the harness), naming the server only; nothing is started", async () => {
+    let started = false;
+    const r = fake(async function* () { started = true; yield done(); });
+    const lookup = async (host: string) => {
+      if (host === "crm.example.test") throw Object.assign(new Error("getaddrinfo ENOTFOUND " + host), { code: "ENOTFOUND" });
+      return [{ address: "93.184.216.34" }];
+    };
+    const e = await runHarnessJob({ ...deps(r), lookup }, "j", payload, new AbortController().signal).catch((x) => x);
+    expect(e).toBeInstanceOf(HarnessFailure);
+    expect(e.code).toBe("mcp_server_unreachable");
+    expect(e.message).toContain('"crm"');
+    for (const s of ["example.test", "SECRET", "ENOTFOUND"]) expect(e.message).not.toContain(s);
+    expect(started).toBe(false);
+  });
+
+  it("the proxy that the harness uses is stopped when the run ends, however it ends", async () => {
+    const urls: string[] = [];
+    const ok = fake(async function* (req) { urls.push(JSON.parse(await fs.readFile(req.mcpConfigFile!, "utf8")).mcpServers.crm.url); yield done(); });
+    const bad = fake(async function* (req) { urls.push(JSON.parse(await fs.readFile(req.mcpConfigFile!, "utf8")).mcpServers.crm.url); throw new Error("harness crashed"); });
+    await runHarnessJob(deps(ok), "j", payload, new AbortController().signal);
+    await runHarnessJob(deps(bad), "j", payload, new AbortController().signal).catch(() => {});
+    expect(urls).toHaveLength(2);
+    for (const u of urls) {
+      const port = Number(new URL(u).port);
+      const open = await new Promise<boolean>((res) => { const s = net.connect(port, "127.0.0.1"); s.on("connect", () => (s.destroy(), res(true))); s.on("error", () => res(false)); });
+      expect(open, u).toBe(false);
+    }
   });
 
   it("a job whose servers cannot be put safely is refused, with a plain message and no value in it", async () => {

@@ -10,7 +10,8 @@ import { asUser, asTheUser, removeAsUser, type TurnUser } from "../../harness/la
 import { harnessEnvFor, type Inference } from "./harnessenv";
 import type { EventRecorder } from "./events";
 import { VAULT_TMP_PREFIX } from "./vaultstore";
-import { validateMcpServers, resolvedProblems, type McpHttpServer } from "../mcpservers";
+import { validateMcpServers, type McpHttpServer } from "../mcpservers";
+import { pinMcpServers, type PinnedServers } from "./mcppin";
 
 export interface JobPayload {
   /** The whole prompt: the agent's instructions, the request's, the input and the schema. */
@@ -90,13 +91,11 @@ export async function runHarnessJob(deps: JobDeps, id: string, p: JobPayload, si
     const checked = validateMcpServers(p.mcpServers, { allowedHttpHosts: p.mcpAllowedHosts });
     if (!checked.ok) throw new HarnessFailure("harness_error", `the MCP servers of this job are not valid: ${checked.error}`);
     servers = checked.servers;
-    // A name that points at a metadata or link-local address is refused now, before any file is written or the harness started (cloud#429).
-    const bad = await resolvedProblems(servers, deps.lookup);
-    if (bad.length) throw new HarnessFailure("mcp_server_unreachable", new McpServerUnavailable(bad).message);
   }
   const runner = (deps.makeRunner ?? defaultRunner(deps.inference))(env, servers.length ? { mcpServers: true } : undefined);
   const user = deps.turnUserUid !== undefined ? await asUser(deps.turnUserUid) : undefined;
   const ws = await workspace(id, user);
+  let pins: PinnedServers | undefined;
 
   const timeoutMs = Math.min(900, Math.max(1, p.timeoutSeconds ?? 300)) * 1000;
   const timer = AbortSignal.timeout(timeoutMs);
@@ -107,8 +106,16 @@ export async function runHarnessJob(deps: JobDeps, id: string, p: JobPayload, si
     // The configuration file of the servers: in this run's own folder (which only the worker's user can open), mode 600, never on a command line. It goes with the folder.
     let mcpFile: string | undefined;
     if (servers.length) {
+      // Each name is resolved ONCE here (a name that does not resolve, or has a metadata or link-local address, ends the job now, before the file is written or the harness
+      // started) and the harness is given a local proxy that connects to the address that was checked, so it cannot be moved by a second answer of DNS (cloud#429, #448).
+      try {
+        pins = await pinMcpServers(servers, deps.lookup);
+      } catch (e) {
+        if (e instanceof McpServerUnavailable) throw new HarnessFailure("mcp_server_unreachable", e.message);
+        throw e;
+      }
       mcpFile = path.join(ws.dir, "mcp.json");
-      const config = { mcpServers: Object.fromEntries(servers.map((s) => [s.name, { type: "http", url: s.url, headers: s.headers }])) };
+      const config = { mcpServers: Object.fromEntries(pins.servers.map((s) => [s.name, { type: "http", url: s.url, headers: s.headers }])) };
       await fs.writeFile(mcpFile, JSON.stringify(config), { mode: 0o600, flag: "wx" });
     }
     const request = mcpFile
@@ -135,6 +142,7 @@ export async function runHarnessJob(deps: JobDeps, id: string, p: JobPayload, si
     if (!done) throw new HarnessFailure("harness_error", "the harness ended with no result");
     return { text: done.final ?? "", usage: done.usage };
   } finally {
+    await pins?.close();
     await ws.remove();
   }
 }
