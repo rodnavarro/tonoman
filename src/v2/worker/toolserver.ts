@@ -8,6 +8,7 @@
 // from the work item. The server listens on 127.0.0.1 only. It holds no credential: a tool reaches Tonoman Cloud with the turn token the call carried (`currentTurnToken`).
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as http from "node:http";
+import { safeReason } from "../../safereason";
 import type { AddressInfo } from "node:net";
 
 const MAX_BODY = 1_000_000;
@@ -59,6 +60,18 @@ export async function startLocalTools(o: { call: Call; now?: () => number; bodyT
   const running = new Map<string, number>();
   let hostOk = new Set<string>();
   const grants = new Map<string, { agent: string; user: string; exp: number; groups: Set<string>; refs: number; api?: string; files: string[] }>();
+  // The same failure again and again in one turn is told once more with a stop: the agent says it could not be done instead of paying for more tries.
+  const streaks = new Map<string, { key: string; n: number }>();
+  const MAX_SAME_FAILURE = 3;
+  const withStop = (bearer: string, tool: string, status: number, text: string): string => {
+    if (status < 500) return (streaks.delete(bearer), text);
+    const key = `${tool}|${status}|${text}`;
+    const s = streaks.get(bearer);
+    const n = s && s.key === key ? s.n + 1 : 1;
+    streaks.set(bearer, { key, n });
+    return n >= MAX_SAME_FAILURE ? `${text}
+This failed ${n} times in a row with the same answer. Do not try it again: tell the person it could not be done, and why.` : text;
+  };
   const answer = (res: http.ServerResponse, status: number, text: string) => {
     res.writeHead(status, { "content-type": "text/plain; charset=utf-8" });
     res.end(text);
@@ -111,8 +124,12 @@ export async function startLocalTools(o: { call: Call; now?: () => number; bodyT
       if (!body || typeof body !== "object" || Array.isArray(body)) return answer(res, 400, "The request is not a JSON object.");
       turn
         .run({ token: bearer, api: g.api, files: g.files }, () => o.call(g.agent, g.user, group, command, body as Record<string, unknown>))
-        .then((r) => answer(res, r.status, r.text))
-        .catch(() => answer(res, 500, "The tool failed. Nothing was changed by this answer."));
+        .then((r) => answer(res, r.status, withStop(bearer, `${group}/${command}`, r.status, r.text)))
+        .catch((e) => {
+          // The reason goes to the worker's log (no address, path or token: safeReason); the agent gets the kind of failure only.
+          console.log(`worker: tool ${group} ${command} failed: ${safeReason(e, 200)}`);
+          answer(res, 500, withStop(bearer, `${group}/${command}`, 500, `The tool failed (${e instanceof Error ? e.name : "error"}). Nothing was changed by this answer.`));
+        });
     });
     req.on("error", () => res.destroy());
   });
@@ -140,7 +157,7 @@ export async function startLocalTools(o: { call: Call; now?: () => number; bodyT
         if (released) return;
         released = true;
         const g = grants.get(token);
-        if (g && --g.refs <= 0) grants.delete(token);
+        if (g && --g.refs <= 0) (grants.delete(token), streaks.delete(token));
       };
     },
     async close() {

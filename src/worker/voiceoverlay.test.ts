@@ -1,7 +1,7 @@
 // On a v2 worker the Plaud login of a recap is read from Tonoman Cloud for the work item that runs (a short-lived access token), not from the worker's own files. The voice flow is wired once from
 // the roster; for the length of one work item this overlay puts that item's login into the flow's settings (docs/v2/contract.md, "Per-person polls"). Without an overlay nothing changes (v1).
 import { describe, it, expect } from "vitest";
-import { overlayVoice, withPlaudAccount, currentPlaudAccount } from "./voiceoverlay";
+import { overlayVoice, withPlaudAccount, currentPlaudAccount, overlayCreds } from "./voiceoverlay";
 import { accountsOf, accountFor } from "./activities";
 import type { VoiceConfig } from "./activities";
 
@@ -48,5 +48,17 @@ describe("overlayVoice", () => {
     );
     expect(seen.sort()).toEqual(["pl.A", "pl.B"]);
     expect(currentPlaudAccount()).toBeUndefined();
+  });
+});
+
+describe("overlayCreds (the recap prompt reads Plaud outside the voice flow)", () => {
+  it("inside an item with a login it answers that login and never asks the worker's files; outside, it asks them", async () => {
+    let asked = 0;
+    const files = async () => (asked++, { access: "from-files" } as never);
+    const mine = { access: "from-cloud" } as never;
+    expect(await withPlaudAccount({ perPerson: false, creds: mine }, () => overlayCreds(files))).toBe(mine);
+    expect(asked).toBe(0);
+    expect(await overlayCreds(files)).toEqual({ access: "from-files" });
+    expect(asked).toBe(1);
   });
 });

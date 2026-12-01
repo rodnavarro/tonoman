@@ -1,6 +1,6 @@
 // The worker's loopback server for the tools of a turn (docs/v2/contract.md, "Tools of a turn": `tonoman plaud`, `calendar`, `meeting-recap`). The `tonoman` command of a v2 turn
 // sends the turn token to it. The worker cannot check a turn token's signature (it has no key), so a token works only while a run that holds it has been granted here.
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import * as http from "node:http";
 import * as net from "node:net";
 import * as os from "node:os";
@@ -173,6 +173,41 @@ describe("the loopback server of the tools of a turn", () => {
     expect(r.status).toBe(500);
     expect(r.text).not.toMatch(/LEAK|secret/);
     expect(r.text).not.toContain(tk);
+  });
+  it("a tool that throws says what kind of failure it was (the error's name), and the reason, without addresses or tokens, goes to the worker log", async () => {
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((...a) => void logged.push(a.join(" ")));
+    try {
+      tools = await startLocalTools({ call: async () => { throw Object.assign(new Error("push to https://u:p@git.example.test/x.git refused"), { name: "GitError" }); } });
+      const tk = token();
+      tools.grant(tk, ["plaud"]);
+      const r = await post(tools.url, "/tool/plaud/list", { token: tk });
+      expect(r.status).toBe(500);
+      expect(r.text).toBe("The tool failed (GitError). Nothing was changed by this answer.");
+      expect(logged.join("\n")).toContain("worker: tool plaud list failed: GitError: push to <address> refused");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it("the same failure again and again in one turn is told with a stop on the third time; another answer, or a success, starts the count again", async () => {
+    let mode = "boom";
+    tools = await startLocalTools({ call: async () => (mode === "boom" ? { status: 502, text: "Nothing was filed: no route" } : mode === "ok" ? { status: 200, text: "ok" } : { status: 502, text: "Nothing was filed: other" }) });
+    const tk = token();
+    tools.grant(tk, ["plaud"]);
+    const go = () => post(tools!.url, "/tool/plaud/list", { token: tk });
+    expect((await go()).text).toBe("Nothing was filed: no route");
+    expect((await go()).text).toBe("Nothing was filed: no route");
+    expect((await go()).text).toMatch(/failed 3 times in a row.*Do not try it again/s);
+    mode = "other";
+    expect((await go()).text).toBe("Nothing was filed: other"); // another answer: the count starts again
+    mode = "boom";
+    await go();
+    mode = "ok";
+    expect((await go()).text).toBe("ok");
+    mode = "boom";
+    await go();
+    await go();
+    expect((await go()).text).toMatch(/3 times/); // a success in between would have reset it; here the three are in a row again
   });
   const elsewhere = Object.values(os.networkInterfaces()).flat().find((i) => i && i.family === "IPv4" && !i.internal)?.address;
   it.skipIf(!elsewhere)("is not reachable on any other address of this machine (it listens on 127.0.0.1 only)", async () => {

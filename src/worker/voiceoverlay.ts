@@ -22,6 +22,12 @@ export function currentPlaudAccount(): PlaudOverlay | undefined {
   return store.getStore();
 }
 
+/** The login of this work item when it has one (a v2 item), else what `fallback` finds (v1: the worker's own files). For code that reads Plaud outside the voice flow, such as the recap prompt. */
+export async function overlayCreds<T extends PlaudCreds | undefined>(fallback: () => Promise<T>): Promise<PlaudCreds | T> {
+  const o = store.getStore();
+  return o ? o.creds : fallback();
+}
+
 /** The voice flow as this work item sees it. The same object when there is no overlay. */
 export function overlayVoice(v: VoiceConfig | undefined): VoiceConfig | undefined {
   const o = store.getStore();

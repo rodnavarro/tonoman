@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { calendarChoices, checkRecap, recapFromText, localTools, localToolsOf, pickCalendars, pickLogin, plaudLogins, skillsNote } from "./localtools";
 import { recapJobPrompt, recapNudge } from "../skills/voice/plaud-and-calendar-meetings/prompt";
 import type { AgentConfig } from "../config";
@@ -128,6 +128,24 @@ describe("the tools, answered", () => {
     const f = await call("g-1", "UANA", "meeting-recap", "file", { id: "R-1", recap: JSON.stringify({ summary: "They set the date.", highlights: ["May 4"], decisions: [], followups: [], meeting: "Launch sync" }) });
     expect(f).toMatchObject({ status: 200, text: expect.stringContaining("Meetings/2026-10-06-1000-launch-sync.md") });
     expect(calls.transcribed).toBe(1);
+  });
+
+  it("a filing that fails says why in plain words (no address, path or token), is not closed as done, and the real reason is in the worker log", async () => {
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((...a) => void logged.push(a.join(" ")));
+    try {
+      const { call, calls } = made({ publish: async () => { throw new Error("git push https://x-access-token:fake_ABCDEFGHIJKLMNOPQRSTUVWXYZ01@git.example.test/o/b.git failed: remote rejected"); } });
+      const f = await call("g-1", "UANA", "meeting-recap", "file", { id: "R-1", recap: { summary: "x", highlights: [], decisions: [], followups: [], meeting: "" } });
+      expect(f.status).toBe(502);
+      expect(f.text).toMatch(/^Nothing was filed: Error: git push <address>/);
+      expect(f.text).toContain("remote rejected");
+      expect(f.text).not.toMatch(/fake_|git\.example/);
+      expect(calls.closed).toHaveLength(0);
+      expect(logged.join("\n")).toMatch(/meeting-recap file failed: Error: git push/);
+      expect(logged.join("\n")).not.toMatch(/fake_/);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("RECAP-JOB-POST-HOOK filing closes the job's run as done, for the copy that asked", async () => {
