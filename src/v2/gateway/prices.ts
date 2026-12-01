@@ -19,7 +19,7 @@ export type PriceTable = Record<string, Price>;
  *  - Bedrock regional and cross-region profiles (`us.`, `eu.`, ...) cost 10 percent more than the global rate: the page says so for Bedrock, and `priceFor` adds it. The AWS price page itself
  *    could not be read on 2026-12-01 (its tables are filled in by script), so Bedrock's own numbers are NOT checked against it. It also says that from 2026-10-07 the cache read of Sonnet 5.5 on Bedrock
  *    is 50 percent lower than before, with no number: the table keeps Anthropic's 0.10, which can only overstate the cost. VERIFY AGAINST AWS before the numbers are used for money.
- *  - Models that are not here have no price (the call is recorded with `price_unknown` and a cost of 0). Mythos (limited availability) and the retired Opus 4.1 and 4, Sonnet 4 are left out.
+ *  - Models that are not here have no price: the call is counted at the highest price of the table (`ceilingPrice`) and recorded with `price_unknown`, so a new model id never passes a dollar budget at 0. Mythos (limited availability) and the retired Opus 4.1 and 4, Sonnet 4 are left out.
  *  - The API's `inference_geo` (US-only, 1.1 times) is not used by the gateway and is not counted.
  * `TONOMAN_PRICES` replaces any of them.
  */
@@ -73,6 +73,18 @@ export function costOf(u: Usage, p: Price): number {
   const prompt = u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens;
   const q = p.longPrompt && prompt > p.longPrompt.above ? p.longPrompt : p;
   return (u.inputTokens * q.input + u.outputTokens * q.output + u.cacheReadTokens * q.cacheRead + u.cacheWriteTokens * q.cacheWrite) / 1_000_000;
+}
+
+/** The price that a model with NO price is counted at: the highest of the table for each of the four prices (the long-prompt ones too). A new model id is never counted at 0, which would let it pass a dollar budget; the call is flagged `price_unknown`. */
+export function ceilingPrice(table: PriceTable): Price {
+  const out: Price = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  for (const p of Object.values(table)) {
+    for (const q of [p, p.longPrompt]) {
+      if (!q) continue;
+      for (const k of ["input", "output", "cacheRead", "cacheWrite"] as const) out[k] = Math.max(out[k], q[k]);
+    }
+  }
+  return out;
 }
 
 const MAX_PRICE = 1000; // dollars for a million tokens: a bigger number is a mistake

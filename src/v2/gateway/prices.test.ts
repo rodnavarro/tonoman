@@ -1,6 +1,6 @@
 // One table of prices: model id (or the part of it that names the model) -> US dollars for a million tokens.
 import { describe, it, expect } from "vitest";
-import { costOf, DEFAULT_PRICES, DEFAULT_PRICES_WRITTEN, parsePrices, priceFor, type PriceTable } from "./prices";
+import { ceilingPrice, costOf, DEFAULT_PRICES, DEFAULT_PRICES_WRITTEN, parsePrices, priceFor, type PriceTable } from "./prices";
 
 const usage = (inputTokens: number, outputTokens: number, cacheReadTokens = 0, cacheWriteTokens = 0) => ({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens });
 
@@ -66,6 +66,17 @@ describe("the regional premium of Bedrock", () => {
     expect(p.input).toBeCloseTo(0.11, 9);
     expect(p.longPrompt).toMatchObject({ above: 100_000, input: 0.55, output: 2.75 });
     expect(JSON.stringify(DEFAULT_PRICES)).toBe(before);
+  });
+});
+
+describe("ceilingPrice: what a model with no price is counted at", () => {
+  it("each of the four prices is the highest of the table (the long-prompt prices too), so an unknown model is never cheaper than a known one", () => {
+    expect(ceilingPrice(DEFAULT_PRICES)).toEqual({ input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 });
+    expect(ceilingPrice({ a: { input: 1, output: 9, cacheRead: 0.5, cacheWrite: 1 }, b: { input: 4, output: 2, cacheRead: 0.1, cacheWrite: 3, longPrompt: { above: 10, input: 8, output: 2, cacheRead: 0.1, cacheWrite: 3 } } })).toEqual({ input: 8, output: 9, cacheRead: 0.5, cacheWrite: 3 });
+  });
+  it("an operator's dearer price raises it; an empty table gives zeros (nothing to count at)", () => {
+    expect(ceilingPrice(parsePrices(JSON.stringify({ "big-model": { input: 20, output: 100, cacheRead: 2, cacheWrite: 25 } })))).toEqual({ input: 20, output: 100, cacheRead: 2, cacheWrite: 25 });
+    expect(ceilingPrice({})).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
   });
 });
 

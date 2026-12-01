@@ -194,19 +194,23 @@ describe("the cost of a call", () => {
     await wait(() => calls.length > 0);
     expect(calls[0].costUsd).toBeGreaterThan(0);
   });
-  it("a model that is not in the table costs 0, is flagged, is said once in the log, and the call goes through", async () => {
+  it("a model that is not in the table is counted at the HIGHEST price of the table (a ceiling, never 0), is flagged price_unknown, is said once in the log with that price, and the call goes through", async () => {
     const calls: CallRecord[] = [];
     const log: string[] = [];
     const sse = (n: string, d: unknown) => "event: " + n + String.fromCharCode(10) + "data: " + JSON.stringify(d) + String.fromCharCode(10, 10);
     const up = await upstream([sse("message_start", { type: "message_start", message: { usage: { input_tokens: 10, output_tokens: 1 } } }), sse("message_delta", { type: "message_delta", usage: { output_tokens: 4 } })], "text/event-stream");
-    const gw = await gateway({ anthropic: { apiKey: "sk", endpoint: up }, record: async (c) => void calls.push(c), log: (l) => log.push(l), prices: {} });
+    const prices = { "cheap-1": { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 }, "dear-1": { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 } };
+    const gw = await gateway({ anthropic: { apiKey: "sk", endpoint: up }, record: async (c) => void calls.push(c), log: (l) => log.push(l), prices });
     for (let i = 0; i < 2; i++) {
       const r = await fetch(`${gw}/v1/llm/anthropic/v1/messages`, { method: "POST", headers: { ...tok("w"), "content-type": "application/json" }, body: JSON.stringify({ model: "claude-new-9" }) });
       await r.arrayBuffer();
     }
     await wait(() => calls.length > 1);
-    expect(calls.map((c) => [c.costUsd, c.priceUnknown])).toEqual([[0, true], [0, true]]);
-    expect(log.filter((l) => l.includes("claude-new-9"))).toHaveLength(1);
+    expect(calls.map((c) => [c.priceUnknown, c.status])).toEqual([[true, 200], [true, 200]]);
+    expect(calls[0].costUsd).toBeCloseTo((10 * 10 + 4 * 50) / 1e6, 10); // 10 in, 4 out at the dearest input (10) and output (50)
+    const said = log.filter((l) => l.includes("claude-new-9"));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatch(/no price for claude-new-9: .*highest price .*10.*50/);
   });
   it("a call with no usage has no cost", async () => {
     const calls: CallRecord[] = [];
