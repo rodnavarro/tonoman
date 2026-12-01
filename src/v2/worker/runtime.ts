@@ -33,7 +33,7 @@ import type { SkillRuntime } from "./skills";
 import { WorkflowExecutionAlreadyStartedError } from "@temporalio/common";
 import { AlreadyStarted } from "./client";
 import { cliRun, createTurnCli } from "./turncli";
-import { startLocalTools, currentTurnApi, currentTurnToken, type LocalTools } from "./toolserver";
+import { startLocalTools, currentTurnApi, currentTurnFiles, currentTurnToken, turnMedia, type LocalTools } from "./toolserver";
 import { createConnections } from "./connections";
 import { createTurnConnections } from "./turnconnections";
 import { localToolsOf } from "../../worker/localtools";
@@ -192,7 +192,7 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       },
     });
     // The web fetch tool is the worker's own (one text with the v1 broker, src/web/fetch.ts); the rest are localtools.ts.
-    const receipts = createReceiptsTool({ receiptsOf: (guid) => receiptsOf(wired.get(guid)?.cfg.skills), api: currentTurnApi, token: currentTurnToken });
+    const receipts = createReceiptsTool({ receiptsOf: (guid) => receiptsOf(wired.get(guid)?.cfg.skills), api: currentTurnApi, token: currentTurnToken, turnFiles: currentTurnFiles });
     localTool = (guid, speaker, group, command, body) =>
       group === "web" && command === "fetch" ? webFetchAnswer(body) : group === "receipts" ? receipts(guid, speaker, command, body) : b.localTool(guid, speaker, group, command, body);
     // The queue owns sessions. `key` is what the turn code asked for (v1's `<conversation>#<user>`,
@@ -284,7 +284,7 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       const tools = new ToolTracker(rec);
       const state: { usage?: TurnUsage } = {};
       await sessions.run({ key: session.key, resume: session.resume }, () =>
-        traces.run({ rec, tools, state }, () => lineTap.run((l) => tools.feed(l), () => b.activities.runTurn(input))),
+        traces.run({ rec, tools, state }, () => lineTap.run((l) => tools.feed(l), () => turnMedia.run(input.mediaPaths ?? [], () => b.activities.runTurn(input)))),
       );
       return { usage: state.usage };
     },

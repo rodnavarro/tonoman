@@ -77,6 +77,63 @@ describe("receipts totals", () => {
     expect(r.text).toMatch(/do not give totals/);
     expect(r.text).not.toContain(TT);
   });
+  it("the agent cannot choose the vault or the path: a vault or a path in the request is ignored", async () => {
+    const t = await setup();
+    const r = await t("g-ana", "UANA", "totals", { vault: "v-other", brain: "v-other", path: "../x", year: "2026" });
+    expect(r).toEqual({ status: 200, text: totalsText("2026", LEDGER) });
+    expect(vault!.seen.every((s) => !s.url.includes("v-other") && !s.url.includes(".."))).toBe(true);
+  });
+  it("a file listing that fails is 502 and gives no totals", async () => {
+    await setup();
+    const tool = createReceiptsTool({
+      receiptsOf: () => ({ brainId: "v-fin" }),
+      api: () => vault!.url,
+      token: () => TT,
+      now: () => new Date("2026-12-01T00:00:00Z"),
+      fetchFn: (async (url: string, init?: RequestInit) => (/\/files$/.test(String(url)) ? new Response("no", { status: 500 }) : fetch(url, init))) as typeof fetch,
+    });
+    const r = await tool("g-ana", "UANA", "totals", {});
+    expect(r.status).toBe(502);
+    expect(r.text).toMatch(/do not give totals/);
+  });
+  it("a vault listing that fails is 502 (not 200, not 'no ledger'), for totals", async () => {
+    await setup();
+    const tool = createReceiptsTool({
+      receiptsOf: () => ({ brainId: "v-fin" }),
+      api: () => vault!.url,
+      token: () => TT,
+      now: () => new Date("2026-12-01T00:00:00Z"),
+      fetchFn: (async (url: string, init?: RequestInit) => (/\/v1\/turn\/vaults$/.test(String(url)) ? new Response("no", { status: 500 }) : fetch(url, init))) as typeof fetch,
+    });
+    const r = await tool("g-ana", "UANA", "totals", {});
+    expect(r.status).toBe(502);
+    expect(r.text).toMatch(/do not/);
+  });
+  it("a ledger larger than the cap is refused before it is decoded, with a clear error and no totals", async () => {
+    await setup({ ledger: ["status,category,amount", "filed,Meals,12.50", ""].join(String.fromCharCode(10)).padEnd(5000, " ") });
+    const tool = createReceiptsTool({ receiptsOf: () => ({ brainId: "v-fin" }), api: () => vault!.url, token: () => TT, now: () => new Date("2026-12-01T00:00:00Z"), maxLedgerBytes: 1000 });
+    const r = await tool("g-ana", "UANA", "totals", {});
+    expect(r.status).toBe(413);
+    expect(r.text).toMatch(/larger than/);
+    expect(r.text).toMatch(/do not give totals/);
+    // under the cap it is read as before
+    const ok = createReceiptsTool({ receiptsOf: () => ({ brainId: "v-fin" }), api: () => vault!.url, token: () => TT, now: () => new Date("2026-12-01T00:00:00Z"), maxLedgerBytes: 10_000 });
+    expect((await ok("g-ana", "UANA", "totals", {})).status).toBe(200);
+  });
+  it("an answer that says it is huge is refused before it is parsed: 413, no totals", async () => {
+    await setup();
+    const tool = createReceiptsTool({
+      receiptsOf: () => ({ brainId: "v-fin" }),
+      api: () => vault!.url,
+      token: () => TT,
+      now: () => new Date("2026-12-01T00:00:00Z"),
+      maxLedgerBytes: 1000,
+      fetchFn: (async (url: string, init?: RequestInit) => (/\/files\//.test(String(url)) ? new Response("{}", { status: 200, headers: { "content-length": "999999999" } }) : fetch(url, init))) as typeof fetch,
+    });
+    const r = await tool("g-ana", "UANA", "totals", {});
+    expect(r.status).toBe(413);
+    expect(r.text).toMatch(/do not give totals/);
+  });
   it("without a turn token or an address of Cloud there is nothing to ask: 401, and the text names no address", async () => {
     vault = await startFakeVault("v-fin");
     const tool = createReceiptsTool({ receiptsOf: () => ({ brainId: "v-fin" }), api: () => undefined, token: () => undefined });

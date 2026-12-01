@@ -52,6 +52,7 @@ inference:
 mcp:
   # Exact host names that a job's MCP server url may use with plain http, on top of localhost and host.containers.internal
   # (for example the service name of an app's MCP server in the cluster). Empty = none. Never a wildcard. Set only by the operator.
+  # The name is only the first check: the address it resolves to must not be link-local (169.254.x.x), whatever is listed here.
   allowedHosts: []
 
 api:

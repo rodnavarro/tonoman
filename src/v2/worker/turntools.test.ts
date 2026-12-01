@@ -11,6 +11,9 @@ import type { RosterRow } from "./rosterrow";
 import type { ApiClient, WorkItem } from "./client";
 import { mintTurnToken } from "../turntoken";
 import { startFakeVault } from "./fakevault";
+import { promises as fsp } from "node:fs";
+import * as os from "node:os";
+import * as nodePath from "node:path";
 
 vi.setConfig({ testTimeout: 30_000 });
 let cloud: Server | undefined;
@@ -39,7 +42,7 @@ async function fakeCloud() {
 }
 
 /** Runs one turn of agent g-ana; the runner's `run` calls the tool server with what the `tonoman` command would send, for each of `calls`. */
-async function turn(skills: unknown[], api: string, calls: { group: string; command: string; body?: Record<string, unknown> }[], extra: Record<string, unknown> = {}) {
+async function turn(skills: unknown[], api: string, calls: { group: string; command: string; body?: Record<string, unknown> }[], extra: Record<string, unknown> = {}, payloadExtra: Record<string, unknown> = {}) {
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
   const answers: { status: number; text: string }[] = [];
@@ -61,7 +64,7 @@ async function turn(skills: unknown[], api: string, calls: { group: string; comm
   const client = { roster: async () => ({ version: 1, agents: [row(skills, extra)] }) } as unknown as ApiClient;
   const stop = new AbortController();
   const rt = await createTurnRuntime(client, stop.signal, () => {}, { inference: "bedrock", servesLogins: true });
-  const item = { id: "w1", kind: "turn", attempt: 1, lease_until: "", payload: { agent: "g-ana", conversation: "C1", channel: "slack", user: "UANA", text: "hello", sessionKey: "C1#UANA", resume: false, gatewayToken: "gw.tok", turnToken: TOKEN, cloudApiUrl: api } } as unknown as WorkItem;
+  const item = { id: "w1", kind: "turn", attempt: 1, lease_until: "", payload: { agent: "g-ana", conversation: "C1", channel: "slack", user: "UANA", text: "hello", sessionKey: "C1#UANA", resume: false, gatewayToken: "gw.tok", turnToken: TOKEN, cloudApiUrl: api, ...payloadExtra } } as unknown as WorkItem;
   try {
     await runTurnItem(rt, item, { signal: new AbortController().signal, postEvents: async () => {} }, { inference: "bedrock", apiUrl: "http://api" });
   } finally {
@@ -112,6 +115,30 @@ describe("the worker's tools in a v2 turn", () => {
       expect(none.answers[0].status).toBe(403);
     } finally {
       await vault.close();
+    }
+  });
+  it("receipts file: the document the person sent in THIS turn (by its name, from the work item's list) is filed in one commit; a document that is on the disk but was not sent is not", async () => {
+    const vault = await startFakeVault("v-fin");
+    const dir = await fsp.mkdtemp(nodePath.join(os.tmpdir(), "turnfiles-"));
+    try {
+      const sent = nodePath.join(dir, "lunch.jpg");
+      await fsp.writeFile(sent, Buffer.from([0xff, 0xd8, 0xff, 1, 2, 3]));
+      await fsp.writeFile(nodePath.join(dir, "other.jpg"), Buffer.from([0xff, 0xd8, 0xff, 9]));
+      const body = { vendor: "Acme Co", date: "2026-03-05", amount: "12.50", category: "meals", entity: "Acme LLC" };
+      const { answers } = await turn(
+        [skill("receipts", { brain: "v-fin", entities: "Acme LLC" })],
+        vault.url,
+        [{ group: "receipts", command: "file", body: { ...body, file: "lunch.jpg" } }, { group: "receipts", command: "file", body: { ...body, file: "other.jpg" } }],
+        {},
+        { mediaPaths: [sent] },
+      );
+      expect(answers[0].status).toBe(200);
+      expect(answers[0].text).toMatch(/^Filed:/);
+      expect(vault.commits).toHaveLength(1);
+      expect(answers[1].status).toBe(403); // not sent in this turn
+    } finally {
+      await vault.close();
+      await fsp.rm(dir, { recursive: true, force: true });
     }
   });
   it("an agent with no skill that brings a tool has no server address in its command, and the shell is still `tonoman`", async () => {

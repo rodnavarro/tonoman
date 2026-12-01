@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 export interface FakeVault {
   url: string;
   /** The files, by path. A commit changes them. */
-  files: Record<string, { text: string; revision: string }>;
+  files: Record<string, { text: string; revision: string; base64?: string }>;
   /** The vaults this fake lists (`GET /v1/turn/vaults`). */
   vaults: { id: string; name: string; mode: string; state: string }[];
   seen: { method: string; url: string; auth: string; body: string }[];
@@ -14,7 +14,9 @@ export interface FakeVault {
   head: string;
   /** When set, the commit answers this instead of taking the files. */
   commitAnswer: { status: number; body: unknown } | null;
-  commits: { message?: string; files: { path: string; text: string; basedOn?: string }[] }[];
+  /** When set, the NEXT commit answers this (and the fake goes back to taking files). */
+  commitAnswerOnce: { status: number; body: unknown } | null;
+  commits: { message?: string; files: { path: string; text?: string; base64?: string; basedOn?: string }[] }[];
   close(): Promise<void>;
 }
 
@@ -26,6 +28,7 @@ export async function startFakeVault(vaultId = "v1"): Promise<FakeVault> {
     seen: [],
     head: "h0",
     commitAnswer: null,
+    commitAnswerOnce: null,
     commits: [],
     close: async () => {},
   };
@@ -43,14 +46,19 @@ export async function startFakeVault(vaultId = "v1"): Promise<FakeVault> {
       if (req.method === "GET" && m) {
         const p = m[1].split("/").map(decodeURIComponent).join("/");
         const x = f.files[p];
-        return x ? send(200, { path: p, size: x.text.length, base64: Buffer.from(x.text).toString("base64"), revision: x.revision }) : send(404, { error: "not_found" });
+        return x ? send(200, { path: p, size: x.text.length, base64: x.base64 ?? Buffer.from(x.text).toString("base64"), revision: x.revision }) : send(404, { error: "not_found" });
       }
       if (req.method === "POST" && u === `${base}/commit`) {
+        if (f.commitAnswerOnce) {
+          const a = f.commitAnswerOnce;
+          f.commitAnswerOnce = null;
+          return send(a.status, a.body);
+        }
         if (f.commitAnswer) return send(f.commitAnswer.status, f.commitAnswer.body);
         const body = JSON.parse(b) as FakeVault["commits"][number];
         f.commits.push(body);
         f.head = `h${f.commits.length}`;
-        for (const x of body.files) f.files[x.path] = { text: x.text, revision: `c${f.commits.length}` };
+        for (const x of body.files) f.files[x.path] = x.base64 !== undefined ? { text: Buffer.from(x.base64, "base64").toString("latin1"), base64: x.base64, revision: `c${f.commits.length}` } : { text: x.text ?? "", revision: `c${f.commits.length}` };
         return send(200, { revision: f.head, files: body.files.map((x) => ({ path: x.path, revision: `c${f.commits.length}` })) });
       }
       send(404, { error: "not_found" });
