@@ -7,7 +7,7 @@ import type { TurnEvent, TurnRequest } from "../../core/contracts";
 import { installCli } from "../../brains/cli";
 import { currentHarnessEnv } from "../../harness/turnharnessenv";
 import { turnTokenEnv } from "./harnessenv";
-import { claimsOf, type LocalTools } from "./toolserver";
+import { claimsOf, turnMedia, type LocalTools } from "./toolserver";
 
 /** PURE: the two variables the turn token gives, checked (the same rule that checks them for the harness environment); undefined when there is no valid pair. */
 export function turnCliEnv(harnessEnv: Record<string, string> | undefined): Record<string, string> | undefined {
@@ -46,7 +46,7 @@ export function cliRun<A extends unknown[]>(
         groups = local.groupsOf(claims.agent);
         if (groups.length) tools = await local.tools();
       }
-      const release = tools ? tools.grant(env.TONOMAN_TOKEN, groups, env.TONOMAN_API_URL) : undefined;
+      const release = tools ? tools.grant(env.TONOMAN_TOKEN, groups, env.TONOMAN_API_URL, turnMedia.getStore()) : undefined;
       try {
         req = { ...req, cli: { binDir, env: tools ? { ...env, TONOMAN_LOCAL_URL: tools.url, TONOMAN_LOCAL_TOOLS: groups.join(",") } : env } };
         yield* run(req, ...rest);

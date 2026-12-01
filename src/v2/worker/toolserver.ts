@@ -11,7 +11,9 @@ import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 
 const MAX_BODY = 1_000_000;
-const turn = new AsyncLocalStorage<{ token: string; api: string | undefined }>();
+const turn = new AsyncLocalStorage<{ token: string; api: string | undefined; files: string[] }>();
+/** The files the person sent in the turn that is running: set around the turn by the runtime, read when a run takes its grant. */
+export const turnMedia = new AsyncLocalStorage<string[]>();
 
 /** The turn token of the tool call that is running (a tool uses it for the calls it makes to Tonoman Cloud), or undefined. */
 export function currentTurnToken(): string | undefined {
@@ -21,6 +23,11 @@ export function currentTurnToken(): string | undefined {
 /** The address of Tonoman Cloud's API that the turn of the running tool call was given (`TONOMAN_API_URL`), or undefined. */
 export function currentTurnApi(): string | undefined {
   return turn.getStore()?.api;
+}
+
+/** The files the person sent in the turn of the running tool call (paths on the worker's own disk, made by the worker from the work item). */
+export function currentTurnFiles(): string[] {
+  return turn.getStore()?.files ?? [];
 }
 
 /** PURE: the agent, the person and the expiry (whole seconds) in a turn token, or undefined for anything that is not one. The signature is not checked here (see above). */
@@ -40,7 +47,7 @@ export interface LocalTools {
   /** `http://127.0.0.1:<port>` */
   url: string;
   /** Lets a run use its turn token here, for these groups. Returns the function that takes it back. A token that is not a turn token is refused. */
-  grant(token: string, groups: string[], api?: string): () => void;
+  grant(token: string, groups: string[], api?: string, files?: string[]): () => void;
   close(): Promise<void>;
 }
 
@@ -51,7 +58,7 @@ export async function startLocalTools(o: { call: Call; now?: () => number; bodyT
   const maxConcurrent = o.maxConcurrentPerToken ?? 4;
   const running = new Map<string, number>();
   let hostOk = new Set<string>();
-  const grants = new Map<string, { agent: string; user: string; exp: number; groups: Set<string>; refs: number; api?: string }>();
+  const grants = new Map<string, { agent: string; user: string; exp: number; groups: Set<string>; refs: number; api?: string; files: string[] }>();
   const answer = (res: http.ServerResponse, status: number, text: string) => {
     res.writeHead(status, { "content-type": "text/plain; charset=utf-8" });
     res.end(text);
@@ -97,7 +104,7 @@ export async function startLocalTools(o: { call: Call; now?: () => number; bodyT
       if (!body || typeof body !== "object" || Array.isArray(body)) return answer(res, 400, "The request is not a JSON object.");
       running.set(bearer, (running.get(bearer) ?? 0) + 1);
       turn
-        .run({ token: bearer, api: g.api }, () => o.call(g.agent, g.user, group, command, body as Record<string, unknown>))
+        .run({ token: bearer, api: g.api, files: g.files }, () => o.call(g.agent, g.user, group, command, body as Record<string, unknown>))
         .then((r) => answer(res, r.status, r.text))
         .catch(() => answer(res, 500, "The tool failed. Nothing was changed by this answer."))
         .finally(() => {
@@ -117,7 +124,7 @@ export async function startLocalTools(o: { call: Call; now?: () => number; bodyT
 
   return {
     url: `http://127.0.0.1:${port}`,
-    grant(token, groups, api) {
+    grant(token, groups, api, files) {
       const c = claimsOf(token);
       if (!c) throw new Error("not a turn token");
       // A turn may run its harness more than once at the same time (a repair, a second step): the token works until the LAST of its runs has ended.
@@ -125,7 +132,8 @@ export async function startLocalTools(o: { call: Call; now?: () => number; bodyT
       if (had) {
         had.refs++;
         for (const g of groups) had.groups.add(g);
-      } else grants.set(token, { ...c, groups: new Set(groups), refs: 1, api });
+        for (const x of files ?? []) if (!had.files.includes(x)) had.files.push(x);
+      } else grants.set(token, { ...c, groups: new Set(groups), refs: 1, api, files: files ?? [] });
       let released = false;
       return () => {
         if (released) return;
