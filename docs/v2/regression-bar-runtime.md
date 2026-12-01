@@ -1,0 +1,43 @@
+# The runtime side of the v2 regression bar (Tonoman Cloud #417)
+
+Tonoman Cloud #417 is the list of everything the book shows. This file is the part that touches the runtime (worker, runtime-api, gateway, tools, install). It says, for each box, what is proved and what is missing. Written on 1 December 2026 from the code, the PRs and the stack runs that the engine helper took part in. It is a snapshot: update a row when its proof changes.
+
+**Status words.** *stack* = proved on a running stack (the evidence is named). *unit* = proved only by tests with fakes (fake Cloud, fake Claude). *not proved* = nothing ran. A box is done only when it is *stack*.
+
+| # | Box | Status | Evidence | Missing step |
+|---|---|---|---|---|
+| 1 | A Hub chat turn answers through the gateway to Bedrock, with usage and cost | stack | #417 section C (real Bedrock turn); integration stack `tonoman-v2-eng`: two jobs, 814 and 729 tokens with costs in `gateway_call` | none for the answer. The memory across turns, the error of a retried attempt and the 30-minute timeout are Cloud #412, #413, #415 |
+| 2 | A job (`POST /v1/jobs`) runs and returns a result | stack | #417 section C; `tonoman-v2-eng`: jobs `3f9dbfd8-...`, `b3051011-...` | none |
+| 3 | A budget stops a job at the gateway | stack | `tonoman-v2-eng`, image with #122: job 1 ran (814 tokens), job 2 failed at once with `402 budget_exceeded`, rows 200 and 402 with `agent_id` | the bug that jobs had no agent was fixed by #122; before it, jobs were never limited |
+| 4 | The Hub chat shows the message of a refused (402) turn | not proved | the gateway answer is proved; what the Hub chat prints is not | one Hub chat turn over budget on a stack |
+| 5 | Per-person budgets | unit | only a turn has `payload.user`, so only turns count per person (contract, "Budgets: what is counted") | one stack run with two people |
+| 6 | Codex turns use the gateway and its budget | not served | Codex 0.172.0 speaks the Responses API only; the gateway has no such route (#116) | a decision: a new gateway route, or accept that Codex turns have no budget stop |
+| 7 | A job brings its own MCP servers; the connection is pinned to the checked address | stack (http) | integration: a `tools: true` job through the worker's local proxy to a container name; QA: real Claude Code 2.1.332 connects through the proxy with a dead HTTP proxy in the environment | an `https` server through the pin (needs a certificate); an idle upstream (the run's time limit ends it) |
+| 8 | A turn has the `tonoman` command made from its turn token; its shell is `tonoman` only | unit + real Claude | #120, #121: QA ran real Claude Code (`Bash(tonoman:*)`: chains, `$()`, pipes refused); modes proved in a Linux container (node 22) | one turn on a stack that runs `tonoman vault list` |
+| 9 | Vault pages are read and written through Cloud's vault routes | unit | the worker side (V1-V5: store, refresh, commit) is tested with a fake Cloud; Cloud's side is tested by the hub | a vault refresh on a stack against the real Cloud routes (Cloud #394, #453) |
+| 10 | Plaud recap on v2 (poll, transcript, recap turn, page in the vault, notice) | not proved | tools of a turn: unit, end to end through the real runtime with a fake Cloud (#123) | the image with the tip, Cloud #463 (connection routes) and #467 (connection field in the roster), the Plaud login made in the Hub; the Plaud poll itself (per-person scope, Cloud #392) |
+| 11 | Plaud transcription goes through the gateway's model-server route | not proved | the route is proved for whisper by its own tests (contract, "Model servers through the gateway") | the Plaud provider moved by configuration, and one real recording |
+| 12 | Calendar (google and ics) in a turn | unit | #123; ics needs Cloud #471 | the same stack run as box 10 |
+| 13 | Web fetch in a turn | unit | #125, #126 (guard, SIIT) | one turn on a stack that fetches a public page |
+| 14 | Receipts: totals and file in a turn | unit | #127, #128, #129; the symlink case proved in a Linux container | a real vault on a stack (binary evidence plus the ledger in one commit, a second filer at the same time) |
+| 15 | Chat `!connect` on a v2 worker sends people to the Hub, stores nothing | unit | #124 | one real chat message |
+| 16 | A connection made in the Hub re-wires the worker on its next refresh | unit | `link.test.ts` (the config of the served entry decides the version); Cloud #467 | the same stack run as box 10 |
+| 17 | Schedules of a Cloud agent appear and run | partly | #417 section C (the tick runs; rows from the roster wait for the first turn, Cloud #414) | the refresh fix on a stack |
+| 18 | The pool slot cap (`pool.slots_cap`) holds with two workers | unit | #110, `claimWork` locks the pool row | two real workers at the cap on a stack |
+| 19 | A killed worker's turn is claimed again by another | stack | #417 section C (attempt 2, other worker) | none |
+| 20 | Gateway usage, prices and cost agree with the trace | stack | #417 section C; today's rows | the price table is from secondary sources (contract) and not checked against the price page |
+| 21 | Install on a clean machine with `tonoman` (`tonomanctl`, bash and PowerShell) | unit | both drivers pass their suites (53 cases) | the clean-machine proof on WSL2 (#375), waiting for the lead's go |
+| 22 | The Helm chart installs on a cluster | not proved | chart tests render the templates | one install on a cluster |
+| 23 | Slack and Teams with real services | not proved | the channels are tested with fakes | real services (Cloud #378) |
+| 24 | Tests that only run on Linux (the symlink case, the modes of the tools folder, the PowerShell driver on Linux) run in CI | not proved | I ran them once in a container by hand | a CI lane (or the QA container) that runs them each time |
+
+## Boxes with no owner that I know of
+
+1. **Codex and the gateway (box 6):** nobody has decided between a new route and "no budget stop for Codex".
+2. **The Hub chat message of a refused turn (box 4):** no test or run names it.
+3. **Plaud transcription through the gateway (box 11):** the route exists; moving the Plaud provider to it is configuration that nobody owns.
+4. **`https` through the MCP pin (box 7):** needs a certificate on a stack.
+5. **Linux-only tests in a lane that runs every time (box 24).**
+6. **The Helm chart on a cluster (box 22).**
+7. **Per-person budgets on a stack (box 5).**
+8. **The pool slot cap with two real workers (box 18).**
