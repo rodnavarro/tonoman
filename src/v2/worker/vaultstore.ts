@@ -44,10 +44,10 @@ export function safeVaultPath(p: string): boolean {
 }
 
 /** The names that Windows reserves for devices. A file of this name (with any extension) cannot be made there, or is a device. */
-const WINDOWS_DEVICES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const WINDOWS_DEVICES = /^(con|prn|aux|nul|conin\$|conout\$|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])$/i;
 
 /** One part of a path. Refused: an empty part, `.`, `..`, `.git`; and the parts that a Windows worker would read as something else: a name that ends in a dot or a space
- *  (Windows drops it, so `a.` is `a`), a device name before the first dot (`con`, `NUL.txt`, `com1`), and the 8.3 short form of `.git` (`git~1`). */
+ *  (Windows drops it, so `a.` is `a`), a device name before the first dot (`con`, `NUL.txt`, `com1`, `CONIN$`, `COM\u00b9`), and the 8.3 short form of `.git` (`git~1`). */
 function safePart(x: string): boolean {
   if (x === "" || x === "." || x === ".." || x.toLowerCase() === ".git") return false;
   if (x.endsWith(".") || x.endsWith(" ")) return false;
