@@ -167,7 +167,9 @@ export interface AgentConfig {
   /** Who this agent recognises, and as whom. A Slack user id resolves to a name the agent can use,
    * which is how "Hi Priya" happens — from the registry, never from a spoofable display name.
    * Deliberately unrelated to console access (§7): talking to an agent is not signing in. */
-  principals?: { kind: string; value: string; label: string }[];
+  principals?: { kind: string; value: string; label: string; accountId?: string }[];
+  /** The logins the registry holds for this agent (Cloud's roster, `connections`): kind, alias, scope, the person's Hub account, status. No ref and no token. A v2 worker reads who has connected Plaud from it. */
+  connections?: { kind: string; alias: string; scope: string; accountId: string | null; status: string; connectedAt?: string | null }[];
   /** The tools the registry has granted this agent (AGENT-TOOLS-GRANTED): `web-search`, `web-fetch`,
    *  `tonoman-secondbrain`. Absent on an agent with no registry, which keeps web search as before. */
   granted_tools?: string[];

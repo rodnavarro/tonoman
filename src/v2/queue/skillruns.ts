@@ -17,6 +17,11 @@ function personOf(run: Record<string, unknown>): { user?: string } {
   return typeof run.user === "string" && run.user.length > 0 && run.user.length <= 200 ? { user: run.user } : {};
 }
 
+/** The body a started run executes: the run of one recording (`run-skill`), or the poll of ONE person (`plaud-poll`, started by the tick of a per-person agent). No other name can be asked for. */
+function bodyOf(run: Record<string, unknown>): "run-skill" | "plaud-poll" {
+  return run.body === "plaud-poll" ? "plaud-poll" : "run-skill";
+}
+
 /** Returns false when a run with this workflow id is already queued or running. */
 export async function startSkillRun(db: Pool, s: SkillRunStart): Promise<boolean> {
   const c = await db.connect();
@@ -26,7 +31,7 @@ export async function startSkillRun(db: Pool, s: SkillRunStart): Promise<boolean
     const ins = await c.query(
       `INSERT INTO work (id, kind, pool_id, ref_id, payload) VALUES ($1, 'skill_run', $2, $3, $4)
        ON CONFLICT (pool_id, (payload->>'workflowId')) WHERE kind = 'skill_run' AND state IN ('queued','running') AND payload->>'workflowId' IS NOT NULL DO NOTHING`,
-      [randomUUID(), s.poolId, runId, JSON.stringify({ body: "run-skill", workflowId: s.workflowId, agent: s.run.agent, skill: s.run.skill, skillRun: runId, input: s.run, ...personOf(s.run) })],
+      [randomUUID(), s.poolId, runId, JSON.stringify({ body: bodyOf(s.run), workflowId: s.workflowId, agent: s.run.agent, skill: s.run.skill, skillRun: runId, input: s.run, ...personOf(s.run) })],
     );
     if (!ins.rowCount) {
       await c.query("ROLLBACK");

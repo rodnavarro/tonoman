@@ -448,6 +448,11 @@ A tool needs a person's connection (their Plaud, a calendar). It asks Tonoman Cl
 - A tenant has at most one shared Plaud login (Cloud refuses a second with a clear `409`); each person may have their own.
 - In a v2 turn the person connects in the Hub. A chat command that saves a login in the worker would store it where Cloud cannot read it.
 
+## Per-person polls (Plaud)
+
+An agent whose voice flow has `plaud_scope = per_person` is polled one person at a time. The tick (`plaud-poll`, no person: its turn token is the agent's own reach) does not read any recording. It reads the agent's roster entry and starts **one poll run for each person** with a connected per-person Plaud login (`connections`: `kind: plaud`, `scope: per_person`, `status: connected`, with an `accountId`): `plaud-poll:<agent>:<accountId>`, body `plaud-poll`, and the run's `user` is that person's Hub account uuid. runtime-api puts `user` in the run's turn token, so Tonoman Cloud's connection routes find that person's own login. The person who is told about a recording is the chat id in the agent's `principals` row with the same `accountId` and `kind: slack_user_id`; a person with no such row is not polled, and the tick's result lists them (`skipped`, with the account and "has no chat id on this agent"). A run that is still open for a person is not started twice (`alreadyRunning`). A run may name only the bodies `run-skill` and `plaud-poll`.
+**Not yet:** the body of the poll of one person (`input.person`) still lists recordings from the v1 account list, which is empty on a v2 worker; reading that person's login through Cloud's connection routes is the next step.
+
 ## Receipts of a turn (`tonoman receipts`)
 
 The agent's Receipts skill names the vault it files into (`config.brain`). In a v2 turn the worker serves `POST /receipts/totals` and `POST /receipts/file` on the same loopback server (group `receipts`, only for an agent whose skills include Receipts). The worker holds no vault: it reads and writes through Tonoman Cloud's turn vault routes with the turn token, and Cloud decides who may do what.

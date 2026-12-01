@@ -37,6 +37,8 @@ export interface SkillRuntime {
   skillActs(): Promise<SkillEnv["act"]>;
   /** Starts a run as its own item. Throws `AlreadyStarted` when that run is still open. */
   startSkillRun(workflowId: string, run: Record<string, unknown>): Promise<void>;
+  /** For a per-person agent: the poll runs to start, one for each person with a connected Plaud login (plaudpersons.ts). Undefined for any other agent. */
+  personPolls?(agent: string, input: Record<string, unknown>): Promise<{ runs: { workflowId: string; run: Record<string, unknown> }[]; skipped: { accountId: string; why: string }[] } | undefined>;
 }
 
 export function makeSkillEnv(rt: SkillRuntime, act: SkillEnv["act"], signal: AbortSignal, startedAt = Date.now()): SkillEnv {
@@ -71,6 +73,25 @@ export async function runSkillItem(rt: SkillRuntime, item: WorkItem, ctx: Handle
   try {
     // A tick runs for the time it was scheduled, not for the time a busy worker took it (v1: the workflow start).
     const scheduled = p.scheduledAt ? Date.parse(p.scheduledAt) : NaN;
+    // The tick of a per-person agent starts one poll for each person, and does nothing else.
+    if (p.body === "plaud-poll" && rt.personPolls && !(p.input as { person?: unknown } | undefined)?.person) {
+      const agent = String((p.input as { agent?: unknown } | undefined)?.agent ?? (p as { agent?: unknown }).agent ?? "");
+      const plan = agent ? await rt.personPolls(agent, p.input ?? {}) : undefined;
+      if (plan) {
+        const started: string[] = [];
+        const alreadyRunning: string[] = [];
+        for (const r of plan.runs) {
+          try {
+            await rt.startSkillRun(r.workflowId, r.run);
+            started.push(String(r.run.user));
+          } catch (e) {
+            if (!(e instanceof AlreadyStarted)) throw e;
+            alreadyRunning.push(String(r.run.user));
+          }
+        }
+        return { state: "done", result: { started, alreadyRunning, skipped: plan.skipped } };
+      }
+    }
     const env = makeSkillEnv(rt, await rt.skillActs(), ctx.signal, Number.isFinite(scheduled) ? scheduled : Date.now());
     // The bodies take their own input types. The schedule or the starter made the input.
     // A skill reaches Cloud's API with the token of this work item: the harness runs it starts get the two variables (turn token, see turnTokenEnv).

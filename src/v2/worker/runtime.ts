@@ -40,6 +40,8 @@ import { localToolsOf } from "../../worker/localtools";
 import { receiptsOf } from "../../worker/activities";
 import { createReceiptsTool } from "./receiptstool";
 import { webFetchAnswer } from "../../web/fetch";
+import { personRuns } from "./plaudpersons";
+import { plaudPerPerson } from "../../worker/flowcfg";
 
 /** PURE: the Claude session id of a session key. The queue holds the key, so the id comes from it. */
 export function sessionIdOf(key: string): string {
@@ -299,5 +301,11 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       return (await current()).activities as unknown as Awaited<ReturnType<SkillRuntime["skillActs"]>>;
     },
     startSkillRun: (workflowId, run) => client.startSkillRun(workflowId, run),
+    /** The tick of an agent whose Plaud is per person: one poll for each person with a connected login (plaudpersons.ts). Undefined for any other agent. */
+    async personPolls(agent: string, input: Record<string, unknown>) {
+      const a = (await current()).wired.get(agent);
+      if (!a || !plaudPerPerson(a.cfg.flows?.voice)) return undefined;
+      return personRuns(a.cfg, { ...input, agent });
+    },
   };
 }
