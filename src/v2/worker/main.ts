@@ -3,6 +3,7 @@
 //   TONOMAN_API_URL, TONOMAN_WORKER_TOKEN, TONOMAN_WORKER_SLOTS (default 2),
 //   TONOMAN_INFERENCE (bedrock | anthropic | subscription; default bedrock),
 //   TONOMAN_TURN_USERS (on = run the harness as its own Linux user), TONOMAN_JOB_UID (that user's number, default 20000).
+import { unsetBlankPaths } from "./emptyenv";
 import type { WorkItem, WorkResult } from "./client";
 import { ApiClient } from "./client";
 import { runWorkerLoop, type Handler } from "./loop";
@@ -72,6 +73,11 @@ export function refreshProvider(env: NodeJS.ProcessEnv): VaultRefreshDeps["provi
 }
 
 export async function runWorkerV2(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  // process.env is what the worker's code reads for its folders; a blank value there is a stack's mistake and is taken as not set.
+  const blank = unsetBlankPaths(process.env);
+  if (env !== process.env) unsetBlankPaths(env);
+  if (blank.length) process.stderr.write(`worker: ${blank.join(", ")} was set to an empty value; it is treated as not set (the default folder is used)
+`);
   const apiUrl = env.TONOMAN_API_URL;
   const token = env.TONOMAN_WORKER_TOKEN;
   if (!apiUrl) throw new Error("TONOMAN_API_URL is not set");
