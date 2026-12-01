@@ -151,3 +151,32 @@ describe("which recordings are not filed yet is asked of the vault (the poll mus
     expect(classOf(await make({ token: "" }).unpublished(named, [rec("R-9")], 0).catch((x) => x))).toBe("not_connected");
   });
 });
+
+describe("the failures that must not look like 'nothing is filed' or be retried", () => {
+  const withFetch = (fn: (url: string, init?: RequestInit) => Promise<Response | undefined>) =>
+    createRecapVault({ api: () => vault.url, token: () => "tt1.TOKEN", fetchFn: (async (url: string, init?: RequestInit) => (await fn(url, init)) ?? fetch(url, init)) as typeof fetch });
+  const answer = (status: number) => new Response("{}", { status, headers: { "content-type": "application/json" } });
+
+  it("unpublished: a page that cannot be read THROWS; it is never taken for 'not filed' (a poll that thinks nothing is filed refiles: money)", async () => {
+    await make().publish(named, filing("R-1"));
+    const page = recapFilesFor(filing("R-1")).page.split("/").map(encodeURIComponent).join("/");
+    const v = withFetch(async (url) => (url.includes("/files/" + page) ? answer(500) : undefined));
+    expect(classOf(await v.unpublished(named, [filing("R-1").rec], 0).catch((x) => x))).toBe("vault_unreachable");
+    // and a page that comes back with a body that is not a file is the same
+    const v2 = withFetch(async (url) => (url.includes("/files/" + page) ? new Response(JSON.stringify({ nope: 1 }), { status: 200, headers: { "content-type": "application/json" } }) : undefined));
+    expect(classOf(await v2.unpublished(named, [filing("R-1").rec], 0).catch((x) => x))).toBe("vault_unreachable");
+  });
+  it("unpublished: no reachable vault throws: the list fails, the file list fails, no vault is the person's to use", async () => {
+    const rec1 = [filing("R-1").rec];
+    expect(classOf(await withFetch(async (url) => (url.endsWith("/v1/turn/vaults") ? answer(500) : undefined)).unpublished(named, rec1, 0).catch((x) => x))).toBe("vault_unreachable");
+    expect(classOf(await withFetch(async (url) => (url.endsWith("/files") ? answer(502) : undefined)).unpublished(named, rec1, 0).catch((x) => x))).toBe("vault_unreachable");
+    expect(classOf(await make().unpublished({ named: "not-mine" }, rec1, 0).catch((x) => x))).toBe("write_refused");
+  });
+  it("a 409 that is not `revision_changed` is NOT retried: one commit request, and nothing is written", async () => {
+    vault.commitAnswer = { status: 409, body: { error: "file_exists" } };
+    const e = await make().publish(named, filing()).catch((x) => x);
+    expect(e).toBeInstanceOf(Error);
+    expect(vault.seen.filter((s) => s.method === "POST")).toHaveLength(1);
+    expect(vault.commits).toHaveLength(0);
+  });
+});

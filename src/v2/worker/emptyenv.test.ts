@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { unsetBlankPaths } from "./emptyenv";
+import { unsetBlankPaths, PATH_SETTINGS } from "./emptyenv";
 import { runWorkerV2 } from "./main";
 
 describe("unsetBlankPaths", () => {
@@ -40,4 +40,27 @@ describe("the worker's start", () => {
       else process.env.TONOMAN_IDENTITY_DIR = before.id;
     }
   });
+});
+
+describe("every folder setting of the worker, one by one", () => {
+  it("the list holds every folder setting that the worker's code reads with `??` (state, identity, secrets, Claude and Codex homes, workdir) and the worker-side state root of the stack", () => {
+    expect([...PATH_SETTINGS].sort()).toEqual(["CLAUDE_CONFIG_ROOT", "CODEX_HOME", "TONOMAN_IDENTITY_DIR", "TONOMAN_SECRETS_DIR", "TONOMAN_STATE_ROOT", "TONOMAN_STATE_ROOT_WORKER", "TONOMAN_WORKDIR"]);
+  });
+  for (const name of PATH_SETTINGS) {
+    it(`${name}: blank is not set at the worker's start, both in the process environment and in the environment it is given`, async () => {
+      const before = process.env[name];
+      process.env[name] = "";
+      const given: NodeJS.ProcessEnv = { [name]: "  " };
+      const spy = vi.spyOn(process.stderr, "write").mockImplementation((() => true) as never);
+      try {
+        await expect(runWorkerV2(given)).rejects.toThrow(/TONOMAN_API_URL/);
+        expect(process.env[name], "process.env").toBeUndefined();
+        expect(given[name], "the environment given to runWorkerV2").toBeUndefined();
+      } finally {
+        spy.mockRestore();
+        if (before === undefined) delete process.env[name];
+        else process.env[name] = before;
+      }
+    });
+  }
 });

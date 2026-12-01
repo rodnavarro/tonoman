@@ -29,7 +29,7 @@ import { RegistryRefs } from "../cloud/refs";
 export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const url = env.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL is not set");
-  const port = Number(env.PORT ?? 8080);
+  const port = Number(env.PORT || 8080); // a blank PORT is not set (Number("") is 0, a random port)
   const db = openPool(url);
   const ran = await migrate(db);
   if (ran.length) process.stdout.write(`migrations run: ${ran.join(", ")}\n`);
