@@ -77,6 +77,15 @@ describe("a recap run does not take the last slot", () => {
       expect(peak, `cap ${cap}`).toBeLessThanOrEqual(cap - 1);
     }
   });
+  it("a recap run whose lease ran out does not count: its worker is gone, so it holds no slot, and the retry (or the next run) is claimed", async () => {
+    await recapRun(1);
+    const a = await claim("w1");
+    expect(a?.kind).toBe("skill_run");
+    await t.pool.query("UPDATE work SET lease_until = now() - interval '1 second' WHERE id = $1", [a!.id]);
+    const again = await claim("w2");
+    expect(again?.id).toBe(a!.id); // taken again at once: with the dead run counted it would be refused (1 run of that kind, 1 allowed)
+    expect(again?.attempt).toBe(2);
+  });
   it("another pool is not held back, and a pool with slots 1 is documented as unable to run a recap (the config says so at start)", async () => {
     await t.pool.query("INSERT INTO pool (id, name, slots_cap) VALUES ('p2','two',1)");
     await t.pool.query("INSERT INTO agent (id, pool_id, config) VALUES ('g2','p2','{}')");
