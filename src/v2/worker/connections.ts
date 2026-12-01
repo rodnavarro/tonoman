@@ -19,6 +19,11 @@ export interface AccessToken {
   token?: Record<string, unknown>;
 }
 
+/** A stored token set without anything that looks like a refresh token (whatever its spelling): the worker never keeps one. */
+export function withoutRefresh(token: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(token).filter(([k]) => !/refresh/i.test(k)));
+}
+
 export function createConnections(o: { apiUrl: string | (() => string); fetchFn?: typeof fetch; timeoutMs?: number }) {
   const f = o.fetchFn ?? fetch;
   const call = async (token: string, method: string, path: string): Promise<{ status: number; text: string }> => {
@@ -47,8 +52,8 @@ export function createConnections(o: { apiUrl: string | (() => string); fetchFn?
       if (r.status !== 200) throw failed(r.status);
       const j = JSON.parse(r.text || "{}") as { accessToken?: unknown; expiresAt?: unknown; token?: unknown };
       if (typeof j.accessToken !== "string" || !j.accessToken) throw new Error("Tonoman Cloud gave no access token for that connection");
-      const stored = j.token && typeof j.token === "object" && !Array.isArray(j.token) ? { ...(j.token as Record<string, unknown>) } : undefined;
-      if (stored) delete stored.refresh_token; // never kept, even if it were sent
+      // never kept, even if it were sent
+      const stored = j.token && typeof j.token === "object" && !Array.isArray(j.token) ? withoutRefresh(j.token as Record<string, unknown>) : undefined;
       return { accessToken: j.accessToken, expiresAt: typeof j.expiresAt === "number" ? j.expiresAt : null, ...(stored ? { token: stored } : {}) };
     },
     async icsFeed(token: string, alias: string): Promise<string | undefined> {

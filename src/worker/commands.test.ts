@@ -626,6 +626,11 @@ describe("run on a v2 worker: connections are made in the Hub", () => {
     expect(await run(v2() as never, "sapien", "c", { name: "connect", arg: "claude" })).toBe("SAVED");
     expect(saved).toEqual(["connectClaude"]);
   });
+  it("signing out of the agent's own model (claude, codex) still reaches the sign-out on a v2 worker, and nothing else is called", async () => {
+    saved.length = 0;
+    for (const which of ["claude", "codex"]) expect(await run(v2() as never, "sapien", "c", { name: "disconnect", arg: which }), which).toBe("SAVED");
+    expect(saved).toEqual(["disconnectClaude", "disconnectClaude"]);
+  });
   it("a connector that does not exist is still said not to exist, and the v1 path (no such text) is as before", async () => {
     expect(String(await run(v2() as never, "sapien", "c", { name: "connect", arg: "nothing-like-this" }))).not.toBe(HUB_CONNECT_TEXT);
     const v1 = { ...v2(), connectInHub: undefined };

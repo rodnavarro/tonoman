@@ -2,6 +2,8 @@
 // sends the turn token to it. The worker cannot check a turn token's signature (it has no key), so a token works only while a run that holds it has been granted here.
 import { describe, it, expect, afterEach } from "vitest";
 import * as http from "node:http";
+import * as net from "node:net";
+import * as os from "node:os";
 import type { AddressInfo } from "node:net";
 import { startLocalTools, currentTurnToken, currentTurnApi, claimsOf, type LocalTools } from "./toolserver";
 
@@ -159,6 +161,38 @@ describe("the loopback server of the tools of a turn", () => {
     expect(r.status).toBe(500);
     expect(r.text).not.toMatch(/LEAK|secret/);
     expect(r.text).not.toContain(tk);
+  });
+  const elsewhere = Object.values(os.networkInterfaces()).flat().find((i) => i && i.family === "IPv4" && !i.internal)?.address;
+  it.skipIf(!elsewhere)("is not reachable on any other address of this machine (it listens on 127.0.0.1 only)", async () => {
+    const t = await start();
+    const port = Number(new URL(t.url).port);
+    const outcome = await new Promise<string>((ok) => {
+      const s = net.connect({ host: elsewhere!, port, timeout: 3000 });
+      s.on("connect", () => (s.destroy(), ok("connected")));
+      s.on("error", (e) => ok((e as NodeJS.ErrnoException).code ?? "error"));
+      s.on("timeout", () => (s.destroy(), ok("timeout")));
+    });
+    expect(outcome).toBe("ECONNREFUSED");
+  });
+  it("a call counts against its token's limit from the moment it starts, not when its body has been read", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    tools = await startLocalTools({ call: async () => (await gate, { status: 200, text: "ok" }), maxConcurrentPerToken: 2 });
+    const tk = token();
+    tools.grant(tk, ["plaud"]);
+    const u = new URL(tools.url);
+    const slow = () => {
+      // headers sent, body promised and never finished: the call has started
+      const r = http.request({ host: u.hostname, port: u.port, path: "/tool/plaud/list", method: "POST", headers: { authorization: `Bearer ${tk}`, "content-length": "100" }, agent: false });
+      r.on("error", () => {});
+      r.write("{");
+      return r;
+    };
+    const held = [slow(), slow()];
+    await new Promise((r) => setTimeout(r, 200));
+    expect((await post(tools.url, "/tool/plaud/list", { token: tk })).status).toBe(429);
+    for (const r of held) r.destroy();
+    release();
   });
   it("a request whose Host is not the loopback address of this server is refused (a page in a browser, or a name that points here, cannot reach it)", async () => {
     const t = await start();
