@@ -50,11 +50,13 @@ beforeEach(() => {
 const tonoman = (env: Record<string, string>, ...args: string[]) =>
   new Promise<{ code: number; out: string }>((resolve) => {
     const c = execFile(process.execPath, [cliPath, ...args], { env: { PATH: "", ...env }, timeout: 20_000 }, (err, so, se) => resolve({ code: err ? Number((err as { code?: number }).code ?? 1) : 0, out: `${so}${se}` }));
+    c.stdin?.on("error", () => {}); // a command that has already exited does not take the input: not an error of the test
     c.stdin?.end("");
   });
 const tonomanIn = (env: Record<string, string>, stdin: string, ...args: string[]) =>
   new Promise<{ code: number; out: string }>((resolve) => {
     const c = execFile(process.execPath, [cliPath, ...args], { env: { PATH: "", ...env }, timeout: 20_000 }, (err, so, se) => resolve({ code: err ? Number((err as { code?: number }).code ?? 1) : 0, out: `${so}${se}` }));
+    c.stdin?.on("error", () => {}); // a command that has already exited does not take the input: not an error of the test
     c.stdin?.end(stdin);
   });
 const turn = { TONOMAN_API_URL: "", TONOMAN_TOKEN: TOKEN };
