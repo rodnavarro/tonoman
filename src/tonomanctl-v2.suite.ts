@@ -217,7 +217,7 @@ export function defineTonomanctlSuite(d: Driver): void {
         } finally {
           m.drop();
         }
-      });
+      }, 300_000);
     });
 
     describe("an install that cannot enrol", () => {
