@@ -87,6 +87,30 @@ export interface GuardOptions {
   cacheMs?: number;
 }
 
+/** `TONOMAN_AGENT_BUDGETS`: `{"<agent id>": a budget}`, the budget of NAMED agents, set in the runtime's environment. A Cloud agent's config comes from Cloud and cannot carry a budget; this is how one agent
+ *  (a test agent, say) gets a small budget without a default for every agent. A bad value stops the start, and the message names the agent. */
+export function parseAgentBudgets(raw: string | undefined, where: string): Record<string, Budget> {
+  if (!raw) return {};
+  let v: unknown;
+  try {
+    v = JSON.parse(raw);
+  } catch {
+    throw new Error(`${where} is not JSON`);
+  }
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error(`${where} must be an object of agent id to budget`);
+  const out: Record<string, Budget> = {};
+  for (const [id, b] of Object.entries(v as Record<string, unknown>)) {
+    if (!id) throw new Error(`${where}: an agent id is empty`);
+    out[id] = parseBudget(b, `${where}: agent "${id}" budget`);
+  }
+  return out;
+}
+
+/** The budget of an agent: the one named in the environment when there is one (it wins), else what `base` gives. No default is added for any other agent. */
+export function withAgentBudgets(base: (agent: string) => Promise<Budget | undefined>, named: Record<string, Budget>): (agent: string) => Promise<Budget | undefined> {
+  return async (agent) => (Object.hasOwn(named, agent) ? named[agent] : base(agent));
+}
+
 /** Answers null when the call may go on, or the limit that it has passed. Never throws: a budget is soft. */
 export function makeBudgetGuard(o: GuardOptions): (who: { agent?: string; user?: string }) => Promise<Refusal | null> {
   const now = o.now ?? (() => new Date());
