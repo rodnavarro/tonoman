@@ -15,6 +15,7 @@ import { startRosterRefresh, refreshIntervalMs } from "./refresh";
 import { runTurnItem, type TurnRuntime } from "./turns";
 import { lazyTurnRuntime } from "./lazyruntime";
 import { runSkillItem, type SkillRuntime } from "./skills";
+import { withGateway } from "../../worker/gatewayctx";
 import { runVaultRefresh, VaultRefreshError, type VaultRefreshDeps, type VaultRefreshPayload } from "./vaultrefresh";
 
 const VERSION = "0.1.0-dev";
@@ -31,10 +32,15 @@ export function makeHandler(deps: JobDeps, turns?: TurnRuntime & SkillRuntime, v
         return { state: ctx.signal.aborted ? "cancelled" : "failed", error: `harness_error: the vault refresh stopped (${(e as Error).name})` };
       }
     }
-    if (item.kind === "skill_run" && turns) return runSkillItem(turns, item, ctx);
+    // The gateway of this work item (its address and its token): a model server that a flow names as `gateway:<name>` is reached through it, with no key held by the worker.
+    const gateway = () => {
+      const token = (item.payload as { gatewayToken?: unknown }).gatewayToken;
+      return typeof token === "string" && token && deps.apiUrl ? { api: deps.apiUrl, token } : undefined;
+    };
+    if (item.kind === "skill_run" && turns) return withGateway(gateway(), () => runSkillItem(turns, item, ctx));
     if ((item.kind === "turn" || item.kind === "notice") && turns) {
       try {
-        return await runTurnItem(turns, item, ctx, { inference: deps.inference, apiUrl: deps.apiUrl });
+        return await withGateway(gateway(), () => runTurnItem(turns, item, ctx, { inference: deps.inference, apiUrl: deps.apiUrl }));
       } catch (e) {
         return { state: ctx.signal.aborted ? "cancelled" : "failed", error: `harness_error: ${(e as Error).message}` };
       }
