@@ -67,6 +67,14 @@ describe("the guard", () => {
     expect(await guard(b, { "nova|ann|day": { usd: 1, tokens: 0 } })({ agent: "nova", user: "bob" })).toBeNull(); // another person is not stopped
     expect(await guard(b, { "nova|ann|day": { usd: 1, tokens: 0 } })({ agent: "nova" })).toBeNull(); // no person (a job): only the agent's limits
   });
+  it("a refusal says how many of the counted calls were of a model with no price (money counted at the ceiling), and says nothing when there were none", async () => {
+    const b: Budget = { unit: "usd", perAgent: { day: 5 } };
+    expect(await guard(b, { "nova||day": { usd: 5, tokens: 0, unpriced: 3 } })({ agent: "nova" })).toMatchObject({ scope: "agent", unpriced: 3 });
+    const none = await guard(b, { "nova||day": { usd: 5, tokens: 0, unpriced: 0 } })({ agent: "nova" });
+    expect(none).not.toBeNull();
+    expect(none).not.toHaveProperty("unpriced");
+    expect(JSON.stringify(refusalBody(none!))).not.toMatch(/unpriced/); // the person's answer is the same sentence as ever
+  });
   it("counts tokens (input and output) when the unit is tokens", async () => {
     const b: Budget = { unit: "tokens", perAgent: { day: 1000 } };
     expect(await guard(b, { "nova||day": { usd: 0, tokens: 1000 } })({ agent: "nova" })).toMatchObject({ unit: "tokens", limit: 1000 });

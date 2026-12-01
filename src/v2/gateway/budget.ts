@@ -20,6 +20,8 @@ export interface Spent {
   usd: number;
   /** Input plus output tokens. */
   tokens: number;
+  /** How many of the calls were of a model with no price (counted at the highest price of the table): the money is an upper bound for them. */
+  unpriced?: number;
 }
 export interface Refusal {
   scope: "agent" | "user";
@@ -28,6 +30,8 @@ export interface Refusal {
   limit: number;
   spent: number;
   resetAt: Date;
+  /** How many of the calls in `spent` were of a model with no price (counted at the ceiling). For the log and the Hub; not in the answer to the caller. */
+  unpriced?: number;
 }
 
 const KNOWN = new Set(["unit", "perAgent", "perUser"]);
@@ -139,8 +143,9 @@ export function makeBudgetGuard(o: GuardOptions): (who: { agent?: string; user?:
         for (const period of ["day", "month"] as const) {
           const limit = c.limits?.[period];
           if (limit === undefined) continue;
-          const spent = amount(await spentCached(agent, c.user, period, at));
-          if (spent >= limit) return { scope: c.scope, period, unit, limit, spent, resetAt: resetAt(at, period) };
+          const sum = await spentCached(agent, c.user, period, at);
+          const spent = amount(sum);
+          if (spent >= limit) return { scope: c.scope, period, unit, limit, spent, resetAt: resetAt(at, period), ...(sum.unpriced ? { unpriced: sum.unpriced } : {}) };
         }
       }
       return null;

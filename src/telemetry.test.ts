@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { promises as fs } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { DEFAULT_PRICES } from "./v2/gateway/prices";
 import { decodeClaudeTranscript, sinkFromEnv, buildLangfuseBatch, withStopHook, registerClaudeHook, costOf, fullContextEnabled, parsePrefix, fullContextSections } from "./telemetry";
 import { spec as claudecodeSpec } from "./harness/claudecode";
 
@@ -107,14 +108,33 @@ describe("withStopHook / registerClaudeHook — runtime registers the hook (obs-
 
 describe("costOf — cache-aware USD cost (obs cost visibility)", () => {
   it("prices sonnet incl. cache tiers (cache dominates)", () => {
+    // The id of a Bedrock regional profile: 10 percent over the global price (the gateway's table says so: one table).
     const c = costOf("us.anthropic.claude-sonnet-4-6", { input: 3, output: 67, cacheRead: 20429, cacheCreation: 2226 });
     expect(c.total).toBeGreaterThan(0);
-    expect(c.total).toBeCloseTo(3 * 3e-6 + 20429 * 0.3e-6 + 2226 * 3.75e-6 + 67 * 15e-6, 6);
+    expect(c.total).toBeCloseTo(1.1 * (3 * 3e-6 + 20429 * 0.3e-6 + 2226 * 3.75e-6 + 67 * 15e-6), 6);
     // per-tier broken out (so cache cost is legible, not folded into input)
-    expect(c.input).toBeCloseTo(3 * 3e-6, 9);
-    expect(c.output).toBeCloseTo(67 * 15e-6, 9);
-    expect(c.cacheWrite).toBeCloseTo(2226 * 3.75e-6, 9);
-    expect(c.cacheRead).toBeCloseTo(20429 * 0.3e-6, 9);
+    expect(c.input).toBeCloseTo(1.1 * 3 * 3e-6, 9);
+    expect(c.output).toBeCloseTo(1.1 * 67 * 15e-6, 9);
+    expect(c.cacheWrite).toBeCloseTo(1.1 * 2226 * 3.75e-6, 9);
+    expect(c.cacheRead).toBeCloseTo(1.1 * 20429 * 0.3e-6, 9);
+    const g = costOf("claude-sonnet-4-6", { input: 3, output: 67, cacheRead: 20429, cacheCreation: 2226 });
+    expect(g.total).toBeCloseTo(3 * 3e-6 + 20429 * 0.3e-6 + 2226 * 3.75e-6 + 67 * 15e-6, 6);
+  });
+  it("ONE TABLE: every model of the gateway's price table costs here what it costs there (for a million of each kind of token), so the two tables cannot differ", () => {
+    for (const [name, p] of Object.entries(DEFAULT_PRICES)) {
+      const c = costOf(name, { input: 1000, output: 1000, cacheRead: 1000, cacheCreation: 1000 });
+      expect(c.input, name).toBeCloseTo((1000 * p.input) / 1e6, 12);
+      expect(c.output, name).toBeCloseTo((1000 * p.output) / 1e6, 12);
+      expect(c.cacheRead, name).toBeCloseTo((1000 * p.cacheRead) / 1e6, 12);
+      expect(c.cacheWrite, name).toBeCloseTo((1000 * p.cacheWrite) / 1e6, 12);
+    }
+  });
+  it("a long prompt of Haiku 5.5 is at its higher price here too", () => {
+    const c = costOf("claude-haiku-5-5", { input: 100_001, output: 1000 });
+    expect(c.total).toBeCloseTo((100_001 * 0.5 + 1000 * 2.5) / 1e6, 10);
+  });
+  it("a retired model that is not in the table has no cost here, as at the gateway (no old private price)", () => {
+    expect(costOf("claude-opus-4-1", { input: 100, output: 100 })).toEqual({});
   });
   it("prices opus higher than sonnet for the same tokens", () => {
     const toks = { input: 1000, output: 1000, cacheRead: 1000, cacheCreation: 1000 };

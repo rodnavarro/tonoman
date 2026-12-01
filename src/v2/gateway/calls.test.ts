@@ -50,11 +50,14 @@ describe("what an agent has spent", () => {
     await row({ agentId: "sp", upstream: "gemma", usage: { total_tokens: 7 } }); // a model server: not counted in money
     await row({ agentId: "sp", at: new Date(Date.now() - 40 * 3600_000).toISOString(), inputTokens: 500, outputTokens: 500, costUsd: 50 }); // before the window
     await row({ agentId: "sp", inputTokens: undefined, status: 403 }); // a refused call spent nothing
+    await row({ agentId: "sp", userId: "ann", inputTokens: 20, outputTokens: 10, costUsd: 0.5, priceUnknown: true }); // a model with no price: counted at the ceiling, and counted as unpriced
+    await row({ agentId: "other", inputTokens: 1, outputTokens: 1, costUsd: 0.5, priceUnknown: true }); // another agent's
     const spent = spentSince(t.pool);
     const since = new Date(Date.now() - 24 * 3600_000);
-    expect(await spent({ agent: "sp", since })).toEqual({ usd: 1.76, tokens: 167 });
-    expect(await spent({ agent: "sp", user: "ann", since })).toEqual({ usd: 1.5, tokens: 150 });
-    expect(await spent({ agent: "nobody", since })).toEqual({ usd: 0, tokens: 0 });
+    expect(await spent({ agent: "sp", since })).toEqual({ usd: 2.26, tokens: 197, unpriced: 1 });
+    expect(await spent({ agent: "sp", user: "ann", since })).toEqual({ usd: 2, tokens: 180, unpriced: 1 });
+    expect(await spent({ agent: "sp", user: "bob", since })).toEqual({ usd: 0.25, tokens: 15, unpriced: 0 });
+    expect(await spent({ agent: "nobody", since })).toEqual({ usd: 0, tokens: 0, unpriced: 0 });
     expect(day).toBeTruthy();
   });
 });

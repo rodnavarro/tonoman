@@ -20,7 +20,7 @@ import type { AwsCredentialIdentityProvider } from "@smithy/types";
 import { handleOpenAi, MODEL_NAME, OPENAI_PREFIX, type CallRecord, type OpenAiOptions } from "./openai";
 import { UsageTap, type TapMode } from "./usage";
 import { refusalBody, type Refusal } from "./budget";
-import { costOf, DEFAULT_PRICES, priceFor, type PriceTable } from "./prices";
+import { ceilingPrice, costOf, DEFAULT_PRICES, priceFor, type PriceTable } from "./prices";
 
 export const BEDROCK_PREFIX = "/v1/llm/bedrock";
 export const ANTHROPIC_PREFIX = "/v1/llm/anthropic";
@@ -98,6 +98,7 @@ export function createGateway(o: GatewayOptions): (req: IncomingMessage, res: Se
   const doFetch = o.fetchImpl ?? fetch;
   const prices = o.prices ?? DEFAULT_PRICES;
   const unpriced = new Set<string>();
+  const ceiling = ceilingPrice(prices);
   const signer = o.bedrock
     ? new SignatureV4({ service: "bedrock", region: o.bedrock.region, credentials: o.bedrock.credentials, sha256: Sha256 })
     : undefined;
@@ -142,13 +143,13 @@ export function createGateway(o: GatewayOptions): (req: IncomingMessage, res: Se
         const price = priceFor(prices, rec.model);
         if (price) rec.costUsd = costOf(u, price);
         else {
-          // A model with no price costs 0 and is flagged. It never blocks a call.
-          rec.costUsd = 0;
+          // A model with no price is counted at the highest price of the table and flagged: never at 0, which would let a new model id pass a dollar budget. It never blocks a call.
+          rec.costUsd = costOf(u, ceiling);
           rec.priceUnknown = true;
           const name = rec.model ?? "(no model name)";
           if (!unpriced.has(name)) {
             unpriced.add(name);
-            o.log?.(`gateway: the model ${name} has no price in the table (TONOMAN_PRICES); its calls are counted at 0 dollars`);
+            o.log?.(`gateway: no price for ${name}: its calls are counted at the highest price of the table (${ceiling.input} in, ${ceiling.output} out dollars for a million tokens) and marked price_unknown; add it to the table (TONOMAN_PRICES)`);
           }
         }
       }
