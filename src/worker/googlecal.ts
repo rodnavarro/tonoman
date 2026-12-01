@@ -84,8 +84,10 @@ export async function listEvents(
       maxResults: "250",
       ...(pageToken ? { pageToken } : {}),
     });
+    // GOOGLE_CALENDAR_API_BASE points the worker at a fake of Google for a test stack (tools/v2-fakes/google-calendar-fake.mjs); unset, it is Google.
+    const base = (process.env.GOOGLE_CALENDAR_API_BASE || "https://www.googleapis.com/calendar/v3").replace(/\/+$/, "");
     const r = await fetchImpl(
-      `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events?${q}`,
+      `${base}/calendars/${encodeURIComponent(calendarId)}/events?${q}`,
       { headers: { authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(20_000) },
     );
     if (!r.ok) throw new Error(`Google Calendar answered ${r.status}`);
