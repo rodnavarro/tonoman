@@ -1,5 +1,5 @@
 // The real Claude Code runner, with a fake `claude` that prints its environment. Linux only (a shell script as the binary), and
-// no database: `npm run test:harness` runs it in a container (scripts/test-harness-in-container.sh).
+// no database: `npm run test:harness` runs it in a container (scripts/test-linux.sh).
 import { describe, it, expect } from "vitest";
 import { promises as fs } from "node:fs";
 import * as os from "node:os";

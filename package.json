@@ -23,7 +23,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:live": "vitest run --config vitest.live.config.ts",
-    "test:harness": "sh scripts/test-harness-in-container.sh"
+    "test:linux": "sh scripts/test-linux.sh",
+    "test:harness": "sh scripts/test-linux.sh src/harness"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
