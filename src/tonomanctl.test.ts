@@ -22,7 +22,7 @@ let answer: { status: number; body: unknown } = { status: 201, body: {} };
 const FAKE_PODMAN = `#!/usr/bin/env bash
 echo "$*" >> "$PODMAN_LOG"
 case "$1 $2" in
-  "pod exists"|"volume exists") exit 1 ;;
+  "pod exists"|"volume exists"|"image exists") exit 1 ;;
 esac
 exit 0
 `;

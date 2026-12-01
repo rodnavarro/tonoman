@@ -39,5 +39,5 @@ Thumbs.db
 *.swp
 *~
 
-# Harness test results from the container run (scripts/test-harness-in-container.sh)
+# Harness test results from the container run (scripts/test-linux.sh)
 /artifacts/
