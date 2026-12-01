@@ -1,7 +1,7 @@
 // A turn that is MCP-only (a job that brings its own servers) must not run without them. Claude Code's first line (`system init`) says, for each server, `connected` or not,
 // and which tools it listed. Without a connected server the model would answer with no tools and the answer would look right: the run is stopped and the failure names the server.
 import { describe, it, expect, afterAll } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import type { TurnEvent } from "../core/contracts";
@@ -55,6 +55,7 @@ writeFileSync(
   fake,
   `const fs=require("fs");
 const lines=JSON.parse(process.env.FAKE_LINES);
+if(process.env.FAKE_ENV_FILE) fs.writeFileSync(process.env.FAKE_ENV_FILE, JSON.stringify(process.env));
 for(const l of lines.slice(0,1)) process.stdout.write(l+"\\n");
 process.stdin.resume();
 process.stdin.on("end",()=>{
@@ -74,6 +75,37 @@ async function run(initLine: string, mcpOnly = true, names: string[] = ["crm"]):
   for await (const e of r.run({ prompt: "p", cwd: tmp, ...(mcpOnly ? { mcpOnly: true, mcpServerNames: names, mcpConfigFile: path.join(tmp, "m.json") } : { lean: true }) } as never)) evs.push(e);
   return evs;
 }
+
+// (Windows has one variable for both spellings, and which spelling the child sees is not fixed.)
+const noProxy = (e: Record<string, string>) => e.NO_PROXY ?? e.no_proxy;
+describe("an MCP-only run and the worker's own HTTP proxy", () => {
+  it("the harness is told not to use the worker's proxy for the loopback (where the pinned servers are), keeping what NO_PROXY held; an ordinary run is left as it was", async () => {
+    const envFile = path.join(tmp, "env.json");
+    const saved = { p: process.env.HTTPS_PROXY, n: process.env.NO_PROXY, l: process.env.no_proxy };
+    process.env.HTTPS_PROXY = "http://proxy:3128";
+    delete process.env.no_proxy; // (on Windows this is the same variable as NO_PROXY: so it is deleted first)
+    process.env.NO_PROXY = "corp.local";
+    process.env.FAKE_ENV_FILE = envFile;
+    try {
+      await run(init([{ name: "crm", status: "connected" }], ["mcp__crm__lookup"]));
+      const mcp = JSON.parse(readFileSync(envFile, "utf8"));
+      expect(noProxy(mcp)).toBe("corp.local,127.0.0.1,localhost");
+      expect(mcp.HTTPS_PROXY).toBe("http://proxy:3128"); // the proxy itself stays for everything else
+      rmSync(envFile);
+      await run(init([]), false);
+      const plain = JSON.parse(readFileSync(envFile, "utf8"));
+      expect(noProxy(plain)).toBe("corp.local");
+    } finally {
+      delete process.env.FAKE_ENV_FILE;
+      delete process.env.no_proxy;
+      delete process.env.NO_PROXY;
+      for (const [k, v] of [["HTTPS_PROXY", saved.p], ["NO_PROXY", saved.n], ["no_proxy", saved.l]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+});
 
 describe("an MCP-only run", () => {
   it("a server that cannot be reached ends the run at once with an error that names it; the model is never asked", async () => {

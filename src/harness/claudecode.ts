@@ -19,7 +19,7 @@ import * as readline from "node:readline";
 import type { TurnEvent, TurnRequest, TurnRunner } from "../core/contracts";
 import type { Spec, RunnerParams, EphemeralParams } from "../harness";
 import { registerClaudeHook } from "../telemetry";
-import { FILE_DENY_RULES, runOnly, scrubEnv, withCli, writeMcpConfig } from "./turnenv";
+import { FILE_DENY_RULES, runOnly, scrubEnv, withCli, withLoopbackNoProxy, writeMcpConfig } from "./turnenv";
 import { currentHarnessEnv, dropAwsCredentials, usesGateway } from "./turnharnessenv";
 import { commandFor, ownGroup, runBegan, stopAll } from "./launch";
 
@@ -479,6 +479,8 @@ export class Runner implements TurnRunner {
       // The runner's own settings, then the turn's (the v2 worker gives a gateway token per work item; v1 gives none).
       const given = { ...(this.o.harnessEnv ?? {}), ...(currentHarnessEnv() ?? {}) };
       const env = { ...(req.cli && !req.lean ? withCli(base, req.cli) : base), ...given };
+      // The servers of a job are reached through the worker's own proxy on the loopback (cloud#448): never through an HTTP proxy that the worker's environment has.
+      if (req.mcpOnly) Object.assign(env, withLoopbackNoProxy(env));
       // Through the gateway the harness holds no cloud credential, whatever the worker's environment has now: the gateway signs.
       if (usesGateway(given)) dropAwsCredentials(env);
       // History is no longer shared between people (D-THREAD-HISTORY): each person's login keeps
