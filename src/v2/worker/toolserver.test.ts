@@ -62,6 +62,13 @@ describe("the loopback server of the tools of a turn", () => {
     expect(await post(t.url, "/tool/calendar/boom", { token: tk })).toEqual({ status: 500, text: "it broke" });
     expect(currentTurnToken()).toBeUndefined(); // not outside a call
   });
+  it("who the call is for comes from the token's claims only: a body that names another person or agent changes nothing", async () => {
+    const t = await start();
+    const tk = token();
+    t.grant(tk, ["plaud"]);
+    await post(t.url, "/tool/plaud/list", { token: tk, body: JSON.stringify({ user: "UEVE", speaker: "UEVE", agent: "g-bob", agentGuid: "g-bob", login: "mine" }) });
+    expect(calls[0]).toMatchObject({ guid: "g-ana", speaker: "UANA" });
+  });
   it("a token that was never granted, one that is released, one that is past its expiry, and a request with no token get 401, and reach nothing", async () => {
     const t = await start();
     const tk = token();
