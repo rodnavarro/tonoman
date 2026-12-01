@@ -414,9 +414,11 @@ export async function installCli(tools: string, node: string, shared: boolean): 
   const cliPath = path.join(tools, "tonoman-cli.cjs");
   await fs.mkdir(binDir, { recursive: true });
   await fs.writeFile(cliPath, cliSource, { mode: 0o644 });
-  if (shared) for (const p of [binDir, cliPath]) await fs.chmod(p, p === binDir ? 0o755 : 0o644);
-  await fs.writeFile(path.join(binDir, "tonoman"), `#!/bin/sh
+  const wrapper = path.join(binDir, "tonoman");
+  await fs.writeFile(wrapper, `#!/bin/sh
 exec ${JSON.stringify(node)} ${JSON.stringify(cliPath)} "$@"
 `, { mode: 0o755 });
+  // A file is made with the worker's umask applied, so a strict one would hide them: the modes are set by name.
+  if (shared) for (const p of [tools, binDir, wrapper, cliPath]) await fs.chmod(p, p === cliPath ? 0o644 : 0o755);
   return { binDir, cliPath };
 }

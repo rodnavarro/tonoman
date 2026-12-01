@@ -8,6 +8,7 @@ import { ApiClient } from "../worker/client";
 import { runWorkerLoop } from "../worker/loop";
 import { makeHandler } from "../worker/main";
 import { createJobRoutes, purgeOldJobs, buildPrompt } from "./routes";
+import { whoOfWork } from "../gateway/calls";
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 }); // these tests share one Postgres with the other test files and wait for real polls, so a busy machine needs room
 
 let t: TestDb;
@@ -60,6 +61,16 @@ describe("POST /v1/jobs", () => {
     const r = await post("/v1/jobs", req());
     expect(r.status).toBe(202);
     expect(await r.json()).toMatchObject({ state: "queued", id: expect.any(String), createdAt: expect.any(String) });
+  });
+
+  it("the work item of a job names its agent, so the gateway counts the job's model calls for that agent and a budget can stop it (found on a stack: jobs were never limited)", async () => {
+    const id = ((await (await post("/v1/jobs", req())).json()) as { id: string }).id;
+    const workId = (await t.pool.query("SELECT work_id FROM job WHERE id = $1", [id])).rows[0].work_id as string;
+    expect(await whoOfWork(t.pool)(workId)).toEqual({ agent: "cat", user: undefined });
+    // the name is the job's agent, whatever the app sends in other fields
+    const id2 = ((await (await post("/v1/jobs", req({ idempotencyKey: "k2", metadata: { agent: "other-agent" } }))).json()) as { id: string }).id;
+    const w2 = (await t.pool.query("SELECT work_id FROM job WHERE id = $1", [id2])).rows[0].work_id as string;
+    expect((await whoOfWork(t.pool)(w2)).agent).toBe("cat");
   });
 
   it("refuses the worker token, no token and another pool's agent", async () => {
