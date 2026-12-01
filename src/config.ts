@@ -182,6 +182,8 @@ export interface AgentConfig {
   /** Second-brain sources this agent has been GRANTED (§8). A list, not one repo: the end state
    * binds an Azure DevOps repo over SSH alongside a GitHub one. Empty when the tool is not granted,
    * which is what makes revoking it in the console remove the checkout rather than hide a button. */
+  /** v2: how many context vaults the AGENT is granted, by mode (Cloud's roster entry, `vaults`). Absent = unknown (an older Cloud), which is not zero. Counts only: no name, no id. */
+  vaults?: { read: number; write: number };
   secondbrain?: {
     id: string;
     label: string;

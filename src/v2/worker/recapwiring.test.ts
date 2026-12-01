@@ -99,7 +99,7 @@ afterAll(async () => {
 
 const skill = { id: "mr", name: "meeting-recap", instance: "meeting-recap", since: "2026-01-01T00:00:00.000Z", config: {}, source: null, version: 1, bindings: {}, requires: [], scheduleEnabled: false };
 const voice = { plaud_scope: "shared", "transcribe.1.url": "http://127.0.0.1:8484/v1", "transcribe.1.model": "whisper-1", "summarize.1.url": "http://127.0.0.1:8484/v1", "summarize.1.model": "m", notify_user: "UANA" };
-const row = (withSource = true, flow: Record<string, string> = voice): RosterRow =>
+const row = (withSource = true, flow: Record<string, string> = voice, vaults?: unknown): RosterRow =>
   ({
     id: "g-ana",
     source: "cloud",
@@ -111,6 +111,7 @@ const row = (withSource = true, flow: Record<string, string> = voice): RosterRow
       flows: { voice: flow },
       connections: [{ kind: "plaud", alias: "s1", scope: "shared", accountId: null, status: "connected", connectedAt: "2026-01-01T00:00:00.000Z" }],
       // The voice flow is wired from the agent's second-brain source (its mirror is the worker's own business; nothing is filed there).
+      ...(vaults === undefined ? {} : { vaults }),
       secondbrain: withSource ? [{ id: "sb1", label: "Brain", repo_url: "https://git.example.test/brain.git", secret_ref: null, subpath: "" }] : [],
       principals: [{ kind: "slack_user_id", value: "UANA", label: "Ana" }],
       botTokenRef: "registry:bot",
@@ -174,5 +175,21 @@ describe("`tonoman meeting-recap file` in a v2 turn, through the real runtime", 
     const a = await fileInATurn(row(false, noTranscribe));
     expect(a.status).not.toBe(200);
     expect(logged.join(" | ")).toMatch(/has no voice flow \(needs a transcription provider.*no second-brain source is needed/);
+  });
+  it("the roster says the agent has no writable vault: no voice flow, and the log says what is needed, up front (no filing is tried)", async () => {
+    vault.commits.length = 0;
+    const a = await fileInATurn(row(true, voice, { read: 2, write: 0 }));
+    expect(a.status).not.toBe(200);
+    expect(logged.join(" | ")).toMatch(/has no voice flow \(needs a vault: an owner must give ana one/);
+    expect(vault.commits).toHaveLength(0);
+  });
+  it("the roster says the agent has a writable vault, or says nothing (an older Cloud): the voice flow is wired as before", async () => {
+    for (const vaults of [{ read: 0, write: 1 }, undefined]) {
+      vault.commits.length = 0;
+      vault.files = {};
+      const a = await fileInATurn(row(false, voice, vaults));
+      expect(a.status, JSON.stringify(vaults)).toBe(200);
+      expect(vault.commits).toHaveLength(1);
+    }
   });
 });

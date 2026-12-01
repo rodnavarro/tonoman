@@ -1393,6 +1393,11 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
     const summarize = rowSummarize.length ? await providersFrom(rowSummarize, name, a.cfg.guid) : envSummarize(process.env);
     // v1 files into the agent's second-brain checkout, so it needs a source. On v2 Tonoman Cloud serves the vault (recapvault.ts): the recap is filed there, so no second-brain source is needed.
     const needsSource = !ctx.recapVault;
+    // v2: Cloud says how many vaults the agent is granted. None it may write: say so up front. An older Cloud sends no count (unknown): the flow is wired, and a missing vault is found at the filing.
+    if (ctx.recapVault && transcribe.length > 0 && a.cfg.vaults?.write === 0) {
+      console.log(`worker: ${name} has no voice flow (needs a vault: an owner must give ${a.cfg.displayName || name} one that it may write to)`);
+      return;
+    }
     if (transcribe.length === 0 || (!src && needsSource)) {
       console.log(
         `worker: ${name} has no voice flow (needs a transcription provider — transcribe.* rows or GROQ_API_KEY —${needsSource ? " and a second-brain source" : " the recap is filed into the vault, no second-brain source is needed"})`,
