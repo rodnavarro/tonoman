@@ -98,6 +98,8 @@ export interface RegistryAgent {
   }[];
   /** The old name of `skills`, sent alongside it for one release (D-TALENT-IS-SKILL). */
   talents?: RegistryAgent["skills"];
+  /** The vaults granted to the agent, counts by mode (Cloud #496). Absent on an older Cloud. */
+  vaults?: unknown;
   secondbrain?: {
     id: string;
     label: string;
@@ -156,6 +158,18 @@ export function agentLocalName(a: RegistryAgent): string {
  * (`RegistryControlPlane.roster`) and the v2 worker, which reads the same entry from its runtime database. What needs I/O
  * is given in: the two channel tokens (read from their refs) and the identity file (written from the identity text).
  */
+/** PURE: the vault counts of a roster entry, or undefined when they are not two whole, sensible counts (an older Cloud sends none; that is "unknown", never zero). */
+export function vaultCounts(v: unknown): { read: number; write: number } | undefined {
+  const c = v as { read?: unknown; write?: unknown } | null;
+  const ok = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= 100_000;
+  return c && typeof c === "object" && ok(c.read) && ok(c.write) ? { read: c.read, write: c.write } : undefined;
+}
+
+/** PURE: whether the voice flow must be left out up front because the agent has no vault it may write to. Only on v2 (`v2`), only when Cloud says so (`write` is 0: absent is unknown), and not for a per-person flow, whose recaps are filed into each person's own vault, which the agent's grants do not count. */
+export function voiceNeedsVault(v2: boolean, vaults: { write: number } | undefined, perPerson: boolean): boolean {
+  return v2 && !perPerson && vaults?.write === 0;
+}
+
 export function agentConfigFromRegistry(a: RegistryAgent, r: { botToken: string; appToken: string; identityFile?: string }): AgentConfig {
   const localName = agentLocalName(a);
   const teams = a.channel === "teams";
@@ -245,6 +259,7 @@ export function agentConfigFromRegistry(a: RegistryAgent, r: { botToken: string;
         ]),
       ),
     })),
+    ...(vaultCounts(a.vaults) ? { vaults: vaultCounts(a.vaults) } : {}),
     // Present only when the tool is granted — the registry decides, not the runtime.
     secondbrain: (a.secondbrain ?? []).map((s) => ({
       id: s.id,

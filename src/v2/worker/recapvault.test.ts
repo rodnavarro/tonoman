@@ -96,6 +96,17 @@ describe("the recap is filed into the vault through Cloud's routes", () => {
     expect(vault.commits).toHaveLength(0);
   });
 
+  it("a personal vault that is not created yet (state not_created, first write makes the repo) is written to: no file list is asked, the commit makes it; and it has nothing filed yet", async () => {
+    vault.vaults[0]!.state = "not_created";
+    const urls: string[] = [];
+    const spy = ((u: string, init?: RequestInit) => (urls.push(String(u).replace(vault.url, "")), fetch(u, init))) as typeof fetch;
+    const v = createRecapVault({ api: () => vault.url, token: () => "tt1.TOKEN", fetchFn: spy });
+    expect((await v.unpublished(named, [rec("R-1")], 0)).map((r) => r.id)).toEqual(["R-1"]);
+    expect(await v.publish(named, filing())).toMatchObject({ published: true });
+    expect(vault.commits).toHaveLength(1);
+    expect(urls.filter((u) => /\/files/.test(u))).toEqual([]);
+  });
+
   it("Cloud that cannot be reached, or fails, is vault_unreachable; no turn token is not_connected", async () => {
     expect(classOf(await make({ api: "http://127.0.0.1:1" }).publish(named, filing()).catch((x) => x))).toBe("vault_unreachable");
     vault.commitAnswer = { status: 500, body: {} };

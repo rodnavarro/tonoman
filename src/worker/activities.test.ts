@@ -453,3 +453,34 @@ describe("skill_run records carry the trigger, who asked, and the result", () =>
     expect(r).toMatchObject({ status: "skipped", summary: "already filed" });
   });
 });
+
+describe("processRecording on a v2 worker: the recap goes into the vault, git does not run", () => {
+  it("files through deps.publishToVault (with the person it is for), and never calls the git publisher", async () => {
+    const rec = { id: "r1", title: "Sync", stamp: "2026-09-18-1500", startTime: 5000, duration: 600000 };
+    const git = vi.spyOn(recap, "publish").mockRejectedValue(new Error("git must not run on a v2 worker"));
+    vi.spyOn(recap, "listRecordings").mockResolvedValue([rec]);
+    vi.spyOn(recap, "transcribe").mockResolvedValue({ text: "hello there", seconds: 1, by: ["fake"] } as never);
+    vi.spyOn(recap, "summarize").mockResolvedValue({ summary: "They met.", highlights: ["one"], decisions: [], followups: [], meeting: "" } as never);
+    vi.spyOn(Context, "current").mockReturnValue({ heartbeat: () => {}, cancellationSignal: new AbortController().signal } as unknown as ReturnType<typeof Context.current>);
+    const filed: { agent: string; owner?: string; transcript: string }[] = [];
+    const asked: string[] = [];
+    try {
+      const acts = makeActivities({
+        agent: () => undefined,
+        voice: () => voiceCfg({ brainDir: "/no/such/checkout" }),
+        unpublished: async (_a: string, recs: recap.Recording[]) => recs,
+        publishToVault: async (agent: string, f: { owner?: string; transcript: string }) => {
+          filed.push({ agent, owner: f.owner, transcript: f.transcript });
+          return { published: true, path: "Meetings/x.md", route: "unclassified" };
+        },
+        ask: async (_a: string, _c: string, text: string) => void asked.push(text),
+      } as unknown as TurnDeps);
+      await acts.processRecording({ agent: "sapien", notify: "UANA", id: "r1", user: "UANA" });
+      expect(filed).toEqual([{ agent: "sapien", owner: "UANA", transcript: "hello there" }]);
+      expect(git).not.toHaveBeenCalled();
+      expect(asked).toHaveLength(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+});

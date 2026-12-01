@@ -59,6 +59,8 @@ import * as gate from "./authgate";
 import { admit, type AdmitDeps } from "./admit";
 import { scheduleSpecs, factsFor, type SkillsPlan, type DropsPlan } from "./schedulespec";
 import { threadModels, perAgentConversation } from "./threadmodels";
+import { voiceNeedsVault } from "../core/controlplane";
+import { cleanText } from "../cleantext";
 import * as secondbrain from "./secondbrain";
 import { brainCredential, makesBrains, type LegacySource } from "../brains/credential";
 import { createStore, type BrainStore, type BrainRef } from "../brains/store";
@@ -70,7 +72,7 @@ import { registryClient } from "../brains/registry";
 import { adoProvisioner } from "../brains/ado";
 import type { Audience } from "../brains/delivery";
 import * as recapFloor from "./recap";
-import { recordingKey } from "./recordingkey";
+import { itemKeyOf, recordingKey } from "./recordingkey";
 import { skillRunStart } from "./skillstart";
 import { withAuthRaceRetry } from "./authrace";
 import { describe as describeVoice, voiceSettings, vocabularyFor } from "./flowcfg";
@@ -1261,6 +1263,8 @@ export interface TurnDepsCtx {
   /** Absent in v1, which has the registry. */
   turnConnections?: TurnConnections;
   /** v2: files a recap into the vault through Tonoman Cloud (no git, no checkout). Absent in v1. */
+  /** v2: the vaults block of the agent's context note, for this turn (a v2 worker has no second-brain checkout). Absent in v1. */
+  vaultNote?: (secondbrainIds: string[]) => Promise<string>;
   recapVault?: {
     publish(setting: { named?: string; secondbrainIds?: string[] }, filing: import("../brains/skillpublish").RecapFiling): Promise<{ published: boolean; path: string; route: string }>;
     unpublished(setting: { named?: string; secondbrainIds?: string[] }, recs: recapFloor.Recording[], floorMs: number, journal?: recapFloor.Journal): Promise<recapFloor.Recording[]>;
@@ -1391,6 +1395,11 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
     const summarize = rowSummarize.length ? await providersFrom(rowSummarize, name, a.cfg.guid) : envSummarize(process.env);
     // v1 files into the agent's second-brain checkout, so it needs a source. On v2 Tonoman Cloud serves the vault (recapvault.ts): the recap is filed there, so no second-brain source is needed.
     const needsSource = !ctx.recapVault;
+    // v2: Cloud says how many vaults the agent is granted. None it may write: say so up front. An older Cloud sends no count (unknown): the flow is wired, and a missing vault is found at the filing.
+    if (transcribe.length > 0 && voiceNeedsVault(!!ctx.recapVault, a.cfg.vaults, flowcfg.plaudPerPerson(rows))) {
+      console.log(`worker: ${name} has no voice flow (needs a vault: an owner must give ${cleanText(a.cfg.displayName) || name} one that it may write to)`);
+      return;
+    }
     if (transcribe.length === 0 || (!src && needsSource)) {
       console.log(
         `worker: ${name} has no voice flow (needs a transcription provider — transcribe.* rows or GROQ_API_KEY —${needsSource ? " and a second-brain source" : " the recap is filed into the vault, no second-brain source is needed"})`,
@@ -1827,6 +1836,8 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
     // of the person the run is for. An agent that already files into a second brain keeps doing so
     // (BRAIN-MIGRATION). The run must be able to write there, now and again right before the push.
     // v2: whether a recording is filed is asked of the vault, not of a checkout.
+    ...(ctx.vaultNote ? { vaultNote: ctx.vaultNote } : {}),
+    ...(ctx.recapVault ? { publishToVault: (name: string, filing: import("../brains/skillpublish").RecapFiling) => ctx.recapVault!.publish(recapVaultSetting(name), filing) } : {}),
     ...(ctx.recapVault ? { unpublished: (name: string, recs: recapFloor.Recording[], floorMs: number, journal?: recapFloor.Journal) => ctx.recapVault!.unpublished(recapVaultSetting(name), recs, floorMs, journal) } : {}),
     skillBrain: brainsSys
       ? {
@@ -2235,8 +2246,8 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       if (!out.ok) throw new Error(out.error);
       return out;
     },
-    closeRun: (name, instance, id, summary) =>
-      deps.skillRun.close(name, meetingRecap.name, recordingKey(id), "done", undefined, { summary }, instance === meetingRecap.name ? undefined : instance),
+    closeRun: (name, instance, id, summary, person) =>
+      deps.skillRun.close(name, meetingRecap.name, itemKeyOf(id, ctx.recapVault ? person : undefined), "done", undefined, { summary }, instance === meetingRecap.name ? undefined : instance),
   });
 
   // Auto-register a Slack person into Tonoman Cloud the moment they connect an integration. The

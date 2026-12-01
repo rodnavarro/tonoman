@@ -67,6 +67,8 @@ export async function applyConfig(db: Pool, cfg: RuntimeConfig, env: NodeJS.Proc
     return hashToken(v);
   };
   for (const p of cfg.pools) {
+    // A recap needs two slots at once (its run waits for its turn), so a pool of one slot cannot finish one (queue/work.ts keeps one slot back for the turn).
+    if ((p.slots ?? DEFAULT_SLOTS) < 2) console.error(`runtime-api: the pool "${p.name}" has 1 slot: a recap cannot finish (its run and its turn need two slots); use 2 or more`);
     await db.query(
       `INSERT INTO pool (id, name, slots_cap, token_hash, app_token_hash) VALUES ($1, $1, $2, $3, $4)
        ON CONFLICT (id) DO UPDATE SET slots_cap = excluded.slots_cap, token_hash = excluded.token_hash, app_token_hash = excluded.app_token_hash`,

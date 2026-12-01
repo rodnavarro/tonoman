@@ -102,13 +102,15 @@ export async function applyItem(db: Pool, poolId: string, item: Item, answerTrac
   // A vault changed (Cloud has waited 60 s and checked that it is worth a refresh): one waiting refresh for the vault. The item has no content, only the vault's id.
   if (item.kind === "vault_changed") {
     const vault = typeof p.vault === "string" ? p.vault : "";
+    // A person's own vault is not granted to any agent, so a refresh as the agent could not reach it: Cloud names the owner (an account id), and the claim's turn token is that person's (their reach has their own vault).
+    const owner = typeof p.user === "string" && p.user.length > 0 && p.user.length <= 200 ? p.user : undefined;
     if (!vault || !item.agentId || !(await agentIsServed(db, poolId, item.agentId))) return true;
     await db.query(
       `INSERT INTO work (id, kind, pool_id, payload)
        SELECT $1, 'vault_refresh', $2, $3
         WHERE NOT EXISTS (SELECT 1 FROM work WHERE pool_id = $2 AND kind = 'vault_refresh' AND state = 'queued' AND payload->>'vault' = $4)
        ON CONFLICT (id) DO NOTHING`,
-      [`vr-${item.id}`, poolId, JSON.stringify({ vault, agent: item.agentId }), vault],
+      [`vr-${item.id}`, poolId, JSON.stringify({ vault, agent: item.agentId, ...(owner ? { user: owner } : {}) }), vault],
     );
     return true;
   }

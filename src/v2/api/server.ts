@@ -9,7 +9,7 @@ import { unseal } from "../cloud/seal";
 import { indexFromResult, MAX_REFRESH_ROUNDS, type IndexBody } from "../cloud/vaultindex";
 import { mintTurnToken, TURN_TIMEOUT_SECONDS, TURN_TOKEN_GRACE_SECONDS } from "../turntoken";
 import { claimNext, endTurn, enqueueMessage, ConversationIdTaken } from "../queue/conversation";
-import { startSkillRun } from "../queue/skillruns";
+import { startSkillRun, SkillRunRefused } from "../queue/skillruns";
 import { openRecord, closeRecord, readRecord, RecordRejected, type RecordKey } from "../queue/skillrecord";
 import { replaceSchedules, ScheduleIdTaken } from "../queue/schedules";
 import { agentIsServed } from "../db/agents";
@@ -21,7 +21,7 @@ import { rosterTag } from "../worker/rosterrow";
 /** A vault refresh ended: publish its index (checked: the vault of the item, small, the index's own fields), and queue the vault again when the refresh got only part of the way. */
 async function finishVaultRefresh(db: Pool, opts: ApiOptions, poolId: string, w: { id: string; payload: unknown }, b: { state?: string; result?: unknown }): Promise<void> {
   if (b.state !== "done") return;
-  const claimed = w.payload as { vault?: string; agent?: string; round?: number };
+  const claimed = w.payload as { vault?: string; agent?: string; user?: string; round?: number };
   if (!claimed.vault) return;
   const { body, again } = indexFromResult(claimed.vault, b.result);
   if (body && opts.vaultIndex) await opts.vaultIndex.publish(poolId, claimed.vault, body);
@@ -32,7 +32,7 @@ async function finishVaultRefresh(db: Pool, opts: ApiOptions, poolId: string, w:
        SELECT $1, 'vault_refresh', $2, $3
         WHERE NOT EXISTS (SELECT 1 FROM work WHERE pool_id = $2 AND kind = 'vault_refresh' AND state = 'queued' AND payload->>'vault' = $4)
        ON CONFLICT (id) DO NOTHING`,
-      [`vr-${w.id}-again`, poolId, JSON.stringify({ vault: claimed.vault, agent: claimed.agent, round }), claimed.vault],
+      [`vr-${w.id}-again`, poolId, JSON.stringify({ vault: claimed.vault, agent: claimed.agent, ...(claimed.user ? { user: claimed.user } : {}), round }), claimed.vault],
     );
   }
 }
@@ -248,11 +248,19 @@ export function createApi(opts: ApiOptions): http.Server {
     }
 
     if (method === "POST" && p === "/v1/skill-runs") {
-      const b = (body ?? {}) as { workflowId?: unknown; run?: { agent?: unknown; skill?: unknown } };
+      const b = (body ?? {}) as { workflowId?: unknown; parent?: unknown; run?: { agent?: unknown; skill?: unknown } };
       if (typeof b.workflowId !== "string" || !b.workflowId || !b.run || typeof b.run.agent !== "string" || typeof b.run.skill !== "string") return err(400, "bad_request", "workflowId and run {agent, skill, ...} are required");
       if (!(await agentIsServed(db, poolId, b.run.agent))) return err(404, "unknown_agent", `no agent "${b.run.agent}" in this pool`);
-      const started = await startSkillRun(db, { poolId, workflowId: b.workflowId, run: b.run as { agent: string; skill: string } });
-      return started ? json(202, { started: true }) : err(409, "already_started", "a run with this id is already queued or running");
+      if (b.parent !== undefined && (typeof b.parent !== "string" || !b.parent || b.parent.length > 200)) return err(400, "bad_request", "parent must be the id of the work item that starts this run");
+      let started: boolean;
+      try {
+        started = await startSkillRun(db, { poolId, workflowId: b.workflowId, run: b.run as { agent: string; skill: string }, ...(b.parent ? { parent: b.parent as string } : {}) });
+      } catch (e) {
+        // A guard of the start (skillruns.ts): too deep, too many open runs of one skill, or a parent that is not this pool's.
+        if (e instanceof SkillRunRefused) return err(e.code === "too_many" ? 429 : 422, e.code, e.message);
+        throw e;
+      }
+      return started ? json(202, { started: true }) : err(409, "already_started", "a run with this id (or this idempotency key) was already started");
     }
 
     // The record of one item of one Skill. The pool comes from the token; another pool's agent is "unknown".

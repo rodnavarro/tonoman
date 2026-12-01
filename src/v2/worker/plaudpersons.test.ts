@@ -33,9 +33,9 @@ describe("personRuns", () => {
     expect(runs.map((r) => r.run.user)).toEqual([A1, A2]); // A3 has no chat id: skipped below
     expect(runs[0]).toEqual({
       workflowId: `plaud-poll:g-bot:${A1}`,
-      run: { agent: "g-bot", skill: "plaud-poll", body: "plaud-poll", user: A1, input: { agent: "g-bot", person: A1, notify: "U1" } },
+      run: { agent: "g-bot", skill: "plaud-poll", body: "plaud-poll", user: A1, person: A1, notify: "U1" },
     });
-    expect((runs[1].run.input as { notify: string }).notify).toBe("U2");
+    expect(runs[1].run.notify).toBe("U2");
   });
   it("a person with no chat id on this agent is not polled and is said: the account, and why (no guess, no notify of somebody else)", () => {
     const { skipped, runs } = personRuns(cfg, input);
@@ -49,7 +49,8 @@ describe("personRuns", () => {
   });
   it("the copy of the skill (a numbered tool copy) is passed on", () => {
     const { runs } = personRuns(cfg, { ...input, copy: "meeting-recap-2" });
-    expect((runs[0].run.input as { copy?: string }).copy).toBe("meeting-recap-2");
+    expect(runs[0].run.copy).toBe("meeting-recap-2");
+    expect(runs[0].workflowId).toBe(`plaud-poll:g-bot:meeting-recap-2:${A1}`);
   });
   it("no connections at all: nothing", () => {
     expect(personRuns({}, input)).toEqual({ runs: [], skipped: [] });

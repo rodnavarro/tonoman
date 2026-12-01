@@ -132,6 +132,32 @@ describe("the tools, answered", () => {
     expect(calls.transcribed).toBe(1);
   });
 
+  it("a transcript is never shared between two people: two people with one recording id each get a transcript from their own login (the cache holds one for each), and the record each one closes is theirs", async () => {
+    const texts: string[] = [];
+    const { call, calls } = made({
+      plaudLogins: async (_n: string, _c: unknown, speaker: string) => [{ label: "mine", user: speaker }],
+      transcribe: async (_n: string, _c: unknown, _r: unknown, user: string | undefined) => (texts.push(String(user)), { text: `words of ${user}`, seconds: 1, by: ["groq"] }),
+    });
+    const a = await call("g-1", "UANA", "plaud", "transcript", { id: "R-1" });
+    const b = await call("g-1", "UBEN", "plaud", "transcript", { id: "R-1" });
+    expect(a.text).toContain("words of UANA");
+    expect(b.text).toContain("words of UBEN");
+    expect(b.text).not.toContain("UANA");
+    expect(texts).toEqual(["UANA", "UBEN"]);
+    const recap = JSON.stringify({ summary: "s", highlights: ["h"], decisions: [], followups: [], meeting: "Launch sync" });
+    await call("g-1", "UANA", "meeting-recap", "file", { id: "R-1", recap });
+    await call("g-1", "UBEN", "meeting-recap", "file", { id: "R-1", recap });
+    expect(calls.published.map((p) => (p as { transcript: string }).transcript)).toEqual(["words of UANA", "words of UBEN"]);
+    expect(calls.closed.map((c) => (c as unknown[])[4])).toEqual(["UANA", "UBEN"]); // the person whose record it is
+  });
+
+  it("a shared login closes the shared record (no person), as before", async () => {
+    const { call, calls } = made({ plaudLogins: async () => [{ label: "Team" }] });
+    await call("g-1", "UANA", "plaud", "transcript", { id: "R-1" });
+    await call("g-1", "UANA", "meeting-recap", "file", { id: "R-1", recap: JSON.stringify({ summary: "s", highlights: ["h"], decisions: [], followups: [], meeting: "Launch sync" }) });
+    expect((calls.closed[0] as unknown[])[4]).toBeUndefined();
+  });
+
   it("a filing that fails says a fixed sentence for the CLASS of the failure, is not closed as done, and what the log holds is the class, the name and a scrubbed text: nothing of any leak probe is in the reply or the log", async () => {
     const NL = String.fromCharCode(10);
     const cases: [string, Error, FailureClass][] = [
@@ -163,14 +189,14 @@ describe("the tools, answered", () => {
   it("RECAP-JOB-POST-HOOK filing closes the job's run as done, for the copy that asked", async () => {
     const { call, calls } = made();
     await call("g-1", "UANA", "meeting-recap", "file", { id: "R-1", recap: { summary: "x", highlights: [], decisions: [], followups: [], meeting: "" } });
-    expect(calls.closed[0]).toEqual(["Rex", "meeting-recap", "R-1", expect.stringContaining("Filed")]);
+    expect(calls.closed[0]).toEqual(["Rex", "meeting-recap", "R-1", expect.stringContaining("Filed"), "UANA"]); // the record of THIS person
   });
 
   it("RECAP-SKIP-CLOSES-RUN a recording that is not a meeting is closed as done with its reason, and nothing is filed", async () => {
     const { call, calls } = made();
     const r = await call("g-1", "UANA", "meeting-recap", "skip", { id: "R-1", reason: "a test press, two words" });
     expect(r).toMatchObject({ status: 200, text: expect.stringContaining("will not be asked about again") });
-    expect(calls.closed[0]).toEqual(["Rex", "meeting-recap", "R-1", expect.stringContaining("a test press, two words")]);
+    expect(calls.closed[0]).toEqual(["Rex", "meeting-recap", "R-1", expect.stringContaining("a test press, two words"), "UANA"]);
     expect(calls.published).toHaveLength(0);
   });
 

@@ -8,6 +8,7 @@ import fixture from "./fixtures/cloud-agent-row.json";
 import type { Envelope } from "../../core/contracts";
 import { wire } from "../../worker/worker";
 import { configFromRoster } from "./runtime";
+import { voiceNeedsVault } from "../../core/controlplane";
 import { canTakeTurns } from "./rosterrow";
 import { runTurnItem, type TurnRuntime } from "./turns";
 import type { WorkItem } from "./client";
@@ -142,5 +143,38 @@ describe("rosterTag: a short fingerprint of the registry values of a roster", ()
   it("the tag does not contain a value", async () => {
     const { rosterTag } = await import("./rosterrow");
     expect(rosterTag([row("a", { botToken: "xoxb-SECRET-1", appToken: "xapp-SECRET-2" })])).not.toMatch(/SECRET|xox/);
+  });
+});
+
+describe("the vault counts of an agent (the roster's `vaults`, Cloud #496)", () => {
+  const withVaults = (v: unknown) => configFromRoster([{ ...cloudRow, config: { ...cloudRow.config, vaults: v } }]).agents[0];
+  it("counts are carried as the agent's own `vaults`", () => {
+    expect(withVaults({ read: 2, write: 1 }).vaults).toEqual({ read: 2, write: 1 });
+    expect(withVaults({ read: 0, write: 0 }).vaults).toEqual({ read: 0, write: 0 });
+  });
+  it("absent (an older Cloud) is unknown, not zero", () => {
+    expect(configFromRoster([cloudRow]).agents[0].vaults).toBeUndefined();
+  });
+  it.each([["a string", "many"], ["null", null], ["a negative count", { read: -1, write: 0 }], ["a fraction", { read: 0.5, write: 1 }], ["a text count", { read: "1", write: "1" }], ["one count missing", { read: 1 }], ["a huge count", { read: 1e12, write: 1 }]])(
+    "%s is unknown too (never trusted into a number)",
+    (_n, bad) => {
+      expect(withVaults(bad).vaults).toBeUndefined();
+    },
+  );
+});
+
+describe("voiceNeedsVault: when the voice flow is left out up front", () => {
+  it("v2, Cloud says the agent may write nowhere, a shared flow: yes", () => {
+    expect(voiceNeedsVault(true, { write: 0 }, false)).toBe(true);
+  });
+  it("v1 never stops on the count (it files with git or its brain store)", () => {
+    expect(voiceNeedsVault(false, { write: 0 }, false)).toBe(false);
+  });
+  it("a count above 0, or no count (an older Cloud), does not stop it", () => {
+    expect(voiceNeedsVault(true, { write: 1 }, false)).toBe(false);
+    expect(voiceNeedsVault(true, undefined, false)).toBe(false);
+  });
+  it("a per-person flow is not stopped by the AGENT's grants: each person's recap goes into their own vault", () => {
+    expect(voiceNeedsVault(true, { write: 0 }, true)).toBe(false);
   });
 });

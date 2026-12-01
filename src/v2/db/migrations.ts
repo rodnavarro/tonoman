@@ -269,6 +269,13 @@ CREATE TABLE job_secret (
   created_at timestamptz NOT NULL DEFAULT now()
 );`,
   },
+  {
+    id: "0017_skill_run_guard_idx",
+    sql: `
+-- The two lookups that every start of a skill run makes (queue/skillruns.ts): the idempotency key of the run (any state), and the open runs of one skill of one agent.
+CREATE INDEX work_skillrun_key_idx ON work (pool_id, (payload->>'idempotencyKey')) WHERE kind = 'skill_run' AND payload->>'idempotencyKey' IS NOT NULL;
+CREATE INDEX work_skillrun_open_idx ON work (pool_id, (payload->>'agent'), (payload->>'skill')) WHERE kind = 'skill_run' AND state IN ('queued','running');`,
+  },
 ];
 
 /** Runs the migrations that have not run yet. Safe to call from several processes. */

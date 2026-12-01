@@ -80,11 +80,12 @@ export function createRecapVault(o: { api: () => string | undefined; token: () =
     const { vault, by } = chooseVault(listed.json.vaults as VaultInfo[], setting);
     if (!vault) throw new ToolFailure("write_refused", `${by} is not in this person's vault list`);
     if (vault.mode !== "write") throw new ToolFailure("write_refused", `${by} is chosen, but this person may not write to it (mode ${String(vault.mode)})`);
-    if (vault.state && vault.state !== "active") throw new ToolFailure("not_connected", "vault not set up");
+    // A person's own vault is `not_created` until its first save: the first commit makes it, and it has no files to ask for.
+    if (vault.state && vault.state !== "active" && vault.state !== "not_created") throw new ToolFailure("not_connected", "vault not set up");
 
     // Worked out on the vault as it is NOW, written in one commit based on what was read. If the vault changed meanwhile (409), it is read and planned again ONCE.
     for (let attempt = 0; attempt < 2; attempt++) {
-      const files = await cloud(`/v1/turn/vaults/${encodeURIComponent(vault.id)}/files`);
+      const files = vault.state === "not_created" ? { status: 200, json: { files: [] as unknown[] } } : await cloud(`/v1/turn/vaults/${encodeURIComponent(vault.id)}/files`);
       if (files.status !== 200 || !Array.isArray(files.json?.files)) throw new ToolFailure("vault_unreachable", "file list");
       const revisionOf = new Map((files.json.files as { path: string; revision: string }[]).map((x) => [x.path, x.revision]));
       const read = async (p: string): Promise<string | undefined> => {
@@ -117,6 +118,8 @@ export function createRecapVault(o: { api: () => string | undefined; token: () =
     if (listed.status !== 200 || !Array.isArray(listed.json?.vaults)) throw new ToolFailure("vault_unreachable", "vault list");
     const { vault, by } = chooseVault(listed.json.vaults as VaultInfo[], setting);
     if (!vault) throw new ToolFailure("write_refused", `${by} is not in this person's vault list`);
+    // A vault that is not created yet has nothing filed.
+    if (vault.state === "not_created") return wanted;
     const files = await cloud(`/v1/turn/vaults/${encodeURIComponent(vault.id)}/files`);
     if (files.status !== 200 || !Array.isArray(files.json?.files)) throw new ToolFailure("vault_unreachable", "file list");
     const paths = (files.json.files as { path: string }[]).map((x) => x.path);

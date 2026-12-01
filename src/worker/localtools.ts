@@ -333,7 +333,8 @@ export interface LocalToolDeps {
     p: { rec: recap.Recording; recap: RecapIn; transcript: string; candidates: CalEvent[]; by: string[] },
   ): Promise<{ published: boolean; path: string; route?: string }>;
   /** Close the run a job opened for this recording, as done (the post hook reads it). Best-effort. */
-  closeRun(name: string, instance: string, recordingId: string, summary: string): Promise<void>;
+  /** `person`: the speaker, when the login is the person's own (a per-person record is theirs). */
+  closeRun(name: string, instance: string, recordingId: string, summary: string, person?: string): Promise<void>;
   now?(): number;
 }
 
@@ -375,7 +376,9 @@ export function localTools(deps: LocalToolDeps) {
 
       const id = String(body.id ?? "").trim();
       if (!id) return { status: 400, text: "Which recording? --id <id>, from tonoman plaud list." };
-      const key = `${name}:${login.label}:${id}`;
+      // The person is in the key: two people each have a login called "mine", and a transcript is never another person's.
+      const person = login.user ? speaker : undefined;
+      const key = `${name}:${person ?? ""}:${login.label}:${id}`;
       let got = made.get(key);
       if (!got) {
         const rec = (await deps.listRecordings(creds, 50)).find((r) => r.id === id);
@@ -402,7 +405,7 @@ export function localTools(deps: LocalToolDeps) {
         const reason = String(body.reason ?? "").trim();
         if (!reason) return { status: 400, text: "Why is it not filed? --reason <why>, for example \"no speech\" or \"a test press, two words\"." };
         const summary = `Not filed: “${got.rec.title}”, ${reason.slice(0, 300)}`;
-        await deps.closeRun(name, copy, id, summary);
+        await deps.closeRun(name, copy, id, summary, person);
         return { status: 200, text: `${summary}. It is closed and will not be asked about again. Tell them in one line.` };
       }
 
@@ -429,7 +432,7 @@ export function localTools(deps: LocalToolDeps) {
         return { status: 502, text: `Nothing was filed. ${FAILURE_SENTENCE[cls]}` };
       }
       if (!filed.published) return { status: 200, text: `Already filed at ${filed.path}; nothing changed.` };
-      await deps.closeRun(name, copy, id, `Filed “${got.rec.title}” at ${filed.path}${filed.route ? ` (route ${filed.route})` : ""}.`).catch(() => {});
+      await deps.closeRun(name, copy, id, `Filed “${got.rec.title}” at ${filed.path}${filed.route ? ` (route ${filed.route})` : ""}.`, person).catch(() => {});
       return { status: 200, text: `Filed “${got.rec.title}” at ${filed.path}${filed.route ? ` (route ${filed.route})` : ""}.` };
     }
 
