@@ -78,6 +78,8 @@ export async function pinMcpServers(
   servers: McpHttpServer[],
   lookup: (host: string) => Promise<{ address: string }[]> = (h) => dns.promises.lookup(h, { all: true }),
   timeoutMs = 5000,
+  /** Tests only: an extra root to trust for the servers' certificates (the real worker trusts the system's roots). The certificate is always checked against the server's own NAME. */
+  tls: { ca?: string } = {},
 ): Promise<PinnedServers> {
   const { addresses, problems } = await resolveAll(servers, lookup, timeoutMs);
   if (problems.length) throw new McpServerUnavailable(problems);
@@ -105,7 +107,7 @@ export async function pinMcpServers(
     const lib = u.protocol === "https:" ? https : http;
     let up: http.ClientRequest;
     try {
-      up = lib.request({ host: bare(u.hostname), port: u.port || (u.protocol === "https:" ? 443 : 80), method: req.method, path: rest, headers, lookup: target.pin as net.LookupFunction, agent: false });
+      up = lib.request({ host: bare(u.hostname), port: u.port || (u.protocol === "https:" ? 443 : 80), method: req.method, path: rest, headers, lookup: target.pin as net.LookupFunction, agent: false, ...(tls.ca ? { ca: tls.ca } : {}) });
     } catch {
       return refuse(res, 400, "bad request");
     }
