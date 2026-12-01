@@ -143,6 +143,14 @@ describe("the schedule's `skills-tick` item reads the login too (the recap's sch
     expect(started).toHaveLength(1);
     expect(cloudSeen.map((c) => c.method + " " + c.url)).toContain("POST /v1/turn/connections/plaud/s1/access-token");
   });
+  it("a tick with no recap copy due, and an agenda-tick, make no Cloud call at all (the login is read only when a copy is due)", async () => {
+    cloudSeen.length = 0;
+    const agendaOnly = row("g-tick3", "shared", [conn(null, "shared")]);
+    (agendaOnly.config as { skills?: unknown }).skills = [{ name: "agenda-brief", schedule_enabled: true, config: { times: "03:00" } }];
+    expect((await poll(agendaOnly, {}, { notify: "UOWNER" }, "skills-tick")).result).toEqual({ state: "done" });
+    await poll(withCopy(row("g-tick4", "shared", [conn(null, "shared")])), {}, { notify: "UOWNER", version: 1 }, "agenda-tick");
+    expect(cloudSeen).toEqual([]);
+  });
   it("a login that Cloud no longer has does not fail the tick (the agenda copies run in it): nothing is started", async () => {
     cloudHasShared = false;
     try {
