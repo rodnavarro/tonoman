@@ -202,10 +202,12 @@ describe("receipts file", () => {
     // the same, with another inode (where the system gives one)
     const l = await fs.lstat(path.join(dir, "lunch.jpg"));
     if (l.ino) {
+      // Not `ino + 1`: on Windows a file id can be above 2^53, where the +1 is lost in a number and the "other" inode is the same one.
+      const fakeIno = Number(l.ino) === 1 ? 2 : 1;
       const spy2 = vi.spyOn(fs, "open").mockImplementation((async (p: string, flags: string) => {
         const h = await real(p, flags);
         const stat = h.stat.bind(h);
-        h.stat = (async (o?: unknown) => withStat(await stat(o as never), { ino: Number(l.ino) + 1 })) as never;
+        h.stat = (async (o?: unknown) => withStat(await stat(o as never), { ino: fakeIno })) as never;
         return h;
       }) as never);
       try {
