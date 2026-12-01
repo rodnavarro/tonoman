@@ -4,7 +4,7 @@
 // result. The turn code is the same code v1 runs under Temporal. Here the cancel signal and the
 // heartbeat come from the worker's loop. A message that `admit` stops ends the item `done` with no turn.
 import type { Envelope, TurnUsage } from "../../core/contracts";
-import { failureReason, isNotLoggedInError, notLoggedInNotice, RESTART_NOTE } from "../../turnfailure";
+import { budgetNotice, failureReason, isNotLoggedInError, notLoggedInNotice, RESTART_NOTE } from "../../turnfailure";
 import { runInTurn, type TurnContext } from "../../worker/turncontext";
 import type { Admission } from "../../worker/admit";
 import type { NoticeInput, TurnInput } from "../../worker/activities";
@@ -168,14 +168,16 @@ async function turnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext, re
     // Never die silently: a turn that failed still owes the person an explanation (as v1's workflow does).
     const why = failureReason(e);
     const authFailure = isNotLoggedInError(why);
+    // A turn that the gateway refused for its budget is told with the gateway's own sentence, in the chat and in the trace.
+    const budget = budgetNotice(why);
     // The turn failed for good: this is the error the chat shows (the error of one attempt, which the turn code repaired, is not sent).
-    rec.emit("error", { message: why.slice(0, 500) });
+    rec.emit("error", { message: budget ? budget.replace(/^⚠️ /, "") : why.slice(0, 500) });
     await runInTurn(turnCtx, () =>
       rt.postNotice({
         agent: p.agent,
         conversation: p.conversation,
         channel: p.channel,
-        text: authFailure ? notLoggedInNotice() : `⚠️ I hit an error and couldn't finish that — ${why.slice(0, 200)}`,
+        text: budget ?? (authFailure ? notLoggedInNotice() : `⚠️ I hit an error and couldn't finish that — ${why.slice(0, 200)}`),
         authFailure: authFailure ? { user: p.user ?? undefined, reason: why } : undefined,
       }),
     ).catch(() => {});

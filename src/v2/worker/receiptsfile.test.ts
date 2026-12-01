@@ -24,6 +24,7 @@ beforeEach(async () => {
   await fs.writeFile(path.join(dir, "lunch.jpg"), PHOTO);
 });
 afterEach(async () => {
+  vi.restoreAllMocks(); // a spy on fs.open must never reach the next test
   await vault.close();
   await fs.rm(dir, { recursive: true, force: true });
 });
