@@ -16,6 +16,8 @@ export interface FakeVault {
   commitAnswer: { status: number; body: unknown } | null;
   /** When set, the NEXT commit answers this (and the fake goes back to taking files). */
   commitAnswerOnce: { status: number; body: unknown } | null;
+  /** When true, a commit that does not match the vault is refused as Cloud refuses it: `409 revision_changed` when a file has a `basedOn` that is not its revision now, or has none and the file is there. */
+  strict: boolean;
   commits: { message?: string; files: { path: string; text?: string; base64?: string; basedOn?: string }[] }[];
   close(): Promise<void>;
 }
@@ -29,6 +31,7 @@ export async function startFakeVault(vaultId = "v1"): Promise<FakeVault> {
     head: "h0",
     commitAnswer: null,
     commitAnswerOnce: null,
+    strict: false,
     commits: [],
     close: async () => {},
   };
@@ -56,6 +59,7 @@ export async function startFakeVault(vaultId = "v1"): Promise<FakeVault> {
         }
         if (f.commitAnswer) return send(f.commitAnswer.status, f.commitAnswer.body);
         const body = JSON.parse(b) as FakeVault["commits"][number];
+        if (f.strict && body.files.some((x) => (x.basedOn !== undefined ? x.basedOn !== f.files[x.path]?.revision : f.files[x.path] !== undefined))) return send(409, { error: "revision_changed" });
         f.commits.push(body);
         f.head = `h${f.commits.length}`;
         for (const x of body.files) f.files[x.path] = x.base64 !== undefined ? { text: Buffer.from(x.base64, "base64").toString("latin1"), base64: x.base64, revision: `c${f.commits.length}` } : { text: x.text ?? "", revision: `c${f.commits.length}` };
