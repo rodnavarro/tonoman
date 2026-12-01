@@ -32,6 +32,7 @@ import type { TurnRuntime } from "./turns";
 import type { SkillRuntime } from "./skills";
 import { WorkflowExecutionAlreadyStartedError } from "@temporalio/common";
 import { AlreadyStarted } from "./client";
+import { cliRun, createTurnCli } from "./turncli";
 
 /** PURE: the Claude session id of a session key. The queue holds the key, so the id comes from it. */
 export function sessionIdOf(key: string): string {
@@ -182,15 +183,22 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       return key.startsWith(base) ? s.key + key.slice(base.length) : key;
     };
     // Every harness run of a turn goes through here, so its events are recorded.
+    // The `tonoman` command of a turn is made from its turn token (turncli.ts), in the folder the turn users may read when they are on.
+    const installCli = createTurnCli(
+      process.env.TONOMAN_TURN_USERS === "on"
+        ? process.env.TONOMAN_TOOLS_DIR || "/srv/tonoman/tools"
+        : path.join(process.env.TONOMAN_STATE_ROOT ?? path.join(os.homedir(), ".tonoman"), "_cli"),
+    );
     const agent = (name: string) => {
       const a = b.deps.agent(name);
       if (!a) return a;
+      const aRun = cliRun(a.run.bind(a) as never, installCli) as typeof a.run;
       return { ...a, run: (...args: Parameters<typeof a.run>) => {
         const t = traces.getStore();
         // Through the gateway the model is the one the gateway forwards (a Bedrock id), not the agent's alias ("sonnet").
         const gw = currentHarnessEnv()?.ANTHROPIC_MODEL;
         if (gw) args = [{ ...args[0], model: gw }, ...args.slice(1)] as typeof args;
-        const run = a.run(...args);
+        const run = aRun(...args);
         return t ? traced(run, t.rec, t.tools, t.state, args[0].prompt, args[0].model) : run;
       } };
     };
