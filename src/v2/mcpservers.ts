@@ -1,5 +1,4 @@
 // The MCP servers that a job brings (docs/v2/contract.md, "MCP servers of a job"): `mcpServers: [{ name, url, headers }]` on POST /v1/jobs.
-import * as dns from "node:dns";
 import * as net from "node:net";
 
 // One check, used by runtime-api when the job is made and again by the worker before it writes the file. An error names the server and the rule, never a value:
@@ -139,34 +138,4 @@ export function isRefusedAddress(address: string): boolean {
   if (b[0] === 0x00 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b && zero(4, 12)) return v4(b.slice(12)); // 64:ff9b::/96 (NAT64): a gateway turns it into the IPv4 address
   if (b[0] === 0x20 && b[1] === 0x02) return v4(b.slice(2, 6)); // 2002::/16 (6to4): the IPv4 address is in the next 32 bits
   return false;
-}
-
-export interface ResolvedProblem {
-  name: string;
-  why: "refused_address";
-}
-
-/** Resolves the host of each server (not one that is an address already: that was checked) and names the servers that are at a refused address. A name that does not resolve, or a lookup
- *  that takes too long, is not a problem here: a server that cannot be reached is found by the harness's own check, and the job does not wait for DNS. */
-export async function resolvedProblems(
-  servers: { name: string; url: string }[],
-  lookup: (host: string) => Promise<{ address: string }[]> = (h) => dns.promises.lookup(h, { all: true }),
-  timeoutMs = 5000,
-): Promise<ResolvedProblem[]> {
-  const checked = await Promise.all(
-    servers.map(async (s): Promise<ResolvedProblem | null> => {
-      const host = new URL(s.url).hostname.replace(/\.+$/, "").replace(/^\[|\]$/g, "");
-      if (net.isIP(host)) return null;
-      let timer: NodeJS.Timeout | undefined;
-      try {
-        const found = await Promise.race([lookup(host), new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error("slow")), timeoutMs)))]);
-        return found.some((f) => isRefusedAddress(f.address)) ? { name: s.name, why: "refused_address" } : null;
-      } catch {
-        return null;
-      } finally {
-        clearTimeout(timer);
-      }
-    }),
-  );
-  return checked.filter((x): x is ResolvedProblem => x !== null);
 }

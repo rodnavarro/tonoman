@@ -177,8 +177,8 @@ export const MINIMAL_SYSTEM_PROMPT =
 /** A server that an MCP-only run needs and cannot use. Names only: never an address or a header. */
 export interface McpProblem {
   name: string;
-  /** not_connected: it did not connect. no_tools: it connected and listed no tool. missing: the harness did not report it at all. */
-  why: "not_connected" | "no_tools" | "missing" | "refused_address";
+  /** not_connected: it did not connect. no_tools: it connected and listed no tool. missing: the harness did not report it at all. refused_address / unresolved: the worker's own check of the name, before the run. */
+  why: "not_connected" | "no_tools" | "missing" | "refused_address" | "unresolved";
 }
 
 const WHY: Record<McpProblem["why"], string> = {
@@ -186,6 +186,7 @@ const WHY: Record<McpProblem["why"], string> = {
   no_tools: "connected but listed no tools",
   missing: "was not reported by the harness",
   refused_address: "is at an address that is refused",
+  unresolved: "has a name that could not be resolved",
 };
 
 /** The failure of an MCP-only run whose servers are not all usable. The run was stopped before the model was asked. */
