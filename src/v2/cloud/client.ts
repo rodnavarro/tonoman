@@ -5,7 +5,7 @@ export interface SyncAnswer {
   version: string;
   /** The roster as Cloud serves a worker; null when `since` is the current version. */
   roster: { agents: Array<{ guid: string } & Record<string, unknown>> } | null;
-  items: Array<{ id: string; kind: "chat" | "teams" | "skill_run" | "trace_request" | "schedules_request"; agentId: string | null; payload: Record<string, any>; createdAt: string }>;
+  items: Array<{ id: string; kind: "chat" | "teams" | "skill_run" | "trace_request" | "schedules_request" | "vault_changed"; agentId: string | null; payload: Record<string, any>; createdAt: string }>;
 }
 
 /** A call Cloud refused or could not answer. `status` tells a refusal that will not change (404) from a fault that may pass (5xx). */
@@ -48,6 +48,10 @@ export class CloudClient {
   /** A turn or a skill run has ended: Cloud refuses its turn token from now on. */
   endTurn(workId: string): Promise<unknown> {
     return this.call("POST", `/v1/runtime/turns/${encodeURIComponent(workId)}/end`, {});
+  }
+  /** The index of a vault that the refresh worked out (the map, the topics, the graph). Pool credential. */
+  putIndex(vaultId: string, index: unknown): Promise<unknown> {
+    return this.call("PUT", `/v1/system/brains/${encodeURIComponent(vaultId)}/index`, index);
   }
   /** The values of `registry:` refs of this pool's agents. A value is null when Cloud does not resolve it; it never says why. */
   resolveSecrets(refs: Array<{ agent: string; ref: string }>): Promise<{ values: Array<{ agent: string; ref: string; value: string | null }> }> {

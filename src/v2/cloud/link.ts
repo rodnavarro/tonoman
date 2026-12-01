@@ -37,12 +37,36 @@ export async function applyRoster(db: Pool, poolId: string, roster: NonNullable<
   return changed + (gone.rowCount ?? 0);
 }
 
+export const SWITCHED_OFF = "This agent is switched off.";
+
+/**
+ * Answers a Hub chat item for a disabled agent. No worker is involved (a disabled agent is not in the roster): the runtime
+ * writes the reply itself, as a finished `notice` work item with one `reply` event, which the push to Cloud sends like the
+ * reply of a turn. The id of the work item comes from the item, so an item that Cloud sends again gives one reply. An agent
+ * that this pool does not have is not "switched off", so it gets no reply.
+ */
+async function tellSwitchedOff(db: Pool, poolId: string, itemId: string, agentId: string, p: Record<string, unknown>): Promise<void> {
+  if (!(await db.query("SELECT 1 FROM agent WHERE id = $1 AND pool_id = $2", [agentId, poolId])).rowCount) return;
+  const conversation = String(p.conversationId ?? `hub:${agentId}:${p.userId ?? ""}`);
+  const workId = `off-${itemId}`;
+  const made = await db.query(
+    `INSERT INTO work (id, kind, pool_id, state, payload, ended_at) VALUES ($1, 'notice', $2, 'done', $3, now()) ON CONFLICT (id) DO NOTHING RETURNING id`,
+    [workId, poolId, JSON.stringify({ agent: agentId, conversation, channel: "hub", notice: "disabled" })],
+  );
+  if (!made.rowCount) return; // sent again before the ack: already answered
+  await db.query("INSERT INTO run_event (work_id, seq, kind, body) VALUES ($1, 1, 'reply', $2)", [workId, JSON.stringify({ op: "send", id: "1", conversation, text: SWITCHED_OFF })]);
+}
+
 /** Stores one inbound item. Returns false for a kind this runtime does not handle yet (it is not acknowledged). */
 export async function applyItem(db: Pool, poolId: string, item: Item, answerTrace: (id: string, t: unknown) => Promise<unknown>): Promise<boolean> {
   const p = item.payload;
   // These three kinds start something on an agent's name. They do not come through the API routes, so they ask here whether the
   // agent is served. An item for an agent that is disabled (or not in this pool) is acknowledged and dropped: Cloud does not send it again.
-  if ((item.kind === "chat" || item.kind === "teams" || item.kind === "skill_run") && item.agentId && !(await agentIsServed(db, poolId, item.agentId))) return true;
+  if ((item.kind === "chat" || item.kind === "teams" || item.kind === "skill_run") && item.agentId && !(await agentIsServed(db, poolId, item.agentId))) {
+    // A person who writes in the Hub to an agent that is switched off gets one line back. Nothing else is queued.
+    if (item.kind === "chat") await tellSwitchedOff(db, poolId, item.id, item.agentId, p);
+    return true;
+  }
   if (item.kind === "chat" && item.agentId) {
     // The item id is the message id. Cloud may send an item again before the ack: the second insert is refused.
     if ((await db.query("SELECT 1 FROM message WHERE id = $1", [item.id])).rowCount) return true;
@@ -72,6 +96,19 @@ export async function applyItem(db: Pool, poolId: string, item: Item, answerTrac
       userId: m.userId,
       text: m.text,
     });
+    return true;
+  }
+  // A vault changed (Cloud has waited 60 s and checked that it is worth a refresh): one waiting refresh for the vault. The item has no content, only the vault's id.
+  if (item.kind === "vault_changed") {
+    const vault = typeof p.vault === "string" ? p.vault : "";
+    if (!vault || !item.agentId || !(await agentIsServed(db, poolId, item.agentId))) return true;
+    await db.query(
+      `INSERT INTO work (id, kind, pool_id, payload)
+       SELECT $1, 'vault_refresh', $2, $3
+        WHERE NOT EXISTS (SELECT 1 FROM work WHERE pool_id = $2 AND kind = 'vault_refresh' AND state = 'queued' AND payload->>'vault' = $4)
+       ON CONFLICT (id) DO NOTHING`,
+      [`vr-${item.id}`, poolId, JSON.stringify({ vault, agent: item.agentId }), vault],
+    );
     return true;
   }
   if (item.kind === "skill_run" && item.agentId) {
@@ -137,7 +174,11 @@ const refused = (e: unknown) => e instanceof CloudError && e.status === 404;
 export async function pushEvents(db: Pool, poolId: string, client: Pick<CloudClient, "events">): Promise<number> {
   const after = Number((await cursor(db, poolId, "events")) || 0);
   const r = await db.query(
-    `SELECT e.id, e.work_id, e.seq, e.kind, e.body, c.agent_id, c.id AS conversation_id, c.channel
+    // A turn names its conversation by its row. A `notice` that the runtime wrote itself (a disabled agent) names it in its payload.
+    `SELECT e.id, e.work_id, e.seq, e.kind, e.body,
+            COALESCE(c.agent_id, CASE WHEN w.kind = 'notice' THEN w.payload->>'agent' END) AS agent_id,
+            COALESCE(c.id, CASE WHEN w.kind = 'notice' THEN w.payload->>'conversation' END) AS conversation_id,
+            COALESCE(c.channel, CASE WHEN w.kind = 'notice' THEN w.payload->>'channel' END) AS channel
        FROM run_event e JOIN work w ON w.id = e.work_id
        LEFT JOIN conversation c ON w.kind = 'turn' AND c.id = w.ref_id
       WHERE w.pool_id = $1 AND e.id > $2 ORDER BY e.id LIMIT 500`,

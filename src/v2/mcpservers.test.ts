@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { validateMcpServers, mcpIdentity, parseAllowedHosts, MAX_MCP_SERVERS } from "./mcpservers";
+import { validateMcpServers, mcpIdentity, parseAllowedHosts, isRefusedAddress, resolvedProblems, MAX_MCP_SERVERS } from "./mcpservers";
 
 const ok = (over: Record<string, unknown> = {}) => ({ name: "crm", url: "https://crm.example.test/mcp", headers: { Authorization: "Bearer abc" }, ...over });
 
@@ -82,5 +82,44 @@ describe("TONOMAN_JOB_MCP_ALLOWED_HOSTS: the operator widens http for exact host
       expect(() => parseAllowedHosts(bad), bad).toThrow(/TONOMAN_JOB_MCP_ALLOWED_HOSTS/);
     }
     expect(() => parseAllowedHosts("10.0.0.5")).not.toThrow(); // a private address is the operator's call
+  });
+});
+
+describe("connect time: what a name resolves to (cloud#429)", () => {
+  it("isRefusedAddress: the metadata address and the whole link-local range, in every notation of the address a resolver gives", () => {
+    for (const a of ["169.254.169.254", "169.254.0.1", "169.254.255.255", "100.100.100.200", "::ffff:169.254.169.254", "::ffff:a9fe:a9fe", "::FFFF:A9FE:A9FE", "fd00:ec2::254", "FD00:EC2:0:0:0:0:0:254", "fe80::1", "febf::1", "[fe80::1]", "::ffff:100.100.100.200", "::ffff:6464:64c8",
+      // NAT64 (64:ff9b::/96) and the old IPv4-compatible form carry an IPv4 address in their last 32 bits; so does 6to4 (2002::/16) in the next 32
+      "64:ff9b::a9fe:a9fe", "64:FF9B::A9FE:A9FE", "64:ff9b:0:0:0:0:a9fe:a9fe", "64:ff9b::169.254.169.254", "64:ff9b::6464:64c8", "64:ff9b::a9fe:aa02", "64:ff9b::100.100.100.200",
+      "::a9fe:a9fe", "::A9FE:A9FE", "::169.254.169.254", "0:0:0:0:0:0:a9fe:a9fe", "0000:0000:0000:0000:0000:0000:a9fe:a9fe", "::6464:64c8", "2002:a9fe:a9fe::1", "2002:A9FE:AA02:0:0:0:0:1"]) {
+      expect(isRefusedAddress(a), a).toBe(true);
+    }
+    for (const a of ["93.184.216.34", "10.0.0.5", "127.0.0.1", "192.168.1.1", "169.253.1.1", "169.255.1.1", "::1", "2606:4700::1111", "fec0::1", "::ffff:10.0.0.5", "fd00:ec3::254", "not an address", "64:ff9b::5db8:d822", "64:ff9b::a00:5", "::a00:5", "::", "2002:5db8:d822::1",
+      "64:ff9b:1::a9fe:a9fe" /* the local-use NAT64 prefix is a /48, not the /96 that a gateway uses for the public one: not the form of this rule */])  {
+      expect(isRefusedAddress(a), a).toBe(false);
+    }
+  });
+  const servers = [{ name: "crm", url: "https://crm.example.test/mcp", headers: {} }, { name: "docs", url: "http://docs-svc:8080/mcp", headers: {} }];
+  const lookup = (table: Record<string, string[]>) => async (host: string) => {
+    if (!(host in table)) throw Object.assign(new Error("getaddrinfo ENOTFOUND " + host), { code: "ENOTFOUND" });
+    return table[host].map((address) => ({ address }));
+  };
+  it("a name that resolves to a refused address is a problem, named by the server's name (any one of several addresses is enough)", async () => {
+    const p = await resolvedProblems(servers, lookup({ "crm.example.test": ["93.184.216.34", "169.254.169.254"], "docs-svc": ["10.1.2.3"] }));
+    expect(p).toEqual([{ name: "crm", why: "refused_address" }]);
+    expect(JSON.stringify(p)).not.toContain("169.254");
+    expect(JSON.stringify(p)).not.toContain("example");
+  });
+  it("names that resolve to ordinary addresses, an address that is written in the url, and a name that does not resolve at all, are no problem here (a server that cannot be reached is the init check's)", async () => {
+    expect(await resolvedProblems(servers, lookup({ "crm.example.test": ["93.184.216.34"], "docs-svc": ["10.1.2.3"] }))).toEqual([]);
+    expect(await resolvedProblems(servers, lookup({}))).toEqual([]);
+    expect(await resolvedProblems([{ name: "ip", url: "https://93.184.216.34/mcp", headers: {} }], lookup({}))).toEqual([]);
+  });
+  it("every server is checked, and a lookup that hangs does not hang the job", async () => {
+    const both = await resolvedProblems(servers, lookup({ "crm.example.test": ["fe80::1"], "docs-svc": ["::ffff:169.254.169.254"] }));
+    expect(both.map((x) => x.name)).toEqual(["crm", "docs"]);
+    const slow = async () => new Promise<{ address: string }[]>(() => {});
+    const t0 = Date.now();
+    expect(await resolvedProblems(servers, slow, 200)).toEqual([]);
+    expect(Date.now() - t0).toBeLessThan(2000);
   });
 });
