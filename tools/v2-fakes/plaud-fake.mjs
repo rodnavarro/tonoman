@@ -1,6 +1,6 @@
 // TEST ONLY. NEVER RUN ON A SHARED NETWORK: the control routes below have no authentication.
 // A fake of the Plaud third-party API, for the v2 recap proof (#392). No dependencies: `node plaud-fake.mjs`.
-// Env: PORT (default 8400), HOST (default 127.0.0.1; set 0.0.0.0 only inside the stack's own network), PUBLIC_URL (the address the worker uses, default http://localhost:<PORT>; it is put in the audio link).
+// Env: PORT (default 8400), HOST (default 127.0.0.1: this machine only; for a stack, the gateway address of the stack's network, or run it as a container in that network with the port unpublished; never 0.0.0.0 on a machine with a LAN), PUBLIC_URL (the address the worker uses, default http://localhost:<PORT>; it is put in the audio link).
 //
 // What the worker calls (src/worker/plaudapi.ts):
 //   GET /open/third-party/files/?page=1&page_size=N  -> {data: [{id, name, start_at, duration}]}

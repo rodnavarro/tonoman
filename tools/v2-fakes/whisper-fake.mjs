@@ -1,6 +1,6 @@
 // TEST ONLY. NEVER RUN ON A SHARED NETWORK.
 // A fake of an OpenAI-compatible transcription server (faster-whisper, LiteLLM whisper-1), for the v2 recap
-// proof (#392). No dependencies: `node whisper-fake.mjs`. Env: PORT (default 8181), HOST (default 127.0.0.1; set 0.0.0.0 only inside the stack's own network).
+// proof (#392). No dependencies: `node whisper-fake.mjs`. Env: PORT (default 8181), HOST (default 127.0.0.1: this machine only; for a stack, the gateway address of the stack's network, or a container in that network with the port unpublished; never 0.0.0.0 on a machine with a LAN).
 //   POST /v1/audio/transcriptions (multipart: file, model, response_format, prompt?) -> {text, language, duration, segments}
 //   GET  /v1/models                                                                -> {data: [{id: "whisper-1"}]}
 // It never reads the audio. The text is fixed, so the recap can be checked.
