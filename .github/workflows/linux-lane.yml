@@ -1,0 +1,30 @@
+# The Linux lane in CI: the tests that need Linux and root (privilege drop, symlinks, file modes, PowerShell on Linux) and that vitest SKIPS in silence on Windows or Mac.
+# The same file a laptop runs in a container (`npm run test:linux`): scripts/linux-lane-run.sh. It proves in the run that it is root with setpriv, pwsh and symlinks.
+# No secret is used or needed: it reads the repository and installs from the lock file. Pull requests only, into the v2 tip and main.
+name: linux-lane
+
+on:
+  pull_request:
+    branches: [main, feat/tonoman-runtime-v2]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-lane-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lane:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      # Root, because the privilege-drop tests need it. The runner has sudo; `env PATH` keeps node and npx.
+      - name: Linux-only tests, as root
+        run: sudo env "PATH=$PATH" LANE_OUT="$RUNNER_TEMP/linux-lane" CI=1 sh scripts/linux-lane-run.sh
