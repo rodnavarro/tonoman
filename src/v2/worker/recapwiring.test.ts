@@ -99,7 +99,7 @@ afterAll(async () => {
 
 const skill = { id: "mr", name: "meeting-recap", instance: "meeting-recap", since: "2026-01-01T00:00:00.000Z", config: {}, source: null, version: 1, bindings: {}, requires: [], scheduleEnabled: false };
 const voice = { plaud_scope: "shared", "transcribe.1.url": "http://127.0.0.1:8484/v1", "transcribe.1.model": "whisper-1", "summarize.1.url": "http://127.0.0.1:8484/v1", "summarize.1.model": "m", notify_user: "UANA" };
-const row = (): RosterRow =>
+const row = (withSource = true, flow: Record<string, string> = voice): RosterRow =>
   ({
     id: "g-ana",
     source: "cloud",
@@ -108,10 +108,10 @@ const row = (): RosterRow =>
       name: "ana",
       channel: "slack",
       skills: [skill],
-      flows: { voice },
+      flows: { voice: flow },
       connections: [{ kind: "plaud", alias: "s1", scope: "shared", accountId: null, status: "connected", connectedAt: "2026-01-01T00:00:00.000Z" }],
       // The voice flow is wired from the agent's second-brain source (its mirror is the worker's own business; nothing is filed there).
-      secondbrain: [{ id: "sb1", label: "Brain", repo_url: "https://git.example.test/brain.git", secret_ref: null, subpath: "" }],
+      secondbrain: withSource ? [{ id: "sb1", label: "Brain", repo_url: "https://git.example.test/brain.git", secret_ref: null, subpath: "" }] : [],
       principals: [{ kind: "slack_user_id", value: "UANA", label: "Ana" }],
       botTokenRef: "registry:bot",
       appTokenRef: "registry:app",
@@ -120,8 +120,10 @@ const row = (): RosterRow =>
   }) as unknown as RosterRow;
 
 /** One turn of agent g-ana whose runner calls `tonoman meeting-recap file` the way the command would. */
-async function fileInATurn(): Promise<{ status: number; text: string }> {
-  vi.spyOn(console, "log").mockImplementation(() => {});
+const logged: string[] = [];
+async function fileInATurn(agent: RosterRow = row()): Promise<{ status: number; text: string }> {
+  logged.length = 0;
+  vi.spyOn(console, "log").mockImplementation((...a) => void logged.push(a.join(" ")));
   vi.spyOn(console, "error").mockImplementation(() => {});
   let answer = { status: -1, text: "not called" };
   vi.spyOn(Runner.prototype, "run").mockImplementation(async function* (req: TurnRequest): AsyncGenerator<TurnEvent> {
@@ -134,7 +136,7 @@ async function fileInATurn(): Promise<{ status: number; text: string }> {
     answer = { status: f.status, text: await f.text() };
     yield { kind: "done", final: "ok", usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0 } } as TurnEvent;
   });
-  const client = { roster: async () => ({ version: 1, agents: [row()] }) } as unknown as ApiClient;
+  const client = { roster: async () => ({ version: 1, agents: [agent] }) } as unknown as ApiClient;
   const stop = new AbortController();
   const rt = await createTurnRuntime(client, stop.signal, () => {}, { inference: "bedrock", servesLogins: true });
   const item = { id: "w1", kind: "turn", attempt: 1, lease_until: "", payload: { agent: "g-ana", conversation: "C1", channel: "slack", user: "UANA", text: "hello", sessionKey: "C1#UANA", resume: false, gatewayToken: "gw.tok", turnToken: TOKEN, cloudApiUrl: cloudUrl } } as unknown as WorkItem;
@@ -155,5 +157,22 @@ describe("`tonoman meeting-recap file` in a v2 turn, through the real runtime", 
     expect(vault.commits).toHaveLength(1);
     expect(vault.commits[0]!.files.map((f) => f.path).sort()).toEqual(expect.arrayContaining([expect.stringMatching(/^Meetings\/.*\.md$/), expect.stringMatching(/Transcript\.md$/)]));
     expect(vault.seen.every((s) => s.auth === `Bearer ${TOKEN}`)).toBe(true); // the turn token, nothing else
+  });
+
+  it("an agent with the vault and NO second-brain source gets its recaps: the voice flow is wired and the recap is filed into the vault", async () => {
+    vault.commits.length = 0;
+    vault.files = {};
+    const a = await fileInATurn(row(false));
+    expect(a.status, a.text).toBe(200);
+    expect(vault.commits).toHaveLength(1);
+    expect(logged.join(" | ")).toMatch(/voice flow ready/);
+  });
+  it("an agent with no transcription provider has no voice flow, and the log says what it needs (the vault is not the missing piece)", async () => {
+    const noTranscribe = { ...voice };
+    delete (noTranscribe as Record<string, string>)["transcribe.1.url"];
+    delete (noTranscribe as Record<string, string>)["transcribe.1.model"];
+    const a = await fileInATurn(row(false, noTranscribe));
+    expect(a.status).not.toBe(200);
+    expect(logged.join(" | ")).toMatch(/has no voice flow \(needs a transcription provider.*no second-brain source is needed/);
   });
 });

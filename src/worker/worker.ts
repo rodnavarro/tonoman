@@ -1389,9 +1389,11 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       ? await providersFrom(rowTranscribe, name, a.cfg.guid)
       : envTranscribe(process.env);
     const summarize = rowSummarize.length ? await providersFrom(rowSummarize, name, a.cfg.guid) : envSummarize(process.env);
-    if (transcribe.length === 0 || !src) {
+    // v1 files into the agent's second-brain checkout, so it needs a source. On v2 Tonoman Cloud serves the vault (recapvault.ts): the recap is filed there, so no second-brain source is needed.
+    const needsSource = !ctx.recapVault;
+    if (transcribe.length === 0 || (!src && needsSource)) {
       console.log(
-        `worker: ${name} has no voice flow (needs a transcription provider — transcribe.* rows or GROQ_API_KEY — and a second-brain source)`,
+        `worker: ${name} has no voice flow (needs a transcription provider — transcribe.* rows or GROQ_API_KEY —${needsSource ? " and a second-brain source" : " the recap is filed into the vault, no second-brain source is needed"})`,
       );
       return;
     }
@@ -1446,9 +1448,10 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       calendars.push({ kind: c.kind, alias: c.alias, url });
     }
 
-    const token = await resolveRef(src.secret_ref, a.cfg.guid);
-    const pushUrl = token ? src.repo_url.replace("https://", `https://x-access-token:${token}@`) : src.repo_url;
-    const dir = path.join(process.env.TONOMAN_STATE_ROOT ?? "/root/.tonoman", "secondbrain", name, src.id);
+    // With no source (v2, vault only) there is no checkout and no push address: nothing here is read on that path.
+    const token = src ? await resolveRef(src.secret_ref, a.cfg.guid) : undefined;
+    const pushUrl = !src ? "" : token ? src.repo_url.replace("https://", `https://x-access-token:${token}@`) : src.repo_url;
+    const dir = path.join(process.env.TONOMAN_STATE_ROOT ?? "/root/.tonoman", "secondbrain", name, src?.id ?? "vault-only");
     // The installed Skill that drives the voice flow, if any — the built-in Plaud reference Skill,
     // found by NAME. A Skill is CODE behind a manifest: the worker resolves name→implementation
     // from its own registry rather than reading steps off the wire. Any granted Skill the worker
@@ -1520,7 +1523,7 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       calendarExclude: (voice.calendarExclude ?? []).filter(Boolean),
       calendarRoutes: voice.calendarRoutes,
       calendarPadMinutes: voice.calendarPadMinutes,
-      brainDir: src.subpath ? path.join(dir, src.subpath) : dir,
+      brainDir: src?.subpath ? path.join(dir, src.subpath) : dir,
       // The state volume, not /tmp: a retry that resumes has to survive a pod restart, and /tmp in
       // a container does not. Per agent, because a recording id is only unique within an account.
       chunkCacheDir: path.join(process.env.TONOMAN_STATE_ROOT ?? "/root/.tonoman", "chunks", name),
