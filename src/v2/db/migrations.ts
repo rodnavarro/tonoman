@@ -286,20 +286,30 @@ ALTER TABLE pool ADD COLUMN roster_version integer NOT NULL DEFAULT 0;
 UPDATE pool SET roster_version = coalesce((SELECT sum(config_version) FROM agent WHERE agent.pool_id = pool.id), 0);
 CREATE FUNCTION agent_bumps_roster_version() RETURNS trigger AS $fn$
 BEGIN
+  -- The pool rows of a change are locked FIRST, in ONE order (by id), then raised: two opposite moves at once (one agent p1 -> p2, another p2 -> p1) would else lock the rows in opposite orders and deadlock.
   IF TG_OP = 'DELETE' THEN
+    PERFORM 1 FROM pool WHERE id = OLD.pool_id FOR NO KEY UPDATE;
     UPDATE pool SET roster_version = roster_version + 1 WHERE id = OLD.pool_id;
     RETURN OLD;
   END IF;
-  IF TG_OP = 'UPDATE' AND NEW IS NOT DISTINCT FROM OLD THEN
+  IF TG_OP = 'INSERT' THEN
+    PERFORM 1 FROM pool WHERE id = NEW.pool_id FOR NO KEY UPDATE;
+    UPDATE pool SET roster_version = roster_version + 1 WHERE id = NEW.pool_id;
     RETURN NEW;
   END IF;
+  IF NEW IS NOT DISTINCT FROM OLD THEN
+    RETURN NEW;
+  END IF;
+  PERFORM 1 FROM pool WHERE id IN (OLD.pool_id, NEW.pool_id) ORDER BY id FOR NO KEY UPDATE;
   UPDATE pool SET roster_version = roster_version + 1 WHERE id = NEW.pool_id;
-  IF TG_OP = 'UPDATE' AND OLD.pool_id IS DISTINCT FROM NEW.pool_id THEN
+  IF OLD.pool_id IS DISTINCT FROM NEW.pool_id THEN
     UPDATE pool SET roster_version = roster_version + 1 WHERE id = OLD.pool_id;
   END IF;
   RETURN NEW;
 END
 $fn$ LANGUAGE plpgsql;
+-- AFTER (a BEFORE trigger fires for an upsert that then changes nothing, and would raise the version). The explicit lock is FOR NO KEY UPDATE, the lock that UPDATE pool SET roster_version takes anyway: it does not conflict
+-- with the KEY SHARE lock that the foreign key of agent.pool_id holds on the pool row (a FOR UPDATE did, and two opposite moves at once deadlocked even in a fixed order).
 CREATE TRIGGER agent_roster_version AFTER INSERT OR UPDATE OR DELETE ON agent FOR EACH ROW EXECUTE FUNCTION agent_bumps_roster_version();`,
   },
 ];

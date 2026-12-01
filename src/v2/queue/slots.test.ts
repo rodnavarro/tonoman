@@ -93,3 +93,25 @@ describe("a recap run does not take the last slot", () => {
     expect((await claimWork(t.pool, { poolId: "p2", workerId: "w" }))?.kind).toBe("skill_run"); // as before: the cap itself is unchanged
   });
 });
+
+describe("the claim and the reserved slot, with many claimers at once", () => {
+  it("50 rounds of parallel claims on a pool of 3 slots with queued recap runs, polls and turn-like items: never more than 2 recap runs and 3 items running, no deadlock, nothing claimed twice", async () => {
+    for (let round = 0; round < 50; round++) {
+      await t.pool.query("DELETE FROM skill_run");
+      await t.pool.query("DELETE FROM work");
+      await t.pool.query("UPDATE pool SET slots_cap = 3");
+      for (let i = 0; i < 6; i++) await recapRun(round * 100 + i);
+      for (let i = 0; i < 4; i++) await enqueueWork(t.pool, { kind: "job", poolId: "p1", payload: { n: i } });
+      for (let i = 0; i < 3; i++) await tick();
+      const got = await Promise.all(Array.from({ length: 12 }, (_, i) => claimWork(t.pool, { poolId: "p1", workerId: `w${i}` }).catch((e) => e as Error)));
+      expect(got.filter((x) => x instanceof Error), `round ${round}`).toEqual([]);
+      const claimed = got.filter((x): x is NonNullable<typeof x> => !!x && !(x instanceof Error));
+      expect(new Set(claimed.map((x) => x.id)).size).toBe(claimed.length); // nothing twice
+      expect(claimed.length).toBeLessThanOrEqual(3);
+      const recaps = claimed.filter((x) => x.kind === "skill_run" && (x.payload as { body?: string }).body === "run-skill");
+      expect(recaps.length).toBeLessThanOrEqual(2);
+      const running = (await t.pool.query("SELECT count(*)::int AS n FROM work WHERE state = 'running'")).rows[0].n as number;
+      expect(running).toBe(claimed.length);
+    }
+  }, 120_000);
+});

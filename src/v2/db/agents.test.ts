@@ -126,4 +126,27 @@ describe("rosterVersion", () => {
     await t.pool.query("UPDATE agent SET config = '{\"y\":2}'");
     expect(await rosterVersion(t.pool, "p1")).toBeGreaterThan(v0);
   });
+  it("two OPPOSITE moves at once (one agent p1 -> p2, another p2 -> p1) never deadlock: the trigger locks the pool rows in one order (found by QA: 1 round in 40 gave 40P01)", async () => {
+    await agent("m1", 1);
+    await agent("m2", 1, "p2");
+    let deadlocks = 0;
+    let other = 0;
+    const move = async (id: string, to: string) => {
+      try {
+        await t.pool.query("UPDATE agent SET pool_id = $2, config_version = config_version + 1 WHERE id = $1", [id, to]);
+      } catch (e) {
+        if ((e as { code?: string }).code === "40P01") deadlocks++;
+        else other++;
+      }
+    };
+    let at1 = true; // m1 is in p1 now, m2 in p2
+    for (let round = 0; round < 300; round++) {
+      await Promise.all(at1 ? [move("m1", "p2"), move("m2", "p1")] : [move("m1", "p1"), move("m2", "p2")]);
+      at1 = !at1;
+    }
+    expect({ deadlocks, other }).toEqual({ deadlocks: 0, other: 0 });
+    // and the two versions only went up (each round raised both by 2)
+    expect(await rosterVersion(t.pool, "p1")).toBeGreaterThanOrEqual(600);
+    expect(await rosterVersion(t.pool, "p2")).toBeGreaterThanOrEqual(600);
+  }, 120_000);
 });
