@@ -1391,7 +1391,8 @@ async function oneTurn(deps: TurnDeps, input: TurnInput, sink?: CaptureSink): Pr
     const parts = [
       found.context ?? "",
       (await turnNote) ?? "",
-      brainTurn ? guidanceFor(provider, receipts, cloudTools, { search: webSearch, fetch: webFetch }, repo.notes) : "",
+      // v1 gives it to a turn that has brains; a v2 worker has none and its turn has the same command (turnNote is the v2 worker's), so it is told the same.
+      brainTurn || deps.turnNote ? guidanceFor(provider, receipts, cloudTools, { search: webSearch, fetch: webFetch }, repo.notes) : "",
       input.afterInterruption
         ? "(your previous answer was interrupted by a new message; continue from what the user now says)"
         : "",
@@ -1724,7 +1725,7 @@ function guidanceFor(
 function webNotes(web: { search: boolean; fetch: boolean }): string[] {
   const out: string[] = [];
   if (web.search) out.push("You can search the web and open public pages (your web search tool). Use it when asked about something that is not in the context vaults — a person's public profile, a company, a page someone links. Never say you cannot reach the web.");
-  if (web.fetch) out.push("When your web search cannot open a page (some sites refuse it — LinkedIn among them), open it with `tonoman web fetch --url <address>`: it reads the page from here, the way a browser does. If that is refused too, say so and ask the person for what you need.");
+  if (web.fetch) out.push("When your web search cannot open a page (some sites refuse it — LinkedIn among them), open it with `tonoman web fetch <address>` (or `--url <address>`; `--from N` goes on from where a long page was cut): it reads the page from here, the way a browser does. If that is refused too, say so and ask the person for what you need.");
   else if (web.search) out.push("Some sites (LinkedIn among them) refuse your web search; then say so and ask the person for what you need.");
   if (!web.search && !web.fetch) out.push("You have no web access. If asked to look something up online, say so.");
   return out;
