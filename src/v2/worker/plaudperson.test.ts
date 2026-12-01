@@ -30,6 +30,7 @@ const ACCT2 = "123e4567-e89b-42d3-a456-426614174002";
 let plaud: ChildProcess;
 let cloud: Server;
 let cloudUrl = "";
+let cloudHasShared = true; // false: Cloud has no shared login any more (removed after the worker was wired)
 const access: Record<string, string> = {}; // alias -> an access token that the Plaud fake issued
 const cloudSeen: { method: string; url: string; user: string }[] = [];
 
@@ -61,7 +62,7 @@ beforeAll(async () => {
     cloudSeen.push({ method: req.method ?? "", url: req.url ?? "", user });
     res.writeHead(200, { "content-type": "application/json" });
     if (req.url?.startsWith("/v1/turn/connections?kind=plaud")) {
-      const list = user === ACCT1 ? [{ kind: "plaud", alias: "a1", label: "mine", scope: "mine", status: "connected" }] : user === "-" ? [{ kind: "plaud", alias: "s1", label: "Team Plaud", scope: "shared", status: "connected" }] : [];
+      const list = user === ACCT1 ? [{ kind: "plaud", alias: "a1", label: "mine", scope: "mine", status: "connected" }] : user === "-" && cloudHasShared ? [{ kind: "plaud", alias: "s1", label: "Team Plaud", scope: "shared", status: "connected" }] : [];
       return res.end(JSON.stringify({ connections: list }));
     }
     const m = /^\/v1\/turn\/connections\/plaud\/([a-z0-9]+)\/access-token$/.exec(req.url ?? "");
@@ -101,7 +102,7 @@ const row = (id: string, scope: string, connections: unknown[]): RosterRow =>
   }) as unknown as RosterRow;
 const conn = (accountId: string | null, scope: string) => ({ kind: "plaud", alias: scope === "shared" ? "s1" : "a1", scope, accountId, status: "connected", connectedAt: "2026-01-01T00:00:00.000Z" });
 
-async function poll(agentRow: RosterRow, payloadExtra: Record<string, unknown>, input: Record<string, unknown>) {
+async function poll(agentRow: RosterRow, payloadExtra: Record<string, unknown>, input: Record<string, unknown>, body = "plaud-poll") {
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
   const started: { id: string; run: Record<string, unknown> }[] = [];
@@ -119,13 +120,40 @@ async function poll(agentRow: RosterRow, payloadExtra: Record<string, unknown>, 
     const user = typeof payloadExtra.user === "string" ? payloadExtra.user : "-";
     const iat = Math.floor(Date.now() / 1000);
     const turnToken = mintTurnToken(KEY, { pool: "p", agent, user, turn: "w1", iat, exp: iat + 600 });
-    const item = { id: "w1", kind: "skill_run", attempt: 1, lease_until: "", payload: { body: "plaud-poll", agent, input: { agent, ...input }, turnToken, cloudApiUrl: cloudUrl, ...payloadExtra } } as unknown as WorkItem;
+    const item = { id: "w1", kind: "skill_run", attempt: 1, lease_until: "", payload: { body, agent, input: { agent, ...input }, turnToken, cloudApiUrl: cloudUrl, ...payloadExtra } } as unknown as WorkItem;
     const result = await runSkillItem(rt, item, { signal: new AbortController().signal, postEvents: async () => {} });
     return { result, started };
   } finally {
     stop.abort();
   }
 }
+
+const withCopy = (r: RosterRow): RosterRow => {
+  const c = r.config as { skills?: unknown; flows: { voice: Record<string, string> } };
+  c.skills = [{ name: "meeting-recap", schedule_enabled: true }];
+  c.flows.voice.notify_user = "UOWNER";
+  return r;
+};
+
+describe("the schedule's `skills-tick` item reads the login too (the recap's schedule row is this body)", () => {
+  it("shared: the tick polls the recap copy with the login from Cloud, and starts the run", async () => {
+    cloudSeen.length = 0;
+    const { result, started } = await poll(withCopy(row("g-tick", "shared", [conn(null, "shared")])), {}, { notify: "UOWNER" }, "skills-tick");
+    expect(result).toEqual({ state: "done" });
+    expect(started).toHaveLength(1);
+    expect(cloudSeen.map((c) => c.method + " " + c.url)).toContain("POST /v1/turn/connections/plaud/s1/access-token");
+  });
+  it("a login that Cloud no longer has does not fail the tick (the agenda copies run in it): nothing is started", async () => {
+    cloudHasShared = false;
+    try {
+      const { result, started } = await poll(withCopy(row("g-tick2", "shared", [conn(null, "shared")])), {}, { notify: "UOWNER" }, "skills-tick");
+      expect(result).toEqual({ state: "done" });
+      expect(started).toHaveLength(0);
+    } finally {
+      cloudHasShared = true;
+    }
+  });
+});
 
 describe("the poll reads its login from Tonoman Cloud", () => {
   it("per person: the poll of one person lists THEIR recordings with the access token that Cloud gave for the turn token of that person, and starts a run for each, as that person, to their chat id", async () => {

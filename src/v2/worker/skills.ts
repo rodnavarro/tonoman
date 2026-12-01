@@ -101,11 +101,12 @@ export async function runSkillItem(rt: SkillRuntime, item: WorkItem, ctx: Handle
     await withHarnessEnv(turnTokenEnv(p), async () => {
       // The Plaud login this item reads (a recap's poll or run): from Cloud, for this item (voiceoverlay.ts). Nothing for any other body.
       const inp = (p.input ?? {}) as { agent?: unknown; person?: unknown; user?: unknown; skill?: unknown };
-      const plaudItem = p.body === "plaud-poll" || (p.body === "run-skill" && (inp.skill === "meeting-recap" || typeof inp.user === "string"));
+      // `skills-tick` runs the poll of each due recap copy inline (skillbody.ts), so it reads the shared login too. A missing login must not fail the tick (the agenda copies run in it): the poll's own per-copy catch says it.
+      const plaudItem = p.body === "plaud-poll" || p.body === "skills-tick" || (p.body === "run-skill" && (inp.skill === "meeting-recap" || typeof inp.user === "string"));
       const agent = String(inp.agent ?? (p as { agent?: unknown }).agent ?? "");
       const login = plaudItem && rt.plaudLogin && agent ? await rt.plaudLogin(agent, typeof inp.person === "string" ? inp.person : typeof inp.user === "string" ? inp.user : undefined) : undefined;
-      if (login === "not_connected") throw new SkillFailure("the Plaud login of this item is not connected (reconnect it in the Hub)", "plaud_not_connected");
-      await withPlaudAccount(login, () => (body as (e: SkillEnv, i: never) => Promise<void>)(env, (p.input ?? {}) as never));
+      if (login === "not_connected" && p.body !== "skills-tick") throw new SkillFailure("the Plaud login of this item is not connected (reconnect it in the Hub)", "plaud_not_connected");
+      await withPlaudAccount(login === "not_connected" ? undefined : login, () => (body as (e: SkillEnv, i: never) => Promise<void>)(env, (p.input ?? {}) as never));
     });
     return ctx.signal.aborted ? { state: "cancelled" } : { state: "done" };
   } catch (e) {
