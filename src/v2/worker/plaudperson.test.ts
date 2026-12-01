@@ -143,6 +143,12 @@ describe("the poll reads its login from Tonoman Cloud", () => {
     expect(String((result as { error?: string }).error)).toMatch(/not connected/);
     expect(started).toHaveLength(0);
   });
+  it("per person: an item whose person is not the person in its own turn token is refused (it could read one person's login and announce it to another)", async () => {
+    const { result, started } = await poll(row("g-per3", "per_person", [conn(ACCT1, "per_person"), conn(ACCT2, "per_person")]), { user: ACCT1 }, { person: ACCT2, notify: "U2" });
+    expect(result.state).toBe("failed");
+    expect(String((result as { error?: string }).error)).toMatch(/not connected/);
+    expect(started).toHaveLength(0);
+  });
   it("shared: the agent's one login is read from Cloud for the item (user \"-\"), and the poll finds the recordings", async () => {
     cloudSeen.length = 0;
     const { result, started } = await poll(row("g-shared", "shared", [conn(null, "shared")]), {}, { notify: "UOWNER" });
