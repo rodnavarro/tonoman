@@ -21,7 +21,7 @@ import { rosterTag } from "../worker/rosterrow";
 /** A vault refresh ended: publish its index (checked: the vault of the item, small, the index's own fields), and queue the vault again when the refresh got only part of the way. */
 async function finishVaultRefresh(db: Pool, opts: ApiOptions, poolId: string, w: { id: string; payload: unknown }, b: { state?: string; result?: unknown }): Promise<void> {
   if (b.state !== "done") return;
-  const claimed = w.payload as { vault?: string; agent?: string; round?: number };
+  const claimed = w.payload as { vault?: string; agent?: string; user?: string; round?: number };
   if (!claimed.vault) return;
   const { body, again } = indexFromResult(claimed.vault, b.result);
   if (body && opts.vaultIndex) await opts.vaultIndex.publish(poolId, claimed.vault, body);
@@ -32,7 +32,7 @@ async function finishVaultRefresh(db: Pool, opts: ApiOptions, poolId: string, w:
        SELECT $1, 'vault_refresh', $2, $3
         WHERE NOT EXISTS (SELECT 1 FROM work WHERE pool_id = $2 AND kind = 'vault_refresh' AND state = 'queued' AND payload->>'vault' = $4)
        ON CONFLICT (id) DO NOTHING`,
-      [`vr-${w.id}-again`, poolId, JSON.stringify({ vault: claimed.vault, agent: claimed.agent, round }), claimed.vault],
+      [`vr-${w.id}-again`, poolId, JSON.stringify({ vault: claimed.vault, agent: claimed.agent, ...(claimed.user ? { user: claimed.user } : {}), round }), claimed.vault],
     );
   }
 }
