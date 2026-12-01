@@ -7,6 +7,7 @@ import type { TurnEvent, TurnRequest } from "../../core/contracts";
 import { installCli } from "../../brains/cli";
 import { currentHarnessEnv } from "../../harness/turnharnessenv";
 import { turnTokenEnv } from "./harnessenv";
+import { claimsOf, type LocalTools } from "./toolserver";
 
 /** PURE: the two variables the turn token gives, checked (the same rule that checks them for the harness environment); undefined when there is no valid pair. */
 export function turnCliEnv(harnessEnv: Record<string, string> | undefined): Record<string, string> | undefined {
@@ -24,6 +25,8 @@ export function createTurnCli(dir: string, node: string = process.execPath): () 
 export function cliRun<A extends unknown[]>(
   run: (req: TurnRequest, ...rest: A) => AsyncIterable<TurnEvent>,
   install: () => Promise<string>,
+  /** The worker's own tools (plaud, calendar, meeting-recap): the loopback server, and which groups an agent's skills bring. */
+  local?: { tools: () => Promise<LocalTools>; groupsOf: (agentGuid: string) => string[] },
 ): (req: TurnRequest, ...rest: A) => AsyncIterable<TurnEvent> {
   return async function* (req, ...rest) {
     const env = req.lean || req.mcpOnly || req.cli ? undefined : turnCliEnv(currentHarnessEnv());
@@ -35,7 +38,22 @@ export function cliRun<A extends unknown[]>(
         // No path, no token and no error text of the file system in the message.
         throw new Error("the tonoman command could not be installed for this turn");
       }
-      req = { ...req, cli: { binDir, env } };
+      // The groups come from the agent the token names, as the roster has it now, never from the request. The grant is taken back when the run ends, however it ends.
+      let groups: string[] = [];
+      let tools: LocalTools | undefined;
+      const claims = local ? claimsOf(env.TONOMAN_TOKEN) : undefined;
+      if (local && claims) {
+        groups = local.groupsOf(claims.agent);
+        if (groups.length) tools = await local.tools();
+      }
+      const release = tools ? tools.grant(env.TONOMAN_TOKEN, groups) : undefined;
+      try {
+        req = { ...req, cli: { binDir, env: tools ? { ...env, TONOMAN_LOCAL_URL: tools.url, TONOMAN_LOCAL_TOOLS: groups.join(",") } : env } };
+        yield* run(req, ...rest);
+      } finally {
+        release?.();
+      }
+      return;
     }
     yield* run(req, ...rest);
   };

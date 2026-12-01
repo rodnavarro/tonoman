@@ -78,6 +78,17 @@ describe("the loopback server of the tools of a turn", () => {
     expect((await post(t.url, "/tool/plaud/list", { token: "tt1.nonsense" })).status).toBe(401);
     expect(calls).toHaveLength(1);
   });
+  it("two runs of one turn at the same time: the token works until the last of them has ended, and a release twice takes back only one", async () => {
+    const t = await start();
+    const tk = token();
+    const r1 = t.grant(tk, ["plaud"]);
+    const r2 = t.grant(tk, ["plaud"]);
+    r1();
+    r1();
+    expect((await post(t.url, "/tool/plaud/list", { token: tk })).status).toBe(200);
+    r2();
+    expect((await post(t.url, "/tool/plaud/list", { token: tk })).status).toBe(401);
+  });
   it("a token cannot be used for a group the agent was not granted (403), and the grant of one turn is not the grant of another", async () => {
     const t = await start();
     const a = token({ turn: "w1" });
@@ -118,6 +129,52 @@ describe("the loopback server of the tools of a turn", () => {
     expect(r.status).toBe(500);
     expect(r.text).not.toMatch(/LEAK|secret/);
     expect(r.text).not.toContain(tk);
+  });
+  it("a request whose Host is not the loopback address of this server is refused (a page in a browser, or a name that points here, cannot reach it)", async () => {
+    const t = await start();
+    const tk = token();
+    t.grant(tk, ["plaud"]);
+    const port = new URL(t.url).port;
+    expect((await post(t.url, "/tool/plaud/list", { token: tk, headers: { host: "evil.example:" + port } })).status).toBe(403);
+    expect((await post(t.url, "/tool/plaud/list", { token: tk, headers: { host: "127.0.0.1:1" } })).status).toBe(403);
+    expect((await post(t.url, "/tool/plaud/list", { token: tk, headers: { host: "localhost:" + port } })).status).toBe(200);
+    expect((await post(t.url, "/tool/plaud/list", { token: tk, headers: { host: "127.0.0.1:" + port } })).status).toBe(200);
+    expect(calls).toHaveLength(2);
+  });
+  it("a body that comes too slowly is cut off, and no tool is called", async () => {
+    calls.length = 0;
+    tools = await startLocalTools({ call: async () => ({ status: 200, text: "ok" }), bodyTimeoutMs: 300 });
+    const tk = token();
+    tools.grant(tk, ["plaud"]);
+    const u = new URL(tools.url);
+    const outcome = await new Promise<string>((ok) => {
+      const r = http.request({ host: u.hostname, port: u.port, path: "/tool/plaud/list", method: "POST", headers: { authorization: `Bearer ${tk}`, "content-length": "100" }, agent: false }, (res) => ok("status " + res.statusCode));
+      r.on("error", () => ok("closed"));
+      r.write("{");
+      setTimeout(() => ok("still open after 2 s"), 2000);
+    });
+    expect(outcome).not.toBe("still open after 2 s");
+    expect(calls).toHaveLength(0);
+  });
+  it("one token may have only a few calls at the same time (429 over that), and the others are not held up", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let running = 0;
+    tools = await startLocalTools({ call: async () => { running++; await gate; return { status: 200, text: "ok" }; }, maxConcurrentPerToken: 2 });
+    const a = token({ turn: "w1" });
+    const b = token({ turn: "w2" });
+    tools.grant(a, ["plaud"]);
+    tools.grant(b, ["plaud"]);
+    const first = [post(tools.url, "/tool/plaud/list", { token: a }), post(tools.url, "/tool/plaud/list", { token: a })];
+    await new Promise((r) => setTimeout(r, 200));
+    expect((await post(tools.url, "/tool/plaud/list", { token: a })).status).toBe(429);
+    const other = post(tools.url, "/tool/plaud/list", { token: b }); // another turn is not counted against this one
+    await new Promise((r) => setTimeout(r, 100));
+    release();
+    expect((await Promise.all([...first, other])).map((r) => r.status)).toEqual([200, 200, 200]);
+    expect(running).toBe(3);
+    // and when they are done, the token can call again
+    expect((await post(tools.url, "/tool/plaud/list", { token: a })).status).toBe(200);
   });
   it("closing the server ends it at once, and the grants with it", async () => {
     const t = await start();

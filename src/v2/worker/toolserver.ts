@@ -41,24 +41,30 @@ export interface LocalTools {
 
 type Call = (agentGuid: string, speaker: string, group: string, command: string, body: Record<string, unknown>) => Promise<{ status: number; text: string }>;
 
-export async function startLocalTools(o: { call: Call; now?: () => number }): Promise<LocalTools> {
+export async function startLocalTools(o: { call: Call; now?: () => number; bodyTimeoutMs?: number; maxConcurrentPerToken?: number }): Promise<LocalTools> {
   const now = o.now ?? Date.now;
-  const grants = new Map<string, { agent: string; user: string; exp: number; groups: Set<string> }>();
+  const maxConcurrent = o.maxConcurrentPerToken ?? 4;
+  const running = new Map<string, number>();
+  let hostOk = new Set<string>();
+  const grants = new Map<string, { agent: string; user: string; exp: number; groups: Set<string>; refs: number }>();
   const answer = (res: http.ServerResponse, status: number, text: string) => {
     res.writeHead(status, { "content-type": "text/plain; charset=utf-8" });
     res.end(text);
   };
 
-  const server = http.createServer((req, res) => {
+  const server = http.createServer({ connectionsCheckingInterval: Math.max(100, Math.min(1000, (o.bodyTimeoutMs ?? 10_000) / 2)) }, (req, res) => {
     // The shape of the request first: nothing else of it is looked at until it is `POST /tool/<group>/<command>`.
     const m = /^\/tool\/([a-z][a-z0-9-]{0,40})\/([a-z][a-z0-9-]{0,40})$/.exec(req.url ?? "");
     if (req.method !== "POST") return answer(res, 405, "POST only");
     if (!m) return answer(res, 404, "not found");
     const bearer = /^Bearer (\S+)$/.exec(String(req.headers.authorization ?? ""))?.[1];
+    // Only the loopback address of this server is a Host it answers to: a page in a browser, or a name that points here, is not.
+    if (!hostOk.has(String(req.headers.host ?? "").toLowerCase())) return answer(res, 403, "not this host");
     const g = bearer ? grants.get(bearer) : undefined;
     if (!bearer || !g || g.exp * 1000 <= now()) return answer(res, 401, "tonoman is not connected in this turn.");
     const [, group, command] = m;
     if (!g.groups.has(group)) return answer(res, 403, `This agent does not have the ${group} tool.`);
+    if ((running.get(bearer) ?? 0) >= maxConcurrent) return answer(res, 429, "Too many calls at the same time. Try again in a moment.");
     const chunks: Buffer[] = [];
     let n = 0;
     let over = false;
@@ -83,22 +89,44 @@ export async function startLocalTools(o: { call: Call; now?: () => number }): Pr
         return answer(res, 400, "The request is not JSON.");
       }
       if (!body || typeof body !== "object" || Array.isArray(body)) return answer(res, 400, "The request is not a JSON object.");
+      running.set(bearer, (running.get(bearer) ?? 0) + 1);
       turnToken
         .run(bearer, () => o.call(g.agent, g.user, group, command, body as Record<string, unknown>))
         .then((r) => answer(res, r.status, r.text))
-        .catch(() => answer(res, 500, "The tool failed. Nothing was changed by this answer."));
+        .catch(() => answer(res, 500, "The tool failed. Nothing was changed by this answer."))
+        .finally(() => {
+          const n = (running.get(bearer) ?? 1) - 1;
+          if (n > 0) running.set(bearer, n);
+          else running.delete(bearer);
+        });
     });
     req.on("error", () => res.destroy());
   });
+  // A body that does not arrive in time ends the connection: a slow one does not hold the server.
+  server.requestTimeout = o.bodyTimeoutMs ?? 10_000;
+  server.headersTimeout = Math.min(server.requestTimeout, 10_000);
   await new Promise<void>((ok, no) => (server.once("error", no), server.listen(0, "127.0.0.1", ok)));
+  const port = (server.address() as AddressInfo).port;
+  hostOk = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
 
   return {
-    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    url: `http://127.0.0.1:${port}`,
     grant(token, groups) {
       const c = claimsOf(token);
       if (!c) throw new Error("not a turn token");
-      grants.set(token, { ...c, groups: new Set(groups) });
-      return () => void grants.delete(token);
+      // A turn may run its harness more than once at the same time (a repair, a second step): the token works until the LAST of its runs has ended.
+      const had = grants.get(token);
+      if (had) {
+        had.refs++;
+        for (const g of groups) had.groups.add(g);
+      } else grants.set(token, { ...c, groups: new Set(groups), refs: 1 });
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        const g = grants.get(token);
+        if (g && --g.refs <= 0) grants.delete(token);
+      };
     },
     async close() {
       grants.clear();

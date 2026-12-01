@@ -12,6 +12,7 @@ import { cliSource } from "../../brains/cli";
 import { shellOf } from "../../harness/claudecode";
 import { withHarnessEnv } from "../../harness/turnharnessenv";
 import { createTurnCli, turnCliEnv, cliRun } from "./turncli";
+import { startLocalTools, type LocalTools } from "./toolserver";
 
 const TOKEN = "tt1.eyJ2IjoxfQ.c2lnbmF0dXJl";
 const API = "http://api.example.test:8080";
@@ -116,5 +117,50 @@ describe("cliRun: a run of a turn that has a turn token gets the command; one wi
     const e = await withHarnessEnv({ TONOMAN_API_URL: API, TONOMAN_TOKEN: TOKEN }, () => drain(cliRun(run, bad)({ prompt: "p" } as TurnRequest))).catch((x) => x as Error);
     expect(String(e.message)).toMatch(/tonoman command/);
     expect(String(e.message)).not.toContain(TOKEN);
+  });
+});
+
+describe("cliRun with the worker's tools: the turn is granted its groups, the command is told where they are, and the grant ends with the run", () => {
+  const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const TT = `tt1.${b64({ v: 1, pool: "p", agent: "g-ana", user: "UANA", turn: "w1", iat: 1, exp: Math.floor(Date.now() / 1000) + 600 })}.c2ln`;
+  const env = { TONOMAN_API_URL: API, TONOMAN_TOKEN: TT };
+  const install = async () => "/srv/tools/bin";
+  let server: LocalTools | undefined;
+  afterAll(async () => void (await server?.close()));
+  const call = (url: string, group: string, token: string) =>
+    fetch(`${url}/tool/${group}/list`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: "{}" }).then((r) => r.status);
+  const drain = async (it: AsyncIterable<TurnEvent>) => { for await (const _ of it); };
+
+  it("while the run goes on the token works for the agent's groups only; the command gets the address and the list; when the run ends the token stops working", async () => {
+    server = await startLocalTools({ call: async () => ({ status: 200, text: "ok" }) });
+    const seen: { cli: TurnRequest["cli"]; during: number[] }[] = [];
+    const run = async function* (req: TurnRequest): AsyncGenerator<TurnEvent> {
+      seen.push({ cli: req.cli, during: [await call(server!.url, "plaud", TT), await call(server!.url, "web", TT)] });
+      yield { kind: "done", final: "ok" } as TurnEvent;
+    };
+    const asked: string[] = [];
+    const wrapped = cliRun(run, install, { tools: async () => server!, groupsOf: (guid) => (asked.push(guid), ["plaud", "calendar"]) });
+    await withHarnessEnv(env, () => drain(wrapped({ prompt: "p" } as TurnRequest)));
+    expect(asked).toEqual(["g-ana"]); // the groups come from the agent the token names
+    expect(seen[0].cli?.env).toEqual({ TONOMAN_API_URL: API, TONOMAN_TOKEN: TT, TONOMAN_LOCAL_URL: server.url, TONOMAN_LOCAL_TOOLS: "plaud,calendar" });
+    expect(seen[0].during).toEqual([200, 403]);
+    expect(await call(server.url, "plaud", TT)).toBe(401); // released
+  });
+  it("the grant also ends when the run fails, and an agent with no tool group gets no server address and no grant", async () => {
+    server = await startLocalTools({ call: async () => ({ status: 200, text: "ok" }) });
+    const boom = async function* (): AsyncGenerator<TurnEvent> { throw new Error("harness crashed"); };
+    const w = cliRun(boom, install, { tools: async () => server!, groupsOf: () => ["plaud"] });
+    await expect(withHarnessEnv(env, () => drain(w({ prompt: "p" } as TurnRequest)))).rejects.toThrow(/crashed/);
+    expect(await call(server.url, "plaud", TT)).toBe(401);
+    const seen: TurnRequest["cli"][] = [];
+    const none = async function* (req: TurnRequest): AsyncGenerator<TurnEvent> { seen.push(req.cli); yield { kind: "done", final: "" } as TurnEvent; };
+    await withHarnessEnv(env, () => drain(cliRun(none, install, { tools: async () => server!, groupsOf: () => [] })({ prompt: "p" } as TurnRequest)));
+    expect(seen[0]?.env).toEqual({ TONOMAN_API_URL: API, TONOMAN_TOKEN: TT });
+  });
+  it("without a worker server the command is as before (the first version of this feature)", async () => {
+    const seen: TurnRequest["cli"][] = [];
+    const run = async function* (req: TurnRequest): AsyncGenerator<TurnEvent> { seen.push(req.cli); yield { kind: "done", final: "" } as TurnEvent; };
+    await withHarnessEnv(env, () => drain(cliRun(run, install)({ prompt: "p" } as TurnRequest)));
+    expect(seen[0]?.env).toEqual({ TONOMAN_API_URL: API, TONOMAN_TOKEN: TT });
   });
 });
