@@ -58,3 +58,11 @@ Owner: whoever has a loopback book stack (QA's broad pass, or an integration slo
 7. Evidence: `gateway_call` rows for the recap's work item: upstream `whisper`, path `/audio/transcriptions`, status 200, and upstream `chat`, path `/chat/completions`; Cloud's log has `POST /v1/turn/connections/plaud/<alias>/access-token`; the worker's environment has no Plaud or whisper key; the page is in the brain; the fake Slack got the notice. Per person: the same with `plaud_scope=per_person`, two connected people with chat ids on the agent: one poll run for each (`plaud-poll:<agent>:<accountId>`), each reading its own login.
 
 **Known limit:** transcription goes through the gateway, which meters tokens and calls. Metering of audio by plan is later (Cloud's table, PR #483, says the same).
+
+## Still git on a v2 worker (after the recap went to the vault)
+
+Owner: engine. Plan: a next feature, not in the first pass. The recap TOOL (`meeting-recap file`) and the poll's "which recordings are new" use Cloud's vault routes (contract, "The recap in the vault"). Three paths still use git, listed so nobody is surprised:
+
+1. The older in-process recap path (`recap.publish` into the agent's second-brain checkout, `activities.ts`). Plan: remove it from v2 or move it onto `recapvault`.
+2. The capability plane's `publishRecap` fallback (`capability-plane.ts`): used when a Skill process files. Plan: the same vault client.
+3. The second-brain mirror itself: the voice flow is still wired from the agent's second-brain source (checkout, `brain at ...` in the log), and the agent, agenda and journal flows read it. Plan: serve those reads from the vault, then drop the mirror and the need of a second-brain source for the voice flow.
