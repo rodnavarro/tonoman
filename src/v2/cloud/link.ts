@@ -4,6 +4,7 @@
 import type { Pool } from "pg";
 import { agentIsServed } from "../db/agents";
 import { enqueueMessage } from "../queue/conversation";
+import { historyOf } from "./history";
 import { teamsInbound } from "../channels/teams";
 import { startSkillRun } from "../queue/skillruns";
 import { skillRunStart } from "../../worker/skillstart";
@@ -59,7 +60,7 @@ async function tellSwitchedOff(db: Pool, poolId: string, itemId: string, agentId
 }
 
 /** Stores one inbound item. Returns false for a kind this runtime does not handle yet (it is not acknowledged). */
-export async function applyItem(db: Pool, poolId: string, item: Item, answerTrace: (id: string, t: unknown) => Promise<unknown>): Promise<boolean> {
+export async function applyItem(db: Pool, poolId: string, item: Item, answerTrace: (id: string, t: unknown) => Promise<unknown>, answerHistory?: (id: string, a: unknown) => Promise<unknown>): Promise<boolean> {
   const p = item.payload;
   // These three kinds start something on an agent's name. They do not come through the API routes, so they ask here whether the
   // agent is served. An item for an agent that is disabled (or not in this pool) is acknowledged and dropped: Cloud does not send it again.
@@ -136,6 +137,15 @@ export async function applyItem(db: Pool, poolId: string, item: Item, answerTrac
         ? { runKey, events: ev.rows.map((e) => ({ seq: e.seq, at: e.at.toISOString(), kind: e.kind, body: e.body })) }
         : { runKey, events: [], notFound: true },
     );
+    return true;
+  }
+  if (item.kind === "history_request") {
+    // The history of a Hub chat is asked for, answered once, and never kept in Cloud (as a trace). Only a conversation of this pool and of that agent is read; for any other the answer is "not found". Nothing of it is logged.
+    const requestId = typeof p.requestId === "string" && p.requestId && p.requestId.length <= 200 ? p.requestId : "";
+    if (!requestId) return true; // nobody to answer
+    const agent = typeof p.agent === "string" && p.agent ? p.agent : (item.agentId ?? "");
+    const conversation = typeof p.conversation === "string" ? p.conversation : "";
+    await answerHistory?.(requestId, agent && conversation ? await historyOf(db, poolId, { agent, conversation, limit: p.limit }) : { messages: [], notFound: true });
     return true;
   }
   if (item.kind === "schedules_request") {
@@ -288,7 +298,7 @@ export async function round(db: Pool, poolId: string, client: CloudClient, since
   const a = await client.sync(since, wait, signal);
   if (a.roster) await applyRoster(db, poolId, a.roster);
   const stored: string[] = [];
-  for (const item of a.items) if (await applyItem(db, poolId, item, (id, t) => client.trace(id, t))) stored.push(item.id);
+  for (const item of a.items) if (await applyItem(db, poolId, item, (id, t) => client.trace(id, t), (id, a) => client.history(id, a))) stored.push(item.id);
   if (stored.length) await client.ack(stored);
   for (const [name, push] of [["runs", () => pushRuns(db, poolId, client)], ["events", () => pushEvents(db, poolId, client)]] as const) {
     try {
