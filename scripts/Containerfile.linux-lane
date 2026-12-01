@@ -4,12 +4,15 @@
 # the script mounts the checkout at run time.
 FROM docker.io/library/node:22-bookworm
 ARG PWSH_VERSION=7.4.6
+# The SHA256 of that tarball, taken when the version was pinned. A new version needs a new hash. The build fails on a mismatch.
+ARG PWSH_SHA256=6f6015203c47806c5cc444c19d8ed019695e610fbd948154264bf9ca8e157561
 RUN apt-get update \
  && apt-get install -y --no-install-recommends util-linux git ca-certificates curl \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /opt/microsoft/powershell/7 \
- && curl -fsSL "https://github.com/PowerShell/PowerShell/releases/download/v${PWSH_VERSION}/powershell-${PWSH_VERSION}-linux-x64.tar.gz" \
-    | tar -xz -C /opt/microsoft/powershell/7 \
+ && curl -fsSL -o /tmp/pwsh.tgz "https://github.com/PowerShell/PowerShell/releases/download/v${PWSH_VERSION}/powershell-${PWSH_VERSION}-linux-x64.tar.gz" \
+ && echo "${PWSH_SHA256}  /tmp/pwsh.tgz" | sha256sum -c - \
+ && tar -xzf /tmp/pwsh.tgz -C /opt/microsoft/powershell/7 && rm /tmp/pwsh.tgz \
  && chmod +x /opt/microsoft/powershell/7/pwsh \
  && ln -s /opt/microsoft/powershell/7/pwsh /usr/bin/pwsh
 # PowerShell needs no ICU libraries this way.
