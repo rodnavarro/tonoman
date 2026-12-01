@@ -312,6 +312,16 @@ $fn$ LANGUAGE plpgsql;
 -- with the KEY SHARE lock that the foreign key of agent.pool_id holds on the pool row (a FOR UPDATE did, and two opposite moves at once deadlocked even in a fixed order).
 CREATE TRIGGER agent_roster_version AFTER INSERT OR UPDATE OR DELETE ON agent FOR EACH ROW EXECUTE FUNCTION agent_bumps_roster_version();`,
   },
+  {
+    id: "0019_run_event_txid",
+    sql: `
+-- The push of events to Cloud follows the TRANSACTIONS that wrote them, not the ids: an id is taken when a statement runs, a transaction commits later, and a transaction that wrote an earlier id may commit after
+-- one that wrote a later id (a cursor on ids then passes the earlier row and loses it). Every new row records the id of the transaction that wrote it (xid8, 64 bits, never reused); the push takes the
+-- rows of the transactions that are all finished (older than the oldest running one, pg_snapshot_xmin) and moves a cursor over transaction ids. Old rows have no transaction id (NULL): they were pushed by the id cursor.
+ALTER TABLE run_event ADD COLUMN txid xid8;
+ALTER TABLE run_event ALTER COLUMN txid SET DEFAULT pg_current_xact_id();
+CREATE INDEX run_event_txid_idx ON run_event (txid) WHERE txid IS NOT NULL;`,
+  },
 ];
 
 /** Runs the migrations that have not run yet. Safe to call from several processes. */
