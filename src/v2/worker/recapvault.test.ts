@@ -180,3 +180,15 @@ describe("the failures that must not look like 'nothing is filed' or be retried"
     expect(vault.commits).toHaveLength(0);
   });
 });
+
+describe("the log says WHICH choice failed (the message is for the worker's log; the agent hears the class sentence)", () => {
+  it("the vault the skill names is not in the list; the agent's second brain is chosen but read only; the person has no vault of their own", async () => {
+    expect(String((await make().publish({ named: "nope" }, filing()).catch((x) => x)).message)).toBe("the vault the skill names is not in this person's vault list");
+    vault.vaults[0]!.mode = "read";
+    expect(String((await make().publish({ secondbrainIds: ["v1"] }, filing()).catch((x) => x)).message)).toBe("the agent's second brain is chosen, but this person may not write to it (mode read)");
+    vault.vaults[0]!.mode = "write";
+    expect(String((await make().publish({}, filing()).catch((x) => x)).message)).toBe("the person's own vault is not in this person's vault list");
+    expect(String((await make().unpublished({ named: "nope" }, [rec("R-9")], 0).catch((x) => x)).message)).toBe("the vault the skill names is not in this person's vault list");
+  });
+});
+
