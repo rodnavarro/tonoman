@@ -68,7 +68,8 @@ export interface RegistryAgent {
   botTokenRef?: string | null;
   appTokenRef?: string | null;
   allowedUsers?: string[] | null;
-  principals?: { kind: string; value: string; label: string }[];
+  principals?: { kind: string; value: string; label: string; accountId?: string }[];
+  connections?: { kind: string; alias: string; scope: string; accountId: string | null; status: string; connectedAt?: string | null }[];
   /** Tools this Cloud serves the agent (D-CLOUD-TOOLS). */
   cloudTools?: { name: string; about: string; note?: string; commands: Record<string, { args: string[]; about: string; stdin?: string; file?: string }> }[];
   repoSkills?: { name: string; repoUrl: string; commit: string; path: string }[];
@@ -188,6 +189,8 @@ export function agentConfigFromRegistry(a: RegistryAgent, r: { botToken: string;
     // here: dropped from this map, a provider set in the Hub would silently do nothing.
     inference_provider: a.inferenceProvider === "codex" ? "codex" : "claude",
     principals: a.principals ?? [],
+    // Who has connected what (no ref, no token): the per-person Plaud poll reads it. Mapped explicitly like the rest.
+    connections: a.connections ?? [],
     // The tools granted to the agent (TOOL-WEB-SEARCH, TOOL-WEB-FETCH). Mapped explicitly like the rest.
     granted_tools: a.tools ?? [],
     // The tools the Cloud serves it (D-CLOUD-TOOLS), the tenant's website among them.
