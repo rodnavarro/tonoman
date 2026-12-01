@@ -87,7 +87,8 @@ describe("a turn", () => {
 describe("a skill run", () => {
   it("gets the two variables for the body that runs, and nothing when it has no token", async () => {
     const seen: (Record<string, string> | undefined)[] = [];
-    const act = { skillsDue: async () => (seen.push(currentHarnessEnv()), { recaps: [], agendas: [], notify: "" }) };
+    const asked: unknown[] = [];
+    const act = { skillsDue: async (i: unknown) => (asked.push(i), seen.push(currentHarnessEnv()), { recaps: [], agendas: [], notify: "" }) };
     const rt = { skillActs: async () => act as never, startSkillRun: async () => {} } as SkillRuntime;
     const item = (payload: Record<string, unknown>) => ({ id: "s1", kind: "skill_run", attempt: 1, lease_until: "", payload: { body: "skills-tick", input: { agent: "bot" }, ...payload } }) as WorkItem;
     const ctx = { signal: new AbortController().signal, postEvents: async () => {} };
@@ -95,6 +96,14 @@ describe("a skill run", () => {
     expect((await runSkillItem(rt, item({}), ctx)).state).toBe("done");
     expect(seen[0]).toEqual({ TONOMAN_API_URL: API, TONOMAN_TOKEN: TOKEN });
     expect(seen[1]).toBeUndefined();
+    // exactly one question per tick (the tick's own check and the body share one answer), always about the agent of `input`
+    expect(asked).toHaveLength(2);
+    expect(asked.map((a) => (a as { agent: string }).agent)).toEqual(["bot", "bot"]);
+    // an item that names its agent only in the payload is not asked about that agent: the body would not be
+    asked.length = 0;
+    await runSkillItem(rt, { ...item({ agent: "other" }), payload: { body: "skills-tick", input: {}, agent: "other" } } as WorkItem, ctx);
+    expect(asked.map((a) => (a as { agent?: string }).agent)).not.toContain("other");
+    expect(asked).toHaveLength(1);
   });
 });
 

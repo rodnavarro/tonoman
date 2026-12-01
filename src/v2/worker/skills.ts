@@ -122,6 +122,7 @@ export async function runSkillItem(rt: SkillRuntime, item: WorkItem, ctx: Handle
   }
 }
 
-function agentOf(p: object, inp: { agent?: unknown }): string {
-  return String(inp.agent ?? (p as { agent?: unknown }).agent ?? "");
+function agentOf(p: { body?: string }, inp: { agent?: unknown }): string {
+  // The tick body reads `input.agent` only, so the tick's pre-call and its login use that one value, never `payload.agent`.
+  return String(p.body === "skills-tick" ? (inp.agent ?? "") : (inp.agent ?? (p as { agent?: unknown }).agent ?? ""));
 }
