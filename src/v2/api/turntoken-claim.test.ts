@@ -10,6 +10,10 @@ import { verifyTurnToken, TURN_TIMEOUT_SECONDS, TURN_TOKEN_GRACE_SECONDS } from 
 import { enqueueWork } from "../queue/work";
 import { TurnEnds } from "../cloud/turnend";
 import { seal } from "../cloud/seal";
+import { createHmac } from "node:crypto";
+import { enrolPools } from "../cloud/link";
+import { enrol } from "../cloud/client";
+import { TurnKeys } from "../cloud/turnkeys";
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
@@ -53,6 +57,54 @@ const message = async (b: string, over: Record<string, unknown> = {}) => {
   expect(r.status).toBe(202);
   await t.pool.query("UPDATE conversation SET ready_at = now() - interval '1 second'");
 };
+
+describe("a runtime that was enrolled with Cloud: the token names CLOUD's pool and is signed with the key of the enrolment answer", () => {
+  const CLOUD_POOL = "9b2f6c1e-3d4a-4e8b-a1c7-5f0d2e9a7b34"; // Cloud's pool is a uuid; the runtime's own pool is named `one` (id p1)
+  const SECRET = "cloud-turn-key-secret";
+  const derive = (pool: string) => createHmac("sha256", SECRET).update(`turn-key:${pool}`).digest("hex"); // what Cloud does, with the CLAIMED pool
+  const SEAL = "cd".repeat(32);
+  let cloud: Server;
+  let cloudBase: string;
+  let api: Server;
+  let apiBase: string;
+  beforeAll(async () => {
+    // Cloud's enrolment answer, in the shape of its route (tonomancloud-api server.ts: credential, pool{id,...}, turnKey).
+    cloud = createServer((req, res) => {
+      res.writeHead(201, { "content-type": "application/json" });
+      res.end(JSON.stringify({ credential: "tpc_secret_credential", pool: { id: CLOUD_POOL, name: "one", taskQueue: "q", temporalNamespace: "ns" }, temporal: { address: null }, releases: [], turnKey: derive(CLOUD_POOL) }));
+    });
+    cloudBase = await listen(cloud);
+    api = createApi({ db: t.pool, sealKey: SEAL, turnKeys: new TurnKeys(t.pool, { sealKey: SEAL }), cloudApiUrl: "https://cloud.example.test", extraRoutes: [createJobRoutes(t.pool)] });
+    apiBase = await listen(api);
+  });
+  afterAll(() => {
+    for (const s of [cloud, api]) (s.closeAllConnections(), s.close());
+  });
+
+  it("enrolment stores the key and Cloud's pool id sealed (never in clear text); a turn's token then passes the check Cloud makes: the key derived from the claimed pool, and the pool is Cloud's", async () => {
+    await enrolPools(t.pool, cloudBase, [{ name: "p1", cloudEnrolEnv: "ENROL" }], { TONOMAN_SEAL_KEY: SEAL, ENROL: "tpe_x" }, "1", enrol);
+    const rows = (await t.pool.query("SELECT name, sealed FROM sealed_credential WHERE pool_id = 'p1' ORDER BY name")).rows;
+    expect(rows.map((r) => r.name)).toEqual(["cloud", "cloud-pool", "turn-key"]);
+    for (const r of rows) expect(r.sealed.toString("utf8")).not.toMatch(/tpc_secret|9b2f6c1e/);
+    await message(apiBase);
+    const w = await claim(apiBase);
+    const token = String(w.payload.turnToken);
+    const claimed = JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString("utf8")) as { pool: string };
+    expect(claimed.pool).toBe(CLOUD_POOL); // not `p1`
+    expect(verifyTurnToken(derive(claimed.pool), token)).toMatchObject({ pool: CLOUD_POOL, agent: "bot", user: "U1", turn: w.id });
+    expect(verifyTurnToken(derive("p1"), token)).toBeNull(); // the key of the runtime's own pool name does not check it
+  });
+  it("a pool that was not enrolled with a key gets no token, and a pool whose enrolment answer had no Cloud pool id signs with its own pool name", async () => {
+    await message(apiBase);
+    expect(String((await claim(apiBase)).payload.turnToken ?? "")).toBe("");
+    await t.pool.query("DELETE FROM work");
+    await t.pool.query("DELETE FROM conversation");
+    await t.pool.query("INSERT INTO sealed_credential (pool_id, name, sealed) VALUES ('p1', 'turn-key', $1)", [seal(KEY, SEAL)]);
+    await message(apiBase);
+    const w = await claim(apiBase);
+    expect(verifyTurnToken(KEY, String(w.payload.turnToken))).toMatchObject({ pool: "p1" });
+  });
+});
 
 describe("a turn that is claimed", () => {
   it("carries a token for this turn, this agent and this person, and the address of Cloud's API", async () => {

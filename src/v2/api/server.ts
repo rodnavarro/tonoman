@@ -83,6 +83,8 @@ export interface ApiOptions {
   gateway?: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<boolean>;
   /** The pool's turn key (64 hex characters). With it, a claimed turn or skill run carries a turn token (turntoken.ts). Without it, none. */
   turnKey?: string;
+  /** The turn key and Cloud pool id that enrolment stored for each pool (cloud/turnkeys.ts). `turnKey` above, when set, is an override of the key only. */
+  turnKeys?: { of(poolId: string): Promise<{ key: string; pool: string } | undefined> };
   /** Cloud's API base, sent with a turn token so the harness knows where to call (`TONOMAN_API_URL`). */
   cloudApiUrl?: string;
   /** Tells Cloud that a turn or a skill run has ended (cloud/turnend.ts). */
@@ -178,12 +180,14 @@ export function createApi(opts: ApiOptions): http.Server {
             payload = { ...(payload as object), ...(opts.mcpAllowedHosts?.length ? { mcpAllowedHosts: opts.mcpAllowedHosts } : {}), mcpServers: await withHeaders(db, w.id, (w.payload as { mcpServers: { name: string; url: string }[] }).mcpServers, opts.sealKey) };
           }
           // A turn or a skill run shows Cloud's API a token for this one work item, this agent and this person (turntoken.ts). Nothing is stored for it.
-          if (opts.turnKey && (w.kind === "turn" || w.kind === "skill_run" || w.kind === "vault_refresh")) {
+          const stored = await opts.turnKeys?.of(poolId);
+          const signKey = opts.turnKey ?? stored?.key;
+          if (signKey && (w.kind === "turn" || w.kind === "skill_run" || w.kind === "vault_refresh")) {
             const p = w.payload as { agent?: string; agentId?: string; user?: string };
             const agent = p.agent ?? p.agentId;
             if (agent) {
               const iat = Math.floor(Date.now() / 1000);
-              const turnToken = mintTurnToken(opts.turnKey, { pool: poolId, agent, user: p.user || "-", turn: w.id, iat, exp: iat + TURN_TIMEOUT_SECONDS + TURN_TOKEN_GRACE_SECONDS });
+              const turnToken = mintTurnToken(signKey, { pool: stored?.pool ?? poolId, agent, user: p.user || "-", turn: w.id, iat, exp: iat + TURN_TIMEOUT_SECONDS + TURN_TOKEN_GRACE_SECONDS });
               payload = { ...(payload as object), turnToken, ...(opts.cloudApiUrl ? { cloudApiUrl: opts.cloudApiUrl } : {}) };
             }
           }

@@ -63,7 +63,15 @@ export class CloudClient {
 }
 
 /** Exchanges a one-time enrolment token for the pool's Cloud credential (shown once). */
-export async function enrol(base: string, token: string, version: string, fetchFn: typeof fetch = fetch): Promise<string> {
+export interface EnrolAnswer {
+  credential: string;
+  /** Cloud's id of the pool. A turn token names this pool, not the runtime's own pool name. */
+  cloudPoolId?: string;
+  /** The key the pool signs turn tokens with (64 hex characters). Absent when Cloud has no turn-key secret. */
+  turnKey?: string;
+}
+
+export async function enrol(base: string, token: string, version: string, fetchFn: typeof fetch = fetch): Promise<EnrolAnswer> {
   const r = await fetchFn(base.replace(/\/+$/, "") + "/v1/pool/enrol", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -71,5 +79,6 @@ export async function enrol(base: string, token: string, version: string, fetchF
     signal: AbortSignal.timeout(15_000),
   });
   if (!r.ok) throw new Error(`cloud enrol: ${r.status}`);
-  return ((await r.json()) as { credential: string }).credential;
+  const a = (await r.json()) as { credential: string; pool?: { id?: string }; turnKey?: string };
+  return { credential: a.credential, ...(typeof a.pool?.id === "string" ? { cloudPoolId: a.pool.id } : {}), ...(typeof a.turnKey === "string" ? { turnKey: a.turnKey } : {}) };
 }
