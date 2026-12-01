@@ -86,6 +86,7 @@ import { parseRef, readMountedSecret, registrySecretPath } from "../core/secretr
 import { harnessForProvider, providerAccountLabel, providerLabel, type HarnessKind, type InferenceProvider } from "../harness";
 import { accountsFromUsers, accountsOf, makeActivities, type TurnRunReq, type VoiceAccount, type VoiceConfig, type TurnBrains } from "./activities";
 import { publishRecap, startCapabilityPlane, type CapabilityPlane } from "./capability-plane";
+import { overlayVoice } from "./voiceoverlay";
 import { calendarChoices, copyFloor, dueCopies, localTools, localToolsOf, skillsNote, type CalendarChoice, type PlaudLogin } from "./localtools";
 import { recapJobPrompt, recapNudge } from "../skills/voice/plaud-and-calendar-meetings/prompt";
 import { agendaFacts, describeFacts, localParts, localTimeOn } from "../skills/calendar/agenda-brief/facts";
@@ -1342,8 +1343,14 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
     let tokenJson = "";
     let viaCli = false;
     let members: { user: string; connectedAt?: number }[] = [];
+    // A v2 worker keeps no login (Tonoman Cloud does): who has connected Plaud is in the roster entry (`connections`), and each work item reads its own login from Cloud's routes (voiceoverlay.ts).
+    // Per person: the people with a connected per-person login who have a chat id on this agent (they are the ones that can be told); shared: a connected shared login.
+    const cloudPlaud = ctx.turnConnections ? (a.cfg.connections ?? []).filter((c) => c.kind === "plaud" && c.status === "connected") : [];
+    const chatIdOf = (accountId: string) => (a.cfg.principals ?? []).find((p) => p.kind === "slack_user_id" && p.accountId === accountId && p.value)?.value;
     if (perPerson) {
-      members = await tokenstore.tokens().listUsers(name).catch(() => []);
+      members = ctx.turnConnections
+        ? [...new Set(cloudPlaud.filter((c) => c.scope === "per_person" && c.accountId && chatIdOf(c.accountId)).map((c) => c.accountId as string))].sort().map((u) => ({ user: u, connectedAt: Date.parse(cloudPlaud.find((c) => c.accountId === u)?.connectedAt ?? "") || undefined }))
+        : await tokenstore.tokens().listUsers(name).catch(() => []);
       if (members.length === 0) {
         // The same shape as "waiting for a Plaud login" below: nothing to poll, so pause the
         // schedule rather than tick against an empty account list.
@@ -1353,11 +1360,11 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       }
       console.log(`worker: ${name} voice flow (per-person) — ${members.length} member account(s) connected`);
     } else {
-      tokenJson = await resolveRef(voice.credentialRef, a.cfg.guid);
+      tokenJson = ctx.turnConnections ? "" : await resolveRef(voice.credentialRef, a.cfg.guid);
       // Either credential counts. An agent that connected its own account through !connect needs no
       // mounted secret at all — which is the whole point of the connect flow, and the state every
       // tenant should end up in.
-      viaCli = await plaudcli.connected(name);
+      viaCli = ctx.turnConnections ? cloudPlaud.some((c) => c.scope === "shared") : await plaudcli.connected(name);
       if (!tokenJson && !viaCli) {
         console.log(
           `worker: ${name} voice flow is waiting for a Plaud login` +
@@ -1491,7 +1498,8 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       floorOverrides[mem.user] = t;
       console.log(`worker: ${name} plaud_floor override — ${mem.user} floored at ${new Date(t).toISOString()}`);
     }
-    const accounts = perPerson ? accountsFromUsers(name, members, floorMs, floorOverrides) : undefined;
+    // (On v2 the account of each person is announced to their CHAT id, not to the account uuid the flow is keyed by.)
+    const accounts = perPerson ? accountsFromUsers(name, members, floorMs, floorOverrides).map((x) => (ctx.turnConnections ? { ...x, notifyUser: chatIdOf(x.user!) ?? x.notifyUser } : x)) : undefined;
     voiceCreds.set(name, {
       notifyChannel: configChannel || voice.notifyChannel || undefined,
       notifyUser: voice.notifyUser || undefined,
@@ -1756,7 +1764,8 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
   const deps = {
     transcriptionMeter: transcriptionMeterFor,
     agent: (name: string) => wired.get(name),
-    voice: (name: string) => voiceCreds.get(name),
+    // On a v2 worker, the work item that runs may put its own Plaud login into the flow (voiceoverlay.ts); with no overlay this is `voiceCreds.get(name)` as it was.
+    voice: (name: string) => overlayVoice(voiceCreds.get(name)),
     recordUsage: (name: string, conversation: string, u: TurnUsage) => lastUsage.set(name, conversation, u),
     // The conversation's own `!model` choice, else the agent's CURRENT default from the roster.
     // The fall-through is load-bearing: the runner also holds a model, but that one was baked in

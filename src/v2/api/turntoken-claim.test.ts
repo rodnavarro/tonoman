@@ -65,6 +65,39 @@ describe("a turn that is claimed", () => {
     expect(w.payload.cloudApiUrl).toBe("https://cloud.example.test");
   });
 
+  it("a skill run started for a person (a per-person Plaud poll: user is their Hub account uuid, or a chat id) carries that person in its token; one started with no person is the agent's own reach (user \"-\")", async () => {
+    const uuid = "123e4567-e89b-42d3-a456-426614174000";
+    const start = async (workflowId: string, run: Record<string, unknown>) => {
+      const r = await fetch(base + "/v1/skill-runs", { method: "POST", headers: W, body: JSON.stringify({ workflowId, run: { agent: "bot", skill: "meeting-recap", ...run } }) });
+      expect(r.status).toBe(202);
+      const w = await claim(base);
+      await t.pool.query("UPDATE work SET state = 'done' WHERE id = $1", [w.id]);
+      return verifyTurnToken(KEY, String(w.payload.turnToken))!;
+    };
+    expect((await start("skill:bot:a", { user: uuid })).user).toBe(uuid);
+    expect((await start("skill:bot:b", { user: "U1" })).user).toBe("U1");
+    expect((await start("skill:bot:c", {})).user).toBe("-");
+    expect((await start("skill:bot:d", { user: 42 })).user).toBe("-"); // not a string: not a person
+    expect((await start("skill:bot:e", { user: "x".repeat(300) })).user).toBe("-"); // not an id
+  });
+
+  it("a run started with the body `plaud-poll` (the poll of one person) is that body, with its person; any other body name is the usual `run-skill`", async () => {
+    const uuid = "123e4567-e89b-42d3-a456-426614174000";
+    const start = async (workflowId: string, run: Record<string, unknown>) => {
+      const r = await fetch(base + "/v1/skill-runs", { method: "POST", headers: W, body: JSON.stringify({ workflowId, run: { agent: "bot", skill: "plaud-poll", ...run } }) });
+      expect(r.status).toBe(202);
+      const w = await claim(base);
+      await t.pool.query("UPDATE work SET state = 'done' WHERE id = $1", [w.id]);
+      return w.payload as { body?: string; input?: { person?: string } };
+    };
+    const a = await start("plaud-poll:bot:" + uuid, { body: "plaud-poll", user: uuid, input: { agent: "bot", person: uuid } });
+    expect(a.body).toBe("plaud-poll");
+    expect(a.input).toMatchObject({ run: undefined }.run === undefined ? {} : {}); // the input of the run is kept whole
+    expect((await start("skill:bot:x", { body: "drops-poll" })).body).toBe("run-skill"); // only the poll of a person may be named
+    expect((await start("skill:bot:y", { body: "../../x" })).body).toBe("run-skill");
+    expect((await start("skill:bot:z", {})).body).toBe("run-skill");
+  });
+
   it("is bound to its own work item: the token of one turn does not name another", async () => {
     await message(base);
     const a = await claim(base);

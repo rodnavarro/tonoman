@@ -7,6 +7,7 @@
 import { runSkillBody, plaudPollBody, dropsPollBody, skillsTickBody, agendaTickBody, type SkillEnv } from "../../worker/skillbody";
 import { AlreadyStarted, type WorkItem, type WorkResult } from "./client";
 import { withHarnessEnv } from "../../harness/turnharnessenv";
+import { withPlaudAccount, type PlaudOverlay } from "../../worker/voiceoverlay";
 import { turnTokenEnv } from "./harnessenv";
 import type { HandlerContext } from "./loop";
 
@@ -37,6 +38,10 @@ export interface SkillRuntime {
   skillActs(): Promise<SkillEnv["act"]>;
   /** Starts a run as its own item. Throws `AlreadyStarted` when that run is still open. */
   startSkillRun(workflowId: string, run: Record<string, unknown>): Promise<void>;
+  /** For a per-person agent: the poll runs to start, one for each person with a connected Plaud login (plaudpersons.ts). Undefined for any other agent. */
+  /** The Plaud login that THIS work item reads, from Tonoman Cloud with the item's own turn token: for the poll or the run of one person (`person`), or the agent's shared login. Undefined: this agent has no Plaud login in the roster, nothing to overlay. `"not_connected"`: it has, but this item's login cannot be had (not connected, or expired). */
+  plaudLogin?(agent: string, person?: string): Promise<PlaudOverlay | undefined | "not_connected">;
+  personPolls?(agent: string, input: Record<string, unknown>): Promise<{ runs: { workflowId: string; run: Record<string, unknown> }[]; skipped: { accountId: string; why: string }[] } | undefined>;
 }
 
 export function makeSkillEnv(rt: SkillRuntime, act: SkillEnv["act"], signal: AbortSignal, startedAt = Date.now()): SkillEnv {
@@ -71,10 +76,37 @@ export async function runSkillItem(rt: SkillRuntime, item: WorkItem, ctx: Handle
   try {
     // A tick runs for the time it was scheduled, not for the time a busy worker took it (v1: the workflow start).
     const scheduled = p.scheduledAt ? Date.parse(p.scheduledAt) : NaN;
+    // The tick of a per-person agent starts one poll for each person, and does nothing else.
+    if (p.body === "plaud-poll" && rt.personPolls && !(p.input as { person?: unknown } | undefined)?.person) {
+      const agent = String((p.input as { agent?: unknown } | undefined)?.agent ?? (p as { agent?: unknown }).agent ?? "");
+      const plan = agent ? await rt.personPolls(agent, p.input ?? {}) : undefined;
+      if (plan) {
+        const started: string[] = [];
+        const alreadyRunning: string[] = [];
+        for (const r of plan.runs) {
+          try {
+            await rt.startSkillRun(r.workflowId, r.run);
+            started.push(String(r.run.user));
+          } catch (e) {
+            if (!(e instanceof AlreadyStarted)) throw e;
+            alreadyRunning.push(String(r.run.user));
+          }
+        }
+        return { state: "done", result: { started, alreadyRunning, skipped: plan.skipped } };
+      }
+    }
     const env = makeSkillEnv(rt, await rt.skillActs(), ctx.signal, Number.isFinite(scheduled) ? scheduled : Date.now());
     // The bodies take their own input types. The schedule or the starter made the input.
     // A skill reaches Cloud's API with the token of this work item: the harness runs it starts get the two variables (turn token, see turnTokenEnv).
-    await withHarnessEnv(turnTokenEnv(p), () => (body as (e: SkillEnv, i: never) => Promise<void>)(env, (p.input ?? {}) as never));
+    await withHarnessEnv(turnTokenEnv(p), async () => {
+      // The Plaud login this item reads (a recap's poll or run): from Cloud, for this item (voiceoverlay.ts). Nothing for any other body.
+      const inp = (p.input ?? {}) as { agent?: unknown; person?: unknown; user?: unknown; skill?: unknown };
+      const plaudItem = p.body === "plaud-poll" || (p.body === "run-skill" && (inp.skill === "meeting-recap" || typeof inp.user === "string"));
+      const agent = String(inp.agent ?? (p as { agent?: unknown }).agent ?? "");
+      const login = plaudItem && rt.plaudLogin && agent ? await rt.plaudLogin(agent, typeof inp.person === "string" ? inp.person : typeof inp.user === "string" ? inp.user : undefined) : undefined;
+      if (login === "not_connected") throw new SkillFailure("the Plaud login of this item is not connected (reconnect it in the Hub)", "plaud_not_connected");
+      await withPlaudAccount(login, () => (body as (e: SkillEnv, i: never) => Promise<void>)(env, (p.input ?? {}) as never));
+    });
     return ctx.signal.aborted ? { state: "cancelled" } : { state: "done" };
   } catch (e) {
     // v1 records the failure on the Skill's own run record and rethrows (Temporal owns the retry). The
