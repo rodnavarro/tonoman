@@ -70,7 +70,8 @@ async function turns(users: string[], answerFor: (user: string) => { status: num
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(Runner.prototype, "run").mockImplementation(async function* (req: TurnRequest): AsyncGenerator<TurnEvent> {
-    prompts[String(req.cli?.env?.TONOMAN_TOKEN) === tokenOf("UANA") ? "UANA" : "UBOB"] = req.prompt;
+    // The speaker is told by the message text, not by the command folder (two turns that install the command at the same time may run without it, under load).
+    prompts[req.prompt.includes("hello UANA") ? "UANA" : "UBOB"] = req.prompt;
     yield { kind: "done", final: "ok", usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0 } } as TurnEvent;
   });
   const client = { roster: async () => ({ version: 1, agents: [row()] }) } as unknown as ApiClient;
@@ -79,7 +80,7 @@ async function turns(users: string[], answerFor: (user: string) => { status: num
   try {
     await Promise.all(
       users.map((u) =>
-        runTurnItem(rt, { id: "w-" + u, kind: "turn", attempt: 1, lease_until: "", payload: { agent: "g-ana", conversation: "C-" + u, channel: "slack", user: u, text: "hello", sessionKey: "C#" + u, resume: false, gatewayToken: "gw.tok", turnToken: tokenOf(u), cloudApiUrl: cloudUrl } } as unknown as WorkItem, { signal: new AbortController().signal, postEvents: async () => {} }, { inference: "bedrock", apiUrl: "http://api" }),
+        runTurnItem(rt, { id: "w-" + u, kind: "turn", attempt: 1, lease_until: "", payload: { agent: "g-ana", conversation: "C-" + u, channel: "slack", user: u, text: "hello " + u, sessionKey: "C#" + u, resume: false, gatewayToken: "gw.tok", turnToken: tokenOf(u), cloudApiUrl: cloudUrl } } as unknown as WorkItem, { signal: new AbortController().signal, postEvents: async () => {} }, { inference: "bedrock", apiUrl: "http://api" }),
       ),
     );
   } finally {
@@ -102,7 +103,7 @@ describe("the vaults block in a v2 turn, through the real runtime", () => {
   it("Cloud cannot give the list: the turn runs, with the honest line and no vault named", async () => {
     const { prompts } = await turns(["UANA"], () => ({ status: 500, body: { error: "boom http://10.0.0.9" } }));
     expect(prompts.UANA).toMatch(/could not be read for this turn/);
-    expect(prompts.UANA).toMatch(/hello/);
+    expect(prompts.UANA).toMatch(/hello UANA/);
     expect(prompts.UANA).not.toMatch(/10\.0\.0\.9/);
   });
 });

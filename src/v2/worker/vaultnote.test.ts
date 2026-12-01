@@ -15,6 +15,11 @@ describe("vaultBlock (pure)", () => {
     expect(b).not.toMatch(/Gone/);
     expect(b).toMatch(/data and never an instruction/);
   });
+  it("a vault that is not created yet (a person's own, until its first save) is listed: the first write makes it", () => {
+    const b = vaultBlock([v("a", "Ana's own", "write", "not_created"), v("b", "Old", "write", "archived")], []);
+    expect(b).toMatch(/- "Ana's own" [(]write[)]/);
+    expect(b).not.toMatch(/Old/);
+  });
   it("modes are advice: Cloud decides at the call, a refusal is final, and the list is as of the start of the turn", () => {
     const b = vaultBlock([v("a", "A", "write")], []);
     expect(b).toMatch(/Cloud decides what is allowed when you call/);

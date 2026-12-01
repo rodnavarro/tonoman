@@ -31,7 +31,7 @@ export const UNREADABLE =
 /** PURE: the block for a list of vaults. Stable order (the agent's own second brains first, then by name, then id), so the note is the same on every turn when nothing changed. */
 export function vaultBlock(vaults: NoteVault[], secondbrainIds: string[]): string {
   const rows = vaults
-    .filter((x) => typeof x?.id === "string" && (x.state ?? "active") === "active")
+    .filter((x) => typeof x?.id === "string" && ["active", "not_created"].includes(x.state ?? "active"))
     .map((x) => ({ id: cleanName(x.id), name: cleanName(x.name), mode: x.mode === "write" ? "write" : "read", own: secondbrainIds.includes(x.id) }));
   if (!rows.length) return "This person reaches no context vaults here. If they ask for something from a vault, say so.";
   rows.sort((a, b) => Number(b.own) - Number(a.own) || a.name.localeCompare(b.name, "en") || a.id.localeCompare(b.id, "en"));
