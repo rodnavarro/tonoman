@@ -12,7 +12,7 @@
 #   sh scripts/test-linux.sh --all                 # every file (the ones that need the test database fail without it)
 #   npm run test:linux -- src/tonomanctl-v2-ps1    # the same, through npm
 #
-# The container has no network after the image is built, except what `npm ci` needs: it installs from the lock file.
+# The container has network access: `npm ci` installs from the lock file. Nothing else uses it.
 # The image (localhost/tonoman-linux-lane) is built once from scripts/Containerfile.linux-lane; set
 # TONOMAN_LANE_REBUILD=1 to build it again. A report of the run is written to artifacts/linux-lane/report.json.
 set -eu
