@@ -4,11 +4,85 @@ import { costOf, DEFAULT_PRICES, DEFAULT_PRICES_WRITTEN, parsePrices, priceFor, 
 
 const usage = (inputTokens: number, outputTokens: number, cacheReadTokens = 0, cacheWriteTokens = 0) => ({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens });
 
-describe("the default table", () => {
-  it("has Haiku 4.5 and Sonnet 4.6, and says when it was written and that it must be checked", () => {
-    expect(Object.keys(DEFAULT_PRICES)).toEqual(expect.arrayContaining(["claude-haiku-4-5", "claude-sonnet-4-6"]));
-    expect(DEFAULT_PRICES_WRITTEN).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    for (const p of Object.values(DEFAULT_PRICES)) for (const k of ["input", "output", "cacheRead", "cacheWrite"] as const) expect(p[k]).toBeGreaterThan(0);
+describe("the default table: its shape is pinned, and it is the table of Anthropic's price page", () => {
+  // Checked on 2026-12-01 against https://platform.claude.com/docs/en/about-claude/pricing (USD for a million tokens; 5-minute cache writes).
+  const MODELS = [
+    "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2", "claude-haiku-4-5", "claude-haiku-5-5", "claude-opus-4-5", "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8",
+    "claude-opus-5", "claude-opus-5-5", "claude-sonnet-4-5", "claude-sonnet-4-6", "claude-sonnet-5", "claude-sonnet-5-5",
+  ];
+  it("holds exactly these models (a change is deliberate: it changes this list and the check date)", () => {
+    expect(Object.keys(DEFAULT_PRICES).sort()).toEqual([...MODELS].sort());
+    expect(DEFAULT_PRICES_WRITTEN).toBe("2026-12-01");
+  });
+  it("every model has four positive prices, and the shape of the page: output 5 times input, a 5-minute cache write 1.25 times input, a cache read 0.1, 0.05 or 0.025 times input", () => {
+    for (const [name, p] of Object.entries(DEFAULT_PRICES)) {
+      for (const k of ["input", "output", "cacheRead", "cacheWrite"] as const) expect(p[k], `${name}.${k}`).toBeGreaterThan(0);
+      expect(p.output / p.input, name).toBeCloseTo(5, 6);
+      expect(p.cacheWrite / p.input, name).toBeCloseTo(1.25, 6);
+      expect([0.1, 0.05, 0.025].some((m) => Math.abs(p.cacheRead / p.input - m) < 1e-9), `${name} cache read ${p.cacheRead / p.input}x`).toBe(true);
+    }
+  });
+  it("the values of the page, model by model", () => {
+    const v = (name: string) => { const p = DEFAULT_PRICES[name]!; return [p.input, p.output, p.cacheRead, p.cacheWrite]; };
+    expect(v("claude-haiku-4-5")).toEqual([1, 5, 0.1, 1.25]);
+    expect(v("claude-sonnet-4-6")).toEqual([3, 15, 0.3, 3.75]);
+    expect(v("claude-sonnet-4-5")).toEqual([3, 15, 0.3, 3.75]);
+    expect(v("claude-sonnet-5")).toEqual([2, 10, 0.2, 2.5]);
+    expect(v("claude-sonnet-5-5")).toEqual([2, 10, 0.1, 2.5]);
+    expect(v("claude-opus-5-5")).toEqual([4, 20, 0.2, 5]);
+    for (const m of ["claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-opus-4-5"]) expect(v(m), m).toEqual([5, 25, 0.5, 6.25]);
+    expect(v("claude-fable-5-2")).toEqual([8, 40, 0.2, 10]);
+    expect(v("claude-fable-5-1")).toEqual([10, 50, 0.25, 12.5]);
+    expect(v("claude-fable-5")).toEqual([10, 50, 1, 12.5]);
+    expect(v("claude-haiku-5-5")).toEqual([0.1, 0.5, 0.01, 0.125]);
+  });
+  it("Haiku 5.5 has a higher price for a prompt over 100,000 tokens (all its input, cache reads and writes included)", () => {
+    expect(DEFAULT_PRICES["claude-haiku-5-5"]!.longPrompt).toEqual({ above: 100_000, input: 0.5, output: 2.5, cacheRead: 0.05, cacheWrite: 0.625 });
+    for (const [name, p] of Object.entries(DEFAULT_PRICES)) if (name !== "claude-haiku-5-5") expect(p.longPrompt, name).toBeUndefined();
+  });
+  it("a model id with a longer name does not take the price of a shorter one (opus 5 and opus 5.5, sonnet 5 and sonnet 5.5)", () => {
+    expect(priceFor(DEFAULT_PRICES, "claude-opus-5-5-20261101")?.input).toBe(4);
+    expect(priceFor(DEFAULT_PRICES, "claude-opus-5-20260901")?.input).toBe(5);
+    expect(priceFor(DEFAULT_PRICES, "claude-sonnet-5-5")?.cacheRead).toBe(0.1);
+    expect(priceFor(DEFAULT_PRICES, "claude-sonnet-5")?.cacheRead).toBe(0.2);
+  });
+});
+
+describe("the regional premium of Bedrock", () => {
+  // The Anthropic price page: "Regional and multi-region endpoints include a 10 percent premium over global endpoints" (Bedrock, from Sonnet 4.5, Haiku 4.5 and Opus 4.5).
+  it("a regional or cross-region profile id (us., eu., apac., au., jp., ca.) costs 10 percent more; global. and a plain id do not", () => {
+    const base = DEFAULT_PRICES["claude-sonnet-4-6"]!;
+    for (const prefix of ["us.", "eu.", "apac.", "au.", "jp.", "ca."]) {
+      const p = priceFor(DEFAULT_PRICES, `${prefix}anthropic.claude-sonnet-4-6-v1:0`)!;
+      expect([p.input, p.output, p.cacheRead, p.cacheWrite], prefix).toEqual([3.3, 16.5, 0.33, 4.125]);
+    }
+    expect(priceFor(DEFAULT_PRICES, "global.anthropic.claude-sonnet-4-6-v1:0")).toEqual(base);
+    expect(priceFor(DEFAULT_PRICES, "anthropic.claude-sonnet-4-6-v1:0")).toEqual(base);
+    expect(priceFor(DEFAULT_PRICES, "claude-sonnet-4-6")).toEqual(base);
+  });
+  it("the premium also applies to a long-prompt price, and the table itself is not changed", () => {
+    const before = JSON.stringify(DEFAULT_PRICES);
+    const p = priceFor(DEFAULT_PRICES, "us.anthropic.claude-haiku-5-5-v1:0")!;
+    expect(p.input).toBeCloseTo(0.11, 9);
+    expect(p.longPrompt).toMatchObject({ above: 100_000, input: 0.55, output: 2.75 });
+    expect(JSON.stringify(DEFAULT_PRICES)).toBe(before);
+  });
+});
+
+describe("a price that an operator set is used as it is", () => {
+  it("TONOMAN_PRICES replaces a built-in price: a regional profile id is NOT raised by 10 percent for it; the built-in ones that stay are", () => {
+    const table = parsePrices(JSON.stringify({ "claude-sonnet-4-6": { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 } }));
+    expect(priceFor(table, "us.anthropic.claude-sonnet-4-6-v1:0")).toEqual({ input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 });
+    expect(priceFor(table, "us.anthropic.claude-haiku-4-5-v1:0")?.input).toBe(1.1);
+  });
+});
+
+describe("costOf with a long-prompt tier", () => {
+  const h = DEFAULT_PRICES["claude-haiku-5-5"]!;
+  it("a prompt up to 100,000 tokens (input + cache reads + cache writes) is at the base price; over it, all of the call is at the higher price", () => {
+    expect(costOf(usage(100_000, 1000), h)).toBeCloseTo((100_000 * 0.1 + 1000 * 0.5) / 1e6, 10);
+    expect(costOf(usage(100_001, 1000), h)).toBeCloseTo((100_001 * 0.5 + 1000 * 2.5) / 1e6, 10);
+    expect(costOf(usage(10_000, 0, 95_000, 0), h)).toBeCloseTo((10_000 * 0.5 + 95_000 * 0.05) / 1e6, 10); // the cache read counts toward the 100,000
   });
 });
 
@@ -50,7 +124,7 @@ describe("parsePrices (TONOMAN_PRICES)", () => {
     const t = parsePrices(JSON.stringify({ "my-model": { input: 2, output: 4, cacheRead: 0, cacheWrite: 0 }, "claude-haiku-4-5": { input: 9, output: 9, cacheRead: 9, cacheWrite: 9 } }));
     expect(t["my-model"].output).toBe(4);
     expect(t["claude-haiku-4-5"].input).toBe(9);
-    expect(t["claude-sonnet-4-6"].input).toBe(DEFAULT_PRICES["claude-sonnet-4-6"].input);
+    expect(t["claude-sonnet-4-6"]!.input).toBe(DEFAULT_PRICES["claude-sonnet-4-6"]!.input);
   });
   it("a cache price that is left out is the input price", () => {
     expect(parsePrices(JSON.stringify({ "m": { input: 2, output: 4 } })).m).toEqual({ input: 2, output: 4, cacheRead: 2, cacheWrite: 2 });
