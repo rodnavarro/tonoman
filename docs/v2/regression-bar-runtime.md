@@ -56,3 +56,5 @@ Owner: whoever has a loopback book stack (QA's broad pass, or an integration slo
 5. In the Hub, connect the shared Plaud login with the sign-in (it goes to the fake: the fake's authorize step redirects to `http://localhost:8199/auth/callback?code=...&state=...`; paste that address).
 6. Wait for the poll (or start it: the `plaud-poll` schedule row of the agent).
 7. Evidence: `gateway_call` rows for the recap's work item: upstream `whisper`, path `/audio/transcriptions`, status 200, and upstream `chat`, path `/chat/completions`; Cloud's log has `POST /v1/turn/connections/plaud/<alias>/access-token`; the worker's environment has no Plaud or whisper key; the page is in the brain; the fake Slack got the notice. Per person: the same with `plaud_scope=per_person`, two connected people with chat ids on the agent: one poll run for each (`plaud-poll:<agent>:<accountId>`), each reading its own login.
+
+**Known limit:** transcription goes through the gateway, which meters tokens and calls. Metering of audio by plan is later (Cloud's table, PR #483, says the same).
