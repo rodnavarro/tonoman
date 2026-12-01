@@ -20,7 +20,10 @@ import * as secondbrain from "../../worker/secondbrain";
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 30_000 });
 
 const KEY = "0123456789abcdef".repeat(4);
-const tokenOf = (user: string) => mintTurnToken(KEY, { pool: "p1", agent: "g-ana", user, turn: "w-" + user, iat: 1_000_000, exp: Math.floor(Date.now() / 1000) + 600 });
+const mint = (user: string) => mintTurnToken(KEY, { pool: "p1", agent: "g-ana", user, turn: "w-" + user, iat: 1_000_000, exp: Math.floor(Date.now() / 1000) + 600 });
+// One token for each person, made once: a token made again a second later has another `exp`, and the fake Cloud would not know it (this made the test fail under load, never the product).
+const TOKENS = new Map<string, string>();
+const tokenOf = (user: string): string => (TOKENS.has(user) || TOKENS.set(user, mint(user)), TOKENS.get(user)!);
 
 const row = (): RosterRow =>
   ({
@@ -42,6 +45,7 @@ const row = (): RosterRow =>
   }) as unknown as RosterRow;
 
 let cloud: Server | undefined;
+const loggedLines: string[] = [];
 afterEach(async () => {
   vi.restoreAllMocks();
   cloud?.closeAllConnections();
@@ -67,7 +71,7 @@ async function turns(users: string[], answerFor: (user: string) => { status: num
   await new Promise<void>((r) => cloud!.listen(0, "127.0.0.1", r));
   const cloudUrl = `http://127.0.0.1:${(cloud.address() as AddressInfo).port}`;
   const prompts: Record<string, string> = {};
-  vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "log").mockImplementation((...a) => void loggedLines.push(a.join(" ")));
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(Runner.prototype, "run").mockImplementation(async function* (req: TurnRequest): AsyncGenerator<TurnEvent> {
     // The speaker is told by the message text, not by the command folder (two turns that install the command at the same time may run without it, under load).
@@ -93,7 +97,8 @@ describe("the vaults block in a v2 turn, through the real runtime", () => {
   it("two speakers of one agent, at the same time: each prompt holds the block of its own speaker, each turn asked Cloud once with its own token, and no clone ran", async () => {
     const sync = vi.spyOn(secondbrain, "sync");
     const { prompts, calls } = await turns(["UANA", "UBOB"], (u) => ({ status: 200, body: { vaults: u === "UANA" ? [{ id: "a1", name: "Ana private", mode: "write", state: "active" }] : [{ id: "t1", name: "Team", mode: "read", state: "active" }] } }));
-    expect(prompts.UANA).toMatch(/"Ana private" \(write\)/);
+    const why = JSON.stringify({ prompts: Object.keys(prompts), calls, logged: loggedLines.slice(-8) });
+    expect(prompts.UANA, why).toMatch(/"Ana private" \(write\)/);
     expect(prompts.UANA).not.toMatch(/Team/);
     expect(prompts.UBOB).toMatch(/"Team" \(read\)/);
     expect(prompts.UBOB).not.toMatch(/Ana private/);
