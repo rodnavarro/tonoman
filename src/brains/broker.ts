@@ -20,7 +20,7 @@ import type { BrainRef, BrainStore } from "./store";
 import { seed, seedFiles, safePagePath } from "./store";
 import { brainFailureText, isSetupFault, SETUP_FAULT_TEXT } from "./credential";
 import { installCli, toolShimSource } from "./cli";
-import { checkReceipt, documentTrouble, planReceipt, reportOf, totals, type FiledOutcome, type Plan } from "../receipts/receipts";
+import { checkReceipt, documentTrouble, planReceipt, reportOf, totalsText, type FiledOutcome, type Plan } from "../receipts/receipts";
 import { fetchPage, webFetchAnswer } from "../web/fetch";
 
 export interface Reachable {
@@ -510,12 +510,7 @@ export function createBroker(o: BrokerOptions) {
       }
       await runOf(t, `totals-${year}`, true, "read the year's totals");
       if (!page) return { status: 200, text: `No ledger for ${year} yet.` };
-      const tt = totals(page.content);
-      const lines = Object.entries(tt.byCategory)
-        .sort((x, y) => y[1].amount - x[1].amount)
-        .map(([c, v]) => `${c} — ${v.count} — $${v.amount.toFixed(2)}`);
-      const unread = tt.unreadable ? `\n${tt.unreadable} row${tt.unreadable === 1 ? " has" : "s have"} an amount that is not money; counted, not added. Say so.` : "";
-      return { status: 200, text: charge(t, `${year}: ${tt.count} entries, $${tt.total.toFixed(2)}\n${lines.join("\n")}${unread}`) };
+      return { status: 200, text: charge(t, totalsText(year, page.content)) };
     },
 
     // Change a page or a file in place (BRAIN-EDIT-IN-PLACE): the words to find, and the words to put
