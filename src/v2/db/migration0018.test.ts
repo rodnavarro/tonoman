@@ -26,14 +26,15 @@ afterAll(async () => {
 });
 
 describe("0018 on a database that has 0001-0017", () => {
-  it("0018 is the last migration", () => {
-    expect(MIGRATIONS.map((m) => m.id).slice(-2)).toEqual(["0017_skill_run_guard_idx", "0018_pool_roster_version"]);
+  it("0018 follows 0017", () => {
+    const ids = MIGRATIONS.map((m) => m.id);
+    expect(ids.slice(ids.indexOf("0018_pool_roster_version") - 1, ids.indexOf("0018_pool_roster_version") + 1)).toEqual(["0017_skill_run_guard_idx", "0018_pool_roster_version"]);
   });
-  it("the counter starts at the sum the workers hold, only 0018 runs, and a change after it moves the version up by at least one", async () => {
+  it("the counter starts at the sum the workers hold, 0018 and the later ones run, and a change after it moves the version up by at least one", async () => {
     const c = await pool.connect();
     try {
       await c.query("CREATE TABLE schema_migration (id text PRIMARY KEY, at timestamptz NOT NULL DEFAULT now())");
-      for (const m of MIGRATIONS.slice(0, -1)) {
+      for (const m of MIGRATIONS.slice(0, MIGRATIONS.findIndex((x) => x.id === "0018_pool_roster_version"))) {
         await c.query(m.sql);
         await c.query("INSERT INTO schema_migration (id) VALUES ($1)", [m.id]);
       }
@@ -42,7 +43,8 @@ describe("0018 on a database that has 0001-0017", () => {
     }
     await pool.query("INSERT INTO pool (id, name) VALUES ('p1','one'), ('p2','two')");
     await pool.query("INSERT INTO agent (id, pool_id, config, config_version) VALUES ('a','p1','{}',5), ('b','p1','{}',2), ('c','p2','{}',7)");
-    expect(await migrate(pool)).toEqual(["0018_pool_roster_version"]);
+    const later = MIGRATIONS.slice(MIGRATIONS.findIndex((x) => x.id === "0018_pool_roster_version")).map((m) => m.id); // 0018 and what came after it
+    expect(await migrate(pool)).toEqual(later);
     expect(await rosterVersion(pool, "p1")).toBe(7); // 5 + 2: what a worker holds now
     expect(await rosterVersion(pool, "p2")).toBe(7);
     expect(await migrate(pool)).toEqual([]);

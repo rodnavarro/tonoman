@@ -144,7 +144,13 @@ export async function applyItem(db: Pool, poolId: string, item: Item, answerTrac
     // The history of a Hub chat is asked for, answered once, and never kept in Cloud (as a trace). Only a conversation of this pool and of that agent is read; for any other the answer is "not found". Nothing of it is logged.
     const requestId = typeof p.requestId === "string" && p.requestId && p.requestId.length <= 200 ? p.requestId : "";
     if (!requestId) return true; // nobody to answer
-    const agent = typeof p.agent === "string" && p.agent ? p.agent : (item.agentId ?? "");
+    // The agent is the item's own (`agentId`, what Cloud addressed the item to); the payload may repeat it, and a payload that names ANOTHER agent is refused (nothing is read, nothing is answered): the item must not be
+    // able to read the conversation of an agent it was not addressed to.
+    const agent = item.agentId ?? "";
+    if (typeof p.agent === "string" && p.agent && p.agent !== agent) {
+      console.error(`cloud link: history_request ${item.id} refused: its payload names another agent than the item`);
+      return true;
+    }
     const conversation = typeof p.conversation === "string" ? p.conversation : "";
     await answerHistory?.(requestId, agent && conversation ? await historyOf(db, poolId, { agent, conversation, limit: p.limit }) : { messages: [], notFound: true });
     return true;
@@ -185,42 +191,93 @@ const refused = (e: unknown) => e instanceof CloudError && e.status === 404;
 /** Sends the answers of Hub chats written since the last push, grouped by work item, for the Hub's live view. Events of a
  *  Slack or Teams turn, a job or a skill run are never sent. The cursor moves past every row scanned; a send that fails for
  *  another reason than a refusal keeps it before that group, and the error is thrown after the rest was sent. */
-export async function pushEvents(db: Pool, poolId: string, client: Pick<CloudClient, "events">, opts: { settleMs?: number } = {}): Promise<number> {
-  const after = Number((await cursor(db, poolId, "events")) || 0);
-  const r = await db.query(
+export async function pushEvents(
+  db: Pool,
+  poolId: string,
+  client: Pick<CloudClient, "events">,
+  opts: { maxHoldMs?: number; onHeld?: () => void; log?: (s: string) => void; limit?: number } = {},
+): Promise<number> {
+  // THE CURSOR IS A TRANSACTION ID, NOT A ROW ID. The rows of every transaction older than the oldest one that is still running (`writersBound`) are final: each is committed or rolled back, so a
+  // later scan cannot find an earlier row that was not there yet. (An id cursor lost the row of a transaction that stayed open while a later one committed.) `events_tx` is the lowest transaction id
+  // that is not fully sent; rows written before migration 0019 have no transaction id and are still taken by the old id cursor (`events`), once.
+  const fromTx = BigInt((await cursor(db, poolId, "events_tx")) || 0);
+  const legacy = Number((await cursor(db, poolId, "events")) || 0);
+  const limit = opts.limit ?? 2000;
+  const bound = await writersBound(db);
+  const scan = await db.query(
     // A turn names its conversation by its row. A `notice` that the runtime wrote itself (a disabled agent) names it in its payload.
-    `SELECT e.id, e.work_id, e.seq, e.kind, e.body,
+    `SELECT e.id, e.work_id, e.seq, e.kind, e.body, e.txid::text AS txid,
             COALESCE(c.agent_id, CASE WHEN w.kind = 'notice' THEN w.payload->>'agent' END) AS agent_id,
             COALESCE(c.id, CASE WHEN w.kind = 'notice' THEN w.payload->>'conversation' END) AS conversation_id,
-            COALESCE(c.channel, CASE WHEN w.kind = 'notice' THEN w.payload->>'channel' END) AS channel
-       FROM run_event e JOIN work w ON w.id = e.work_id
+            COALESCE(c.channel, CASE WHEN w.kind = 'notice' THEN w.payload->>'channel' END) AS channel,
+            (e.txid IS NULL OR e.txid < $6::xid8 OR e.at <= now() - make_interval(secs => $4)) AS settled
+       FROM run_event e
+       JOIN work w ON w.id = e.work_id
        LEFT JOIN conversation c ON w.kind = 'turn' AND c.id = w.ref_id
-      WHERE w.pool_id = $1 AND e.id > $2 AND e.at <= now() - make_interval(secs => $3) ORDER BY e.id LIMIT 500`,
-    [poolId, after, (opts.settleMs ?? 0) / 1000],
+      WHERE w.pool_id = $1 AND ((e.txid IS NOT NULL AND e.txid >= $2::xid8) OR (e.txid IS NULL AND e.id > $3))
+      ORDER BY e.txid NULLS FIRST, e.id LIMIT $5`,
+    [poolId, fromTx.toString(), legacy, (opts.maxHoldMs ?? DEFAULT_MAX_HOLD_MS) / 1000, limit, bound.toString()],
   );
-  const byItem = new Map<string, { first: number; agent: string; conversation: string; events: Array<{ seq: number; kind: string; body: unknown }> }>();
-  for (const e of r.rows) {
+  const all = scan.rows as { id: string | number; work_id: string; seq: number; kind: string; body: any; txid: string | null; agent_id: string | null; conversation_id: string | null; channel: string | null; settled: boolean }[];
+  // The rows of finished transactions, in the order of the transactions; the first row of a transaction that may still have a partner to commit stops the scan (it waits for the next push).
+  const stop = all.findIndex((x) => !x.settled);
+  let rows = stop === -1 ? all : all.slice(0, stop);
+  if (stop !== -1) opts.onHeld?.();
+  if (stop !== -1 && rows.length === 0 && all[stop]?.txid) opts.log?.(`cloud link ${poolId}: events wait for a transaction that is still open`);
+  // A full page: its last transaction may go on in the next rows, so it is left for the next scan whole (a transaction of more rows than a page is taken whole by a page of its own).
+  let more = false;
+  if (stop === -1 && all.length === limit) {
+    const lastTx = all[all.length - 1]!.txid;
+    const whole = lastTx === null ? rows : rows.filter((x) => x.txid !== lastTx);
+    // One transaction that fills the whole page: look again with a page 50 times as large (nothing has been sent yet), so its rows are taken whole.
+    if (!whole.length && lastTx !== null) return pushEvents(db, poolId, client, { ...opts, limit: limit * 50 });
+    more = true;
+    if (whole.length) rows = whole;
+  }
+  const byItem = new Map<string, { firstTx: bigint | null; firstId: number; agent: string; conversation: string; events: Array<{ seq: number; kind: string; body: unknown }> }>();
+  for (const e of rows) {
     if (e.channel !== "hub" || !e.agent_id || !PUSHED_KINDS.has(e.kind)) continue;
     if (e.kind === "error" && e.body?.attempt === true) continue; // one attempt of a turn: the turn may repair it (a retried attempt is not a failure)
-    const g = byItem.get(e.work_id) ?? { first: Number(e.id), agent: e.agent_id as string, conversation: e.conversation_id as string, events: [] };
+    const g = byItem.get(e.work_id) ?? { firstTx: e.txid === null ? null : BigInt(e.txid), firstId: Number(e.id), agent: e.agent_id, conversation: e.conversation_id as string, events: [] };
     g.events.push({ seq: e.seq, kind: e.kind, body: e.body });
     byItem.set(e.work_id, g);
   }
   let failure: unknown;
-  let stopBefore: number | null = null;
+  let stopBefore: bigint | null = null;
+  let legacyStop: number | null = null; // the lowest id of a failed group of old rows (no transaction id)
   for (const [item, g] of byItem) {
     try {
       await client.events(g.agent, item, g.events, g.conversation);
     } catch (e) {
       if (refused(e)) continue;
       failure ??= e;
-      stopBefore = stopBefore === null ? g.first : Math.min(stopBefore, g.first);
+      if (g.firstTx !== null && (stopBefore === null || g.firstTx < stopBefore)) stopBefore = g.firstTx;
+      if (g.firstTx === null && (legacyStop === null || g.firstId < legacyStop)) legacyStop = g.firstId;
     }
   }
-  const to = stopBefore !== null ? stopBefore - 1 : r.rows.length ? Number(r.rows[r.rows.length - 1].id) : after;
-  if (to > after) await setCursor(db, poolId, "events", String(to));
+  // Where the cursors go. Legacy rows (no transaction id): past the last one scanned. Transactions: past everything scanned, but never past a group that failed (it is sent again, and the later ones with it); a held row
+  // keeps the cursor at its own transaction; a full page moves it to the last whole transaction; a scan that took everything moves it to the snapshot's bound.
+  const legacyIds = rows.filter((x) => x.txid === null).map((x) => Number(x.id));
+  if (legacyIds.length) {
+    const upto = legacyStop !== null ? legacyStop - 1 : Math.max(...legacyIds);
+    if (upto > legacy) await setCursor(db, poolId, "events", String(upto));
+  }
+  // The cursor never passes the bound of the running writers (`snap`): a transaction that is still open is invisible here (its rows are not in the scan at all) and may commit later with a row below the later ones. A held row
+  // does not matter for it. Only a row sent because it is older than the hold limit (a stuck transaction) moves it past that bound, to just after the last row sent.
+  let to: bigint = fromTx;
+  const snap: bigint | null = all.length ? bound : null;
+  const lastTx = rows.filter((x) => x.txid !== null).at(-1)?.txid ?? null;
+  if (snap !== null) {
+    let base = snap;
+    if (stop === -1 && more && lastTx !== null && BigInt(lastTx) + 1n < base) base = BigInt(lastTx) + 1n;
+    to = base;
+    if (lastTx !== null && BigInt(lastTx) >= to) to = BigInt(lastTx) + 1n;
+    if (to < fromTx) to = fromTx;
+  }
+  if (stopBefore !== null && stopBefore < to) to = stopBefore;
+  if (to > fromTx) await setCursor(db, poolId, "events_tx", to.toString());
   if (failure) throw failure;
-  return r.rows.length;
+  return rows.length;
 }
 
 /** Sends a summary of each run that changed since the last push, one call per agent. No message text. A refused agent is
@@ -311,17 +368,35 @@ export async function round(db: Pool, poolId: string, client: CloudClient, since
   return { version: a.version, unstored: a.items.length - stored.length };
 }
 
+/** The lowest transaction id that may still commit rows that the next scan cannot see: the oldest transaction id held by ANOTHER connection to this database (`pg_stat_activity.backend_xid`, set at the first write), or
+ *  the next id to be assigned when there is none. It is read BEFORE the scan: a writer that got its id after this read has an id at or above the bound, and one that finished before it is committed and visible to the scan.
+ *  Only this database counts (the snapshot's xmin would also wait for a long transaction of any other database on the cluster). The 32-bit id of the activity view is widened by its distance (wrapping) from the next id: an active id may be above it (assigned after the snapshot) or below it. */
+async function writersBound(db: Pool): Promise<bigint> {
+  const r = await db.query(
+    `WITH s AS (SELECT pg_snapshot_xmax(pg_current_snapshot())::text::bigint AS xmax),
+          a AS (SELECT backend_xid::text::bigint AS x FROM pg_stat_activity WHERE datname = current_database() AND backend_xid IS NOT NULL AND pid <> pg_backend_pid())
+     SELECT LEAST(s.xmax, COALESCE(MIN(s.xmax + CASE WHEN d.diff < 2147483648 THEN d.diff ELSE d.diff - 4294967296 END), s.xmax))::text AS bound
+       FROM s LEFT JOIN a ON true LEFT JOIN LATERAL (SELECT (a.x - s.xmax % 4294967296 + 4294967296) % 4294967296 AS diff) d ON true GROUP BY s.xmax`,
+  );
+  return BigInt(r.rows[0].bound);
+}
+
+/** The longest a row waits for an open transaction that was started before it: after that it is sent (a writer that has been open for 30 s is stuck, and the chat must go on). */
+export const DEFAULT_MAX_HOLD_MS = 30_000;
+
 /** One push of events at a time for a pool: the round (after its long poll) and the fast path (right after a write) share one cursor, so two at once would send the same events twice. */
 const pushLocks = new Map<string, Promise<unknown>>();
-export function pushEventsSerial(db: Pool, poolId: string, client: Pick<CloudClient, "events">, opts: { settleMs?: number } = {}): Promise<number> {
+export function pushEventsSerial(db: Pool, poolId: string, client: Pick<CloudClient, "events">, opts: Parameters<typeof pushEvents>[3] = {}): Promise<number> {
   const run = (pushLocks.get(poolId) ?? Promise.resolve()).catch(() => {}).then(() => pushEvents(db, poolId, client, opts));
   pushLocks.set(poolId, run);
   void run.catch(() => {}).finally(() => pushLocks.get(poolId) === run && pushLocks.delete(poolId));
   return run;
 }
 
-/** How long a row must be old before it is sent: a row with a LOWER id may commit a moment after one with a higher id, and the cursor would pass it. */
-export const EVENT_SETTLE_MS = 250;
+/** A short pause after a wake-up, so that the events of one burst go in one push. */
+export const EVENT_BATCH_MS = 50;
+/** While rows are held for an open transaction, look again this often. */
+export const EVENT_HELD_RETRY_MS = 100;
 
 /** Starts the loop of every pool that holds a Cloud credential. Each pool's heartbeat has its own timer and its own try,
  *  so a round that keeps failing does not take the pool offline (a quiet pool loses its Teams messages after 2 minutes). Returns the way to stop. */
@@ -370,10 +445,15 @@ export async function startCloudLink(
         wake = undefined;
         dirty = false;
         if (ac.signal.aborted) return;
-        await new Promise((r) => setTimeout(r, EVENT_SETTLE_MS));
+        await new Promise((r) => setTimeout(r, EVENT_BATCH_MS));
         try {
-          await pushEventsSerial(db, poolId, client, { settleMs: EVENT_SETTLE_MS });
+          let held = false;
+          await pushEventsSerial(db, poolId, client, { onHeld: () => (held = true), log });
           failures = 0;
+          if (held) {
+            dirty = true; // rows wait for an open transaction: look again soon
+            await new Promise((r) => setTimeout(r, EVENT_HELD_RETRY_MS));
+          }
         } catch (e) {
           failures++;
           dirty = true; // the events are still in the database: try again, after a backoff of 0.5 s, 1 s, 2 s ... at most 30 s

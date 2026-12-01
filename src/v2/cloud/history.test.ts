@@ -101,6 +101,12 @@ describe("historyOf", () => {
     await t.pool.query("INSERT INTO message (id, conversation_id, user_id, text, received_at) VALUES ('p-mine','mine','a','my pending',$1), ('p-theirs','theirs','b','their pending',$1)", [at()]);
     expect((await ask("mine")).messages.map((m) => m.text)).toEqual(["my pending"]);
   });
+  it("the error shown for a failed turn that posted no notice is cut at 200 characters of the reason (what the chat showed), never the whole of it", async () => {
+    await conv("c");
+    await turn("c", 1, "q", [], { state: "failed", error: { message: "R".repeat(500) } });
+    const text = (await ask("c")).messages.find((m) => m.role === "agent")!.text;
+    expect(text).toBe("⚠️ I hit an error and couldn't finish that — " + "R".repeat(200));
+  });
   it("what the system wrote (from_system: a skill's steer) is not the person's text and is left out; the person's text that no turn has answered yet is there", async () => {
     await conv("c");
     await turn("c", 1, "recap this recording", [["1", "send", "Here is the recap"]], { fromSystem: true });
@@ -160,10 +166,31 @@ describe("the item `history_request`", () => {
     expect(answers[0]![0]).toBe("req-1");
     expect((answers[0]![1] as { messages: { text: string }[] }).messages.map((m) => m.text)).toEqual(["hi", "hello"]);
   });
-  it("another pool's agent, a request with no conversation or no request id, and an agent of another pool: nothing is read; an answer says notFound or the item is dropped, and it is still acknowledged", async () => {
+  it("the agent is the item's own: a payload that names ANOTHER agent is refused (nothing read, nothing answered, nothing of the chat logged), one that repeats it is fine, and an item with no agent is dropped", async () => {
+    await conv("hub:echo:acct-1");
+    await turn("hub:echo:acct-1", 1, "private question", [["1", "send", "private answer"]]);
+    const answers: [string, unknown][] = [];
+    const ans = async (id: string, b: unknown) => void answers.push([id, b]);
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await applyItem(t.pool, "p1", { ...item({ requestId: "rm", agent: "other", conversation: "hub:echo:acct-1" }), agentId: "echo" }, trace, ans)).toBe(true); // the item is echo's, the payload says other
+      expect(answers).toEqual([]);
+      expect(err.mock.calls.flat().join(" ")).toMatch(/refused: its payload names another agent/);
+      expect(err.mock.calls.flat().join(" ")).not.toMatch(/private/);
+    } finally {
+      err.mockRestore();
+    }
+    expect(await applyItem(t.pool, "p1", { ...item({ requestId: "ra", agent: "echo", conversation: "hub:echo:acct-1" }), agentId: "echo" }, trace, ans)).toBe(true);
+    expect(await applyItem(t.pool, "p1", item({ requestId: "rb", conversation: "hub:echo:acct-1" }), trace, ans)).toBe(true); // the payload does not name one: the item's
+    expect(answers.map((a) => a[0])).toEqual(["ra", "rb"]);
+    expect(await applyItem(t.pool, "p1", { ...item({ requestId: "rn", conversation: "hub:echo:acct-1" }), agentId: null }, trace, ans)).toBe(true);
+    expect(answers.map((a) => a[0])).toEqual(["ra", "rb", "rn"]);
+    expect((answers[2]![1] as { notFound?: boolean }).notFound).toBe(true); // no agent: nothing is found, nothing is read
+  });
+  it("another pool's agent, a request with no conversation or no request id: nothing is read; an answer says notFound or the item is dropped, and it is still acknowledged", async () => {
     const answers: [string, any][] = [];
     const ans = async (id: string, b: unknown) => void answers.push([id, b]);
-    expect(await applyItem(t.pool, "p1", item({ requestId: "r2", agent: "far", conversation: "c-far" }), trace, ans)).toBe(true);
+    expect(await applyItem(t.pool, "p1", { ...item({ requestId: "r2", conversation: "c-far" }), agentId: "far" }, trace, ans)).toBe(true);
     expect(answers.at(-1)![1]).toEqual({ messages: [], notFound: true });
     expect(await applyItem(t.pool, "p1", item({ agent: "echo", conversation: "x" }), trace, ans)).toBe(true); // no request id: nobody to answer
     expect(await applyItem(t.pool, "p1", item({ requestId: "r3", agent: "echo" }), trace, ans)).toBe(true);
