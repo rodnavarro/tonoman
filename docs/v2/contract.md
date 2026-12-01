@@ -446,10 +446,6 @@ A tool needs a person's connection (their Plaud, a calendar). It asks Tonoman Cl
 - A tenant has at most one shared Plaud login (Cloud refuses a second with a clear `409`); each person may have their own.
 - In a v2 turn the person connects in the Hub. A chat command that saves a login in the worker would store it where Cloud cannot read it.
 
-## Receipts of a turn (`tonoman receipts totals`)
-
-The agent's Receipts skill names the vault it files into (`config.brain`). In a v2 turn the worker serves `POST /receipts/totals` on the same loopback server (group `receipts`, only for an agent whose skills include Receipts). It reads the year's ledger `<year>/spreadsheet/deductions_ledger.csv` through Tonoman Cloud's turn vault routes with the turn token (`GET /v1/turn/vaults`, `.../files`, `.../files/<path>`) and prints it with the function the v1 broker uses (`totalsText`). The vault must be in the list Cloud gives for this person (else `403`); a vault that is not active is `409`; a year that is not four digits is `400` and Cloud is not asked; a missing ledger is "No ledger for <year> yet."; a ledger that could not be read is `502` and the agent is told not to give totals. `tonoman receipts file` is not served yet: it needs a commit of binary evidence (a photo) together with the ledger row.
-
 ## Receipts of a turn (`tonoman receipts`)
 
 The agent's Receipts skill names the vault it files into (`config.brain`). In a v2 turn the worker serves `POST /receipts/totals` and `POST /receipts/file` on the same loopback server (group `receipts`, only for an agent whose skills include Receipts). The worker holds no vault: it reads and writes through Tonoman Cloud's turn vault routes with the turn token, and Cloud decides who may do what.
