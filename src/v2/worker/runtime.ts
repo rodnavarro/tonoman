@@ -35,6 +35,8 @@ import { WorkflowExecutionAlreadyStartedError } from "@temporalio/common";
 import { AlreadyStarted } from "./client";
 import { cliRun, createTurnCli } from "./turncli";
 import { createVaultNote } from "./vaultnote";
+import { createTurnNote } from "./turnnote";
+import { getSkill } from "../../worker/skills/registry";
 import { startLocalTools, currentTurnApi, currentTurnFiles, currentTurnToken, turnMedia, claimsOf, type LocalTools } from "./toolserver";
 import { createConnections } from "./connections";
 import { createTurnConnections } from "./turnconnections";
@@ -172,7 +174,14 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     const b = await buildTurnDeps({
       turnConnections: connections,
       // A tool call has the token in its own context; a poll or a run has it in the item's environment.
-      vaultNote: createVaultNote({ api: () => currentTurnApi() ?? currentHarnessEnv()?.TONOMAN_API_URL, token: () => currentTurnToken() ?? currentHarnessEnv()?.TONOMAN_TOKEN, log: (s) => log(s) }),
+      // The context note of a turn: made from Cloud's answers for the token of THAT turn (turnnote.ts), because a v2 worker never runs the sync that makes v1's note.
+      turnNote: createTurnNote({
+        token: () => currentTurnToken() ?? currentHarnessEnv()?.TONOMAN_TOKEN,
+        connections: createConnections({ apiUrl: () => currentTurnApi() ?? currentHarnessEnv()?.TONOMAN_API_URL ?? "" }),
+        vaultNote: createVaultNote({ api: () => currentTurnApi() ?? currentHarnessEnv()?.TONOMAN_API_URL, token: () => currentTurnToken() ?? currentHarnessEnv()?.TONOMAN_TOKEN, log: (s) => log(s) }),
+        describeSkill: (n) => getSkill(n)?.description,
+        log: (s) => log(s),
+      }),
       recapVault: createRecapVault({ api: () => currentTurnApi() ?? currentHarnessEnv()?.TONOMAN_API_URL, token: () => currentTurnToken() ?? currentHarnessEnv()?.TONOMAN_TOKEN }),
       cfg,
       signal,

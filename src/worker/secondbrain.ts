@@ -157,10 +157,13 @@ export interface ConnectionNote {
 export function contextNote(
   ready: { dir: string; label: string }[],
   timezone = "",
-  connections: ConnectionNote[] = [],
+  /** The person's accounts. `null` = the list could not be read at all (v2): the note then says so and never says "none". */
+  connections: ConnectionNote[] | null = [],
   name = "",
   /** Brains are on: knowledge comes through the brain tool, so no checkout path is given out. */
   viaBrains = false,
+  /** v2 only. `unreadable`: the kinds of account whose list could not be read this turn (named as unknown, never as "none"). `zoneOf: "tenant"`: the zone is the organization's, not a fact about this person. */
+  opts: { unreadable?: string[]; zoneOf?: "person" | "tenant" } = {},
 ): string {
   // WHO THE AGENT CURRENTLY IS. The name lives in the registry and can be changed from the Hub; the
   // identity/instructions prose is written once and goes stale the moment it is. So the live name is
@@ -184,9 +187,11 @@ export function contextNote(
     timezone && timezone !== "UTC"
       ? [
           "",
-          `This person is in ${timezone}. A recap page carries "datetime" (a UTC instant) and`,
+          opts.zoneOf === "tenant" ? `The organization's time zone is ${timezone}. A recap page carries "datetime" (a UTC instant) and` : `This person is in ${timezone}. A recap page carries "datetime" (a UTC instant) and`,
           '"local_time" (the same moment on their clock). The filename stamp is UTC.',
-          "ALWAYS answer in their local time, and name the zone whenever a time could be mistaken.",
+          ...(opts.zoneOf === "tenant"
+            ? ["Answer in that zone, and name it whenever a time could be mistaken. If the person says they are elsewhere, use theirs."]
+            : ["ALWAYS answer in their local time, and name the zone whenever a time could be mistaken."]),
         ].join("\n")
       : "";
   // WHOSE ACCOUNTS ARE WHOSE.
@@ -201,24 +206,42 @@ export function contextNote(
   // Belt and braces is not the reason: the agent still needs to be able to say WHICH connection is
   // missing when it cannot do something, and "no calendar is connected" and "I have no calendar
   // tool" are different sentences to the person reading them.
-  const accounts = connections.length
-    ? [
-        "",
-        "This person's connected accounts, as the platform holds them:",
-        ...connections.map(
-          (c) =>
-            `- ${c.kind}/${c.alias}${c.label ? ` (${c.label})` : ""}` +
-            `${c.status && c.status !== "connected" ? ` — ${c.status}, not usable yet` : ""}`,
-        ),
-        "These are the only accounts that are theirs. If something needs an account that is not",
-        "listed, say so and name the connection required, rather than pointing them at settings",
-        "somewhere else.",
-      ].join("\n")
-    : [
-        "",
-        "This person has no outside accounts connected to the platform yet. If something needs one,",
-        "say so and name the connection required.",
-      ].join("\n");
+  const unreadable = opts.unreadable ?? [];
+  const unreadableLine = unreadable.length
+    ? `The accounts of kind ${unreadable.join(", ")} could not be read for this turn. Do not say that none are connected for them; say that you cannot check them now.`
+    : "";
+  const listed = connections ?? [];
+  const accounts =
+    connections === null
+      ? [
+          "",
+          "The list of this person's connected accounts could not be read for this turn. Do not say that none are connected;",
+          "if something needs an account, say that you cannot check it now.",
+        ].join("\n")
+      : listed.length
+        ? [
+            "",
+            "This person's connected accounts, as the platform holds them:",
+            ...listed.map(
+              (c) =>
+                `- ${c.kind}/${c.alias}${c.label ? ` (${c.label})` : ""}` +
+                `${c.status && c.status !== "connected" ? ` — ${c.status}, not usable yet` : ""}`,
+            ),
+            ...(unreadable.length
+              ? [unreadableLine]
+              : [
+                  "These are the only accounts that are theirs. If something needs an account that is not",
+                  "listed, say so and name the connection required, rather than pointing them at settings",
+                  "somewhere else.",
+                ]),
+          ].join("\n")
+        : unreadable.length
+          ? ["", unreadableLine].join("\n")
+          : [
+              "",
+              "This person has no outside accounts connected to the platform yet. If something needs one,",
+              "say so and name the connection required.",
+            ].join("\n");
 
   if (viaBrains) {
     return [
