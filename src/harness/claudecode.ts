@@ -301,6 +301,15 @@ function tonomanOnly(req: TurnRequest): boolean {
   return !req.lean && !!req.cli && req.shell !== "full";
 }
 
+/** PURE: which shell a turn got: `tonoman` (it has the CLI), `full`, `closed` (a runner with a closed shell and no CLI for this turn: Bash is shut), `own list` (a self-hosted runner: its own
+ *  list decides), or `none` (a run with no tools). Said once at the start of each run, so a turn that answers "I have no shell" can be explained from the log. */
+export function shellOf(req: TurnRequest, closedShell: boolean | undefined): "tonoman" | "full" | "closed" | "own list" | "none" {
+  if (req.lean || req.mcpOnly) return "none";
+  if (tonomanOnly(req)) return "tonoman";
+  if (req.shell === "full") return "full";
+  return closedShell ? "closed" : "own list";
+}
+
 export class Runner implements TurnRunner {
   // The model is mutable so `/model` can switch it (gw-command-model). podmanArgs reads
   // it per turn, so a change takes effect on the NEXT turn — a turn already spawned keeps
@@ -497,6 +506,8 @@ export class Runner implements TurnRunner {
       // handed over by name, not picked out of the worker's environment (TURNUSER-ONLY-WHAT-IT-NEEDS).
       // It goes to its folder itself, AFTER it has become the user: the worker does not go there first.
       const start = commandFor(req.runAs, bin, [...(this.o.binArgs ?? []), ...this.localArgs(turnReq)], env, { ...runOnly(env), ...given, ...(req.cli && !req.lean ? req.cli.env : {}) }, req.cwd);
+      const shell = shellOf(req, this.o.closedShell);
+      console.error(`turn: shell ${shell}${shell === "closed" && !req.cli ? " (this turn has no tonoman CLI)" : ""}`);
       const hold = await runBegan(req.runAs);
       release = hold.release;
       try {
