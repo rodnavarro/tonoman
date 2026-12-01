@@ -8,6 +8,7 @@
 // Kept as small activities with a workflow above them, so each step is retried or not on its own
 // merits: listing is cheap and safe to retry, processing is neither.
 
+import { ToolFailure } from "../toolfailure";
 import { execFile } from "node:child_process";
 import { createWriteStream, promises as fs } from "node:fs";
 import * as os from "node:os";
@@ -1223,14 +1224,14 @@ export async function publish(
     // "nothing to commit" is the ONE benign non-zero exit, and it is now distinguished from every
     // other. A commit that fails for any other reason is a failure, and says so.
     if (/nothing to commit|nothing added to commit/i.test(c.out)) return false;
-    throw new Error(`git commit failed: ${redact(c.out, pushUrl).slice(0, 200)}`);
+    throw new ToolFailure("internal", `git commit failed: ${redact(c.out, pushUrl).slice(0, 200)}`);
   }
 
   // The credential rides one command and is never left in .git/config.
   await git(brainDir, ["remote", "set-url", "origin", pushUrl]);
   const p = await git(brainDir, ["push", "origin", "HEAD"]);
   await git(brainDir, ["remote", "set-url", "origin", pushUrl.replace(/\/\/[^@]+@/, "//")]);
-  if (p.code !== 0) throw new Error(`git push failed: ${redact(p.out, pushUrl).slice(0, 200)}`);
+  if (p.code !== 0) throw new ToolFailure("write_refused", `git push failed: ${redact(p.out, pushUrl).slice(0, 200)}`);
   return true;
 }
 

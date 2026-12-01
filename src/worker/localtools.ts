@@ -7,7 +7,8 @@
 // What is here is the deciding — which logins and calendars a person may use, which one a label
 // means, whether a recap may be filed. The reading and filing themselves are the worker's (deps).
 
-import { safeReason } from "../safereason";
+import { scrubbedText } from "../safereason";
+import { classOf, FAILURE_SENTENCE } from "../toolfailure";
 import type { AgentConfig } from "../config.js";
 import type * as recap from "./recap.js";
 import type * as calendar from "./calendar.js";
@@ -422,9 +423,10 @@ export function localTools(deps: LocalToolDeps) {
       try {
         filed = await deps.publish(name, login.user, { rec: got.rec, recap: checked.recap, transcript: got.text, candidates, by: got.by });
       } catch (e) {
-        // Said with a reason (no address, path or token in it), and kept in the worker's log: the agent otherwise only hears that "the tool failed".
-        console.log(`worker: ${name} meeting-recap file failed: ${safeReason(e, 200)}`);
-        return { status: 502, text: `Nothing was filed: ${safeReason(e)}` };
+        // The agent hears a fixed sentence for the CLASS of the failure, never the error's text. The worker's log has the class and the name; the scrubbed text is marked as sensitive-local.
+        const cls = classOf(e);
+        console.log(`worker: ${name} meeting-recap file failed: class=${cls} name=${e instanceof Error ? e.name : "?"} [sensitive-local] ${scrubbedText(e)}`);
+        return { status: 502, text: `Nothing was filed. ${FAILURE_SENTENCE[cls]}` };
       }
       if (!filed.published) return { status: 200, text: `Already filed at ${filed.path}; nothing changed.` };
       await deps.closeRun(name, copy, id, `Filed “${got.rec.title}” at ${filed.path}${filed.route ? ` (route ${filed.route})` : ""}.`).catch(() => {});

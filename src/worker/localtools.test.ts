@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { FAILURE_SENTENCE, ToolFailure, type FailureClass } from "../toolfailure";
+import { PROBES } from "../safereason.probes";
 import { calendarChoices, checkRecap, recapFromText, localTools, localToolsOf, pickCalendars, pickLogin, plaudLogins, skillsNote } from "./localtools";
 import { recapJobPrompt, recapNudge } from "../skills/voice/plaud-and-calendar-meetings/prompt";
 import type { AgentConfig } from "../config";
@@ -130,21 +132,31 @@ describe("the tools, answered", () => {
     expect(calls.transcribed).toBe(1);
   });
 
-  it("a filing that fails says why in plain words (no address, path or token), is not closed as done, and the real reason is in the worker log", async () => {
-    const logged: string[] = [];
-    const spy = vi.spyOn(console, "log").mockImplementation((...a) => void logged.push(a.join(" ")));
-    try {
-      const { call, calls } = made({ publish: async () => { throw new Error("git push https://x-access-token:fake_ABCDEFGHIJKLMNOPQRSTUVWXYZ01@git.example.test/o/b.git failed: remote rejected"); } });
-      const f = await call("g-1", "UANA", "meeting-recap", "file", { id: "R-1", recap: { summary: "x", highlights: [], decisions: [], followups: [], meeting: "" } });
-      expect(f.status).toBe(502);
-      expect(f.text).toMatch(/^Nothing was filed: Error: git push <address>/);
-      expect(f.text).toContain("remote rejected");
-      expect(f.text).not.toMatch(/fake_|git\.example/);
-      expect(calls.closed).toHaveLength(0);
-      expect(logged.join("\n")).toMatch(/meeting-recap file failed: Error: git push/);
-      expect(logged.join("\n")).not.toMatch(/fake_/);
-    } finally {
-      spy.mockRestore();
+  it("a filing that fails says a fixed sentence for the CLASS of the failure, is not closed as done, and what the log holds is the class, the name and a scrubbed text: nothing of any leak probe is in the reply or the log", async () => {
+    const NL = String.fromCharCode(10);
+    const cases: [string, Error, FailureClass][] = [
+      ["a refused push", new ToolFailure("write_refused", "git push failed"), "write_refused"],
+      ["an unreachable host", Object.assign(new Error("connect ECONNREFUSED 10.1.2.3:5432"), { code: "ECONNREFUSED" }), "vault_unreachable"],
+      ["any other error", new Error("boom"), "internal"],
+      ...PROBES.map(([what, text]): [string, Error, FailureClass] => [what, new Error(text), "internal"]),
+    ];
+    for (const [what, error, cls] of cases) {
+      const logged: string[] = [];
+      const spy = vi.spyOn(console, "log").mockImplementation((...a) => void logged.push(a.join(" ")));
+      try {
+        const { call, calls } = made({ publish: async () => { throw error; } });
+        const f = await call("g-1", "UANA", "meeting-recap", "file", { id: "R-1", recap: { summary: "x", highlights: [], decisions: [], followups: [], meeting: "" } });
+        expect(f.status, what).toBe(502);
+        expect(f.text, what).toBe(`Nothing was filed. ${FAILURE_SENTENCE[cls]}`);
+        expect(calls.closed, what).toHaveLength(0);
+        const log = logged.join(NL);
+        expect(log, what).toContain(`meeting-recap file failed: class=${cls} name=`);
+        expect(log, what).toContain("[sensitive-local]");
+        const probe = PROBES.find((x) => x[0] === what);
+        if (probe) expect(f.text + NL + log, what).not.toContain(probe[2]);
+      } finally {
+        spy.mockRestore();
+      }
     }
   });
 
