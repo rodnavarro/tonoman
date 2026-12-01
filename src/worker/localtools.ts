@@ -8,6 +8,7 @@
 // means, whether a recap may be filed. The reading and filing themselves are the worker's (deps).
 
 import { scrubbedText } from "../safereason";
+import { cleanText } from "../cleantext";
 import { classOf, FAILURE_SENTENCE } from "../toolfailure";
 import type { AgentConfig } from "../config.js";
 import type * as recap from "./recap.js";
@@ -32,18 +33,21 @@ export function localToolsOf(cfg: Pick<AgentConfig, "skills">): string[] {
  *  which logins and calendars its tools use, by label (D-JOBS-ARE-PROMPTS). Empty for no skills. */
 export function skillsNote(cfg: Pick<AgentConfig, "skills">, describe: (skill: string) => string | undefined): string {
   const lines: string[] = [];
-  for (const t of cfg.skills ?? []) {
+  // Names, copy keywords and credential labels are text that tenants edit (the roster is theirs): one line, no control or bidi characters, no backtick, cut. Plain words (every v1 value) come out the same.
+  const plain = (s: string): string => cleanText(s, 80).replace(/`/g, "'");
+  for (const sk of cfg.skills ?? []) {
+    const t = { ...sk, name: plain(sk.name), instance: sk.instance === undefined ? undefined : plain(sk.instance) };
     const word = t.instance ?? t.name;
     const uses: string[] = [];
     for (const [tool, b] of Object.entries(t.bindings ?? {})) {
-      const shared = b.credentials.filter((c) => c.scope !== "per_person").map((c) => `"${c.label || c.alias}"`);
+      const shared = b.credentials.filter((c) => c.scope !== "per_person").map((c) => `"${plain(c.label || c.alias)}"`);
       const own = b.mode === "each_person" || b.credentials.some((c) => c.scope === "per_person");
       // A numbered copy of the tool (D-TOOL-COPIES) is named by its keyword: `--login plaud-2`.
-      const copy = b.copy && b.copy !== tool ? b.copy : undefined;
+      const copy = b.copy && b.copy !== tool ? plain(b.copy) : undefined;
       const what = [...(own ? [copy ? `each person's own login for ${copy} (--login "${copy}")` : "each person's own (\"mine\")"] : []), ...shared];
-      if (what.length) uses.push(`${copy ?? tool}: ${what.join(", ")}`);
+      if (what.length) uses.push(`${copy ?? plain(tool)}: ${what.join(", ")}`);
     }
-    const about = describe(t.name);
+    const about = describe(sk.name); // the registry knows the name as it was written
     lines.push(`- \`${word}\`${word !== t.name ? ` (a copy of ${t.name})` : ""}${about ? ` — ${about}` : ""}${uses.length ? ` Uses ${uses.join("; ")}.` : ""}`);
   }
   if (!lines.length) return "";
