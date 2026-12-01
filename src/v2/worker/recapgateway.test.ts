@@ -55,7 +55,7 @@ describe("the recap's transcription through the gateway", () => {
     const out = await withGateway({ api, token }, async () => transcribeWith([{ name: "whisper", baseUrl: "gateway:whisper", model: "whisper-1" }], await audio(), "Plaud, Tonoman"));
     expect(out.value.length).toBeGreaterThan(5); // the fake's fixed text
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ upstream: "whisper", path: "/audio/transcriptions", status: 200, workId: "recap-work-1" });
+    expect(rows[0]).toMatchObject({ upstream: "whisper", path: "/audio/transcriptions", status: 200, workId: "recap-work-1", agentId: "g-recap" });
     expect(JSON.stringify(rows[0])).not.toContain(token);
   });
   it("a work item's token that the gateway did not sign, and a call with no work item, are refused and nothing is transcribed", async () => {

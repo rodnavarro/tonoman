@@ -122,6 +122,10 @@ describe("TONOMAN_AGENT_BUDGETS: the budget of named agents, set in the runtime'
     expect(await budgetOf("cfg")).toEqual({ unit: "tokens", perAgent: { day: 1 } });
     expect(await budgetOf("andrion-agent")).toBeUndefined();
   });
+  it("ids that are names of Object.prototype are not named agents: they get no budget", async () => {
+    const budgetOf = withAgentBudgets(async () => undefined, { "test-a": { unit: "tokens", perAgent: { day: 50 } } });
+    for (const id of ["constructor", "toString", "__proto__", "hasOwnProperty", "valueOf"]) expect(await budgetOf(id), id).toBeUndefined();
+  });
   it("through the guard: only the named agent is stopped", async () => {
     const budgetOf = withAgentBudgets(async () => undefined, { "test-a": { unit: "tokens", perAgent: { day: 50 } } });
     const spent: Spent = { usd: 0, tokens: 1000 };

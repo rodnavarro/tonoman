@@ -107,7 +107,7 @@ export function createGateway(o: GatewayOptions): (req: IncomingMessage, res: Se
     if (url.pathname.startsWith(OPENAI_PREFIX + "/")) {
       if (!o.openai) return false;
       const t = req.headers[TOKEN_HEADER];
-      await handleOpenAi(req, res, { ...o.openai, record: o.openai.record ?? o.record }, verifyToken(o.secret, Array.isArray(t) ? t[0] : t));
+      await handleOpenAi(req, res, { ...o.openai, record: o.openai.record ?? o.record, whoOf: o.openai.whoOf ?? o.whoOf }, verifyToken(o.secret, Array.isArray(t) ? t[0] : t));
       return true;
     }
     const isBedrock = url.pathname.startsWith(BEDROCK_PREFIX + "/");
