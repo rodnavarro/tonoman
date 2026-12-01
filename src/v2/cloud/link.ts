@@ -195,7 +195,7 @@ export async function pushEvents(
   db: Pool,
   poolId: string,
   client: Pick<CloudClient, "events">,
-  opts: { maxHoldMs?: number; onHeld?: () => void; log?: (s: string) => void; limit?: number } = {},
+  opts: { maxHoldMs?: number; onHeld?: () => void; warn?: (s: string) => void; limit?: number } = {},
 ): Promise<number> {
   // THE CURSOR IS A TRANSACTION ID, NOT A ROW ID. The rows of every transaction older than the oldest one that is still running (`writersBound`) are final: each is committed or rolled back, so a
   // later scan cannot find an earlier row that was not there yet. (An id cursor lost the row of a transaction that stayed open while a later one committed.) `events_tx` is the lowest transaction id
@@ -223,7 +223,12 @@ export async function pushEvents(
   const stop = all.findIndex((x) => !x.settled);
   let rows = stop === -1 ? all : all.slice(0, stop);
   if (stop !== -1) opts.onHeld?.();
-  if (stop !== -1 && rows.length === 0 && all[stop]?.txid) opts.log?.(`cloud link ${poolId}: events wait for a transaction that is still open`);
+  // Rows older than the hold limit were sent although a writer that is older still has its transaction open: an event that writer commits later is below the cursor and would never be sent. This is never silent.
+  const forced = rows.filter((x) => x.txid !== null && BigInt(x.txid) >= bound);
+  if (forced.length) {
+    const warn = opts.warn ?? ((s: string) => console.error(s));
+    warn(`cloud link ${poolId}: WARNING events pushed past an open transaction (id ${bound}) that has held for over ${(opts.maxHoldMs ?? DEFAULT_MAX_HOLD_MS) / 1000} s; ${forced.length} event(s) sent; an event that transaction writes later will not be sent`);
+  }
   // A full page: its last transaction may go on in the next rows, so it is left for the next scan whole (a transaction of more rows than a page is taken whole by a page of its own).
   let more = false;
   if (stop === -1 && all.length === limit) {
@@ -448,7 +453,7 @@ export async function startCloudLink(
         await new Promise((r) => setTimeout(r, EVENT_BATCH_MS));
         try {
           let held = false;
-          await pushEventsSerial(db, poolId, client, { onHeld: () => (held = true), log });
+          await pushEventsSerial(db, poolId, client, { onHeld: () => (held = true) });
           failures = 0;
           if (held) {
             dirty = true; // rows wait for an open transaction: look again soon

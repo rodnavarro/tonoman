@@ -261,11 +261,17 @@ describe("a reply reaches Cloud while the long poll is waiting", () => {
       await turnEnded("wafter", "after the stuck one");
       const sent: string[] = [];
       const client = { events: async (_a: string, item: string) => void sent.push(item) };
-      await pushEvents(t.pool, "p1", client as never, { maxHoldMs: 60_000 });
+      const warnings: string[] = [];
+      await pushEvents(t.pool, "p1", client as never, { maxHoldMs: 60_000, warn: (s) => warnings.push(s) });
       expect(sent).toEqual([]); // held
+      expect(warnings).toEqual([]); // waiting is not a warning
       await new Promise((r) => setTimeout(r, 500));
-      await pushEvents(t.pool, "p1", client as never, { maxHoldMs: 300 }); // held for longer than the limit: sent
+      await pushEvents(t.pool, "p1", client as never, { maxHoldMs: 300, warn: (s) => warnings.push(s) }); // held for longer than the limit: sent
       expect(sent).toEqual(["wafter"]);
+      expect(warnings).toHaveLength(1); // never silent: it names the transaction id that is still open
+      expect(warnings[0]).toMatch(/WARNING events pushed past an open transaction \(id \d+\)/);
+      const open = (await stuck.query("SELECT pg_current_xact_id()::text AS x")).rows[0].x as string;
+      expect(warnings[0]).toContain(`(id ${open})`);
       await stuck.query("ROLLBACK");
       await turnEnded("wnext", "next");
       await pushEvents(t.pool, "p1", client as never, { maxHoldMs: 60_000 });
