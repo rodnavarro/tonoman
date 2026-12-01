@@ -56,6 +56,13 @@ describe("a request that fails inside runtime-api", () => {
     expect(all).not.toContain("app-token");
     expect(all).not.toContain("123e4567-e89b-42d3-a456-426614174000");
   });
+  it("the query string of the request is never in the log line", async () => {
+    await fetch(base + "/v1/boom/123e4567-e89b-42d3-a456-426614174000/step?token=QUERY-SECRET&x=1", { method: "POST", headers: { authorization: "Bearer app-token", "content-type": "application/json" }, body: "{}" });
+    const all = lines.join("");
+    expect(all).toContain("api error: POST /v1/boom/:id/step ");
+    expect(all).not.toContain("QUERY-SECRET");
+    expect(all).not.toContain("?");
+  });
   it("a request that is refused (413, 401) is not an error of the runtime: no log line", async () => {
     await fetch(base + "/v1/jobs", { method: "POST", headers: { authorization: "Bearer wrong" }, body: "{}" });
     expect(lines.join("")).not.toContain("api error:");

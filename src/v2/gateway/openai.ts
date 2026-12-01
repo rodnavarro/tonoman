@@ -73,6 +73,8 @@ export interface OpenAiOptions {
   timeoutMs?: number;
   /** Stores one call. A failure is ignored: counting never fails a call. */
   record?: (c: CallRecord) => Promise<void>;
+  /** Names the agent of a work item, for the record of its call. A failure leaves the record without an agent. */
+  whoOf?: (workId: string) => Promise<{ agent?: string; user?: string }>;
 }
 
 const DEFAULT_MAX_BODY = 200 * 1024 * 1024;
@@ -299,7 +301,14 @@ export async function handleOpenAi(req: IncomingMessage, res: ServerResponse, o:
     stored = true;
     rec.status = status;
     rec.ms = Date.now() - started;
-    void Promise.resolve(o.record?.(rec)).catch(() => {});
+    void (async () => {
+      if (tokenWorkId && o.whoOf) {
+        const who = await o.whoOf(tokenWorkId).catch(() => ({}) as { agent?: string; user?: string });
+        if (who.agent) rec.agentId = who.agent;
+        if (who.user) rec.userId = who.user;
+      }
+      await o.record?.(rec);
+    })().catch(() => {});
   };
 
   // The body: a JSON body is read (it is small) so the model name can be mapped; anything else streams through.
