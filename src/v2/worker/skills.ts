@@ -48,6 +48,7 @@ export interface SkillRuntime {
 export function makeSkillEnv(rt: SkillRuntime, act: SkillEnv["act"], signal: AbortSignal, startedAt = Date.now(), parent?: string): SkillEnv {
   return {
     act,
+    recordPerPerson: true,
     sleep: (d) =>
       new Promise<void>((resolve) => {
         const t = setTimeout(resolve, parseDuration(d as string | number));

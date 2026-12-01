@@ -78,8 +78,13 @@ export async function failExhausted(db: Pool, poolId?: string): Promise<number> 
  * Claims the oldest work item of the pool that is queued, or running with a lease that
  * ran out. One statement, so two workers never get the same item.
  */
+/** A pool without a cap: no limit on recap runs from this rule. */
+const RUN_SLOTS_UNCAPPED = 1_000_000;
+
 export async function claimWork(db: Pool, o: { poolId: string; workerId: string; kinds?: string[]; claimLeaseSeconds?: number }): Promise<Claimed | null> {
   await failExhausted(db, o.poolId);
+  // A run of a recap (`run-skill`) waits for its own recap turn while it holds a slot, so at most `slots_cap - 1` of them run at once (at least 1): the last slot is for the turn, a poll or a tick. Without this, every slot
+  // held by a waiting run left the turn unclaimable (found on a stack with 2 slots). A pool with ONE slot cannot finish a recap (its run and its turn need two).
   // A pool holds at most `slots_cap` items that are running (a live lease). The pool's row is locked while the claim counts and takes, so claims that
   // come at the same moment pass one by one. At the cap the claim gets nothing: the worker's long poll waits and asks again. It is never an error.
   const c = await db.connect();
@@ -100,13 +105,15 @@ export async function claimWork(db: Pool, o: { poolId: string; workerId: string;
          WHERE pool_id = $1 AND attempts < $4 AND cancel_requested = false
            AND ($5::text[] IS NULL OR kind = ANY($5))
            AND (state = 'queued' OR (state = 'running' AND lease_until < now()))
+           AND (kind <> 'skill_run' OR payload->>'body' IS DISTINCT FROM 'run-skill' OR (
+             SELECT count(*) FROM work r WHERE r.pool_id = $1 AND r.kind = 'skill_run' AND r.payload->>'body' = 'run-skill' AND r.state = 'running' AND r.lease_until >= now()) < $6)
            AND (kind <> 'turn' OR (
              (state <> 'queued' OR EXISTS (SELECT 1 FROM conversation c WHERE c.id = work.ref_id AND (c.ready_at IS NULL OR c.ready_at <= now())))
              AND NOT EXISTS (SELECT 1 FROM work o WHERE o.kind = 'turn' AND o.ref_id = work.ref_id AND o.id <> work.id AND o.state = 'running' AND o.lease_until >= now())))
          ORDER BY created_at, id
          FOR UPDATE SKIP LOCKED LIMIT 1)
        RETURNING id, kind, attempts, lease_until, payload, ref_id`,
-      [o.poolId, o.workerId, o.claimLeaseSeconds ?? CLAIM_LEASE_SECONDS, MAX_ATTEMPTS, o.kinds ?? null],
+      [o.poolId, o.workerId, o.claimLeaseSeconds ?? CLAIM_LEASE_SECONDS, MAX_ATTEMPTS, o.kinds ?? null, Math.max((cap ?? RUN_SLOTS_UNCAPPED) - 1, 1)],
     );
     await c.query("COMMIT");
     const row = r.rows[0];
