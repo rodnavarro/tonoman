@@ -1,5 +1,6 @@
 // TOOL-WEB-FETCH (agent.md in Tonoman Cloud): a public page opened from the worker, and nothing that
 // is not public — checked on the address actually connected to, on every redirect.
+import { webFetchAnswer } from "./fetch";
 import { describe, it, expect, afterEach } from "vitest";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -88,5 +89,30 @@ describe("what comes back", () => {
 
   it("TOOL-WEB-FETCH readable text keeps lines and drops markup", () => {
     expect(readable("<p>a&nbsp;b</p><div>c</div><!-- x -->").text).toBe("a b\nc");
+  });
+});
+
+describe("webFetchAnswer: what `tonoman web fetch` prints (one text for the v1 broker and the v2 worker)", () => {
+  const page = (text: string) => async () => ({ url: "https://example.test/a", status: 200, title: "A page", description: "About it", text });
+  it("the address, the title and description, and the first 5000 characters; the rest is offered with --from", async () => {
+    const a = await webFetchAnswer({ url: "https://example.test/a" }, page("x".repeat(12000)));
+    expect(a.status).toBe(200);
+    const lines = a.text.split("\n");
+    expect(lines[0]).toBe("https://example.test/a (HTTP 200)");
+    expect(lines).toContain("title: A page");
+    expect(lines).toContain("description: About it");
+    expect(a.text).toContain("… 7000 more characters: --from 5000");
+    const b = await webFetchAnswer({ url: "https://example.test/a", from: 5000 }, page("x".repeat(12000)));
+    expect(b.text).toContain("… 2000 more characters: --from 10000");
+  });
+  it("no page named is 400; a page that cannot be opened is 422 with the reason and no more", async () => {
+    expect((await webFetchAnswer({}, page(""))).status).toBe(400);
+    expect((await webFetchAnswer({ url: 7 }, page(""))).status).toBe(400);
+    const e = await webFetchAnswer({ url: "http://10.0.0.1/" }, async () => { throw new Error("that address is not on the public internet"); });
+    expect(e).toEqual({ status: 422, text: "Not opened: that address is not on the public internet." });
+  });
+  it("a start that is not a number is the start of the page", async () => {
+    const a = await webFetchAnswer({ url: "https://example.test/a", from: "nope" }, page("hello"));
+    expect(a.text.endsWith("hello")).toBe(true);
   });
 });

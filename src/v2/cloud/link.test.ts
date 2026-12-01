@@ -36,6 +36,18 @@ describe("applyRoster", () => {
     expect(await applyRoster(t.pool, "p1", { agents: [agent({ model: "m2" })] })).toBe(1);
     expect((await t.pool.query("SELECT config_version FROM agent WHERE id = 'nova'")).rows[0].config_version).toBe(2);
   });
+  it("a connection in the served entry (a login made in the Hub) changes the config and bumps the roster version, so a worker re-wires on its next refresh; the same list again changes nothing", async () => {
+    const conn = (status: string, connectedAt: string | null) => ({ kind: "plaud", alias: "u1", scope: "per_person", accountId: "acc1", status, connectedAt });
+    await applyRoster(t.pool, "p1", { agents: [agent({ connections: [] })] });
+    const v = async () => (await t.pool.query("SELECT coalesce(max(config_version),0)::int AS v FROM agent WHERE pool_id = 'p1'")).rows[0].v as number;
+    const v0 = await v();
+    expect(await applyRoster(t.pool, "p1", { agents: [agent({ connections: [conn("connected", "2026-12-01T00:00:00.000Z")] })] })).toBe(1);
+    expect(await v()).toBe(v0 + 1);
+    expect(await applyRoster(t.pool, "p1", { agents: [agent({ connections: [conn("connected", "2026-12-01T00:00:00.000Z")] })] })).toBe(0); // the same: nothing moves
+    expect(await v()).toBe(v0 + 1);
+    expect(await applyRoster(t.pool, "p1", { agents: [agent({ connections: [conn("revoked", "2026-12-01T00:00:00.000Z")] })] })).toBe(1); // a disconnect moves it too
+    expect(await v()).toBe(v0 + 2);
+  });
   it("does not take over an agent of the standalone file, whichever pool names it", async () => {
     await applyConfig(t.pool, { pools: [{ name: "p1" }], agents: [{ id: "nova", pool: "p1", instructions: "file", model: "m1" }] }, {}, undefined);
     await applyRoster(t.pool, "p2", { agents: [agent({ model: "other" })] });

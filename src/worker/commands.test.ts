@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { parse, run, splitConnector, type CommandDeps, undecorate, CONNECT_KINDS, mergeConnections, canonicalModel, unprefixSlash } from "./commands";
+import { parse, run, splitConnector, type CommandDeps, undecorate, CONNECT_KINDS, mergeConnections, canonicalModel, unprefixSlash, HUB_CONNECT_TEXT } from "./commands";
 import type { StatusMode } from "../statusline";
 
 describe("unprefixSlash — /<app-name>-<command> routes to the command", () => {
@@ -592,5 +592,50 @@ describe("!status and !connections name the agent's own provider", () => {
     const d = { ...base, disconnectClaude: async () => { called++; return "signed out"; } } as unknown as CommandDeps;
     expect(await run(d, "a", "c", { name: "disconnect", arg: "codex" })).toBe("signed out");
     expect(called).toBe(1);
+  });
+});
+
+describe("run on a v2 worker: connections are made in the Hub", () => {
+  // Every deps function below would save something on the worker (or ask Cloud with the pool credential): none may be called.
+  const saved: string[] = [];
+  const spy = (n: string) => async () => (saved.push(n), "SAVED");
+  const v2 = () => ({
+    ...deps(),
+    connectInHub: HUB_CONNECT_TEXT,
+    connectPlaud: spy("connectPlaud"),
+    finishPlaud: spy("finishPlaud"),
+    disconnectPlaud: spy("disconnectPlaud"),
+    connectIcs: spy("connectIcs"),
+    connectLorealistar: spy("connectLorealistar"),
+    beginOauth: async () => (saved.push("beginOauth"), { url: "https://x.test" }),
+    connectClaude: spy("connectClaude"),
+    disconnectClaude: spy("disconnectClaude"),
+  });
+
+  it("`!connect` of a login that the worker would keep (plaud, google, outlook, ics, lorealistar), `!code` and `!disconnect` of them answer the one text, and store nothing", async () => {
+    saved.length = 0;
+    for (const arg of ["plaud", "plaud again", "google work", "outlook", "ics", "lorealistar"]) {
+      expect(await run(v2() as never, "sapien", "c", { name: "connect", arg }), arg).toBe(HUB_CONNECT_TEXT);
+    }
+    expect(await run(v2() as never, "sapien", "c", { name: "code", arg: "plaud https://x.test/?code=1" })).toBe(HUB_CONNECT_TEXT);
+    expect(await run(v2() as never, "sapien", "c", { name: "disconnect", arg: "plaud" })).toBe(HUB_CONNECT_TEXT);
+    expect(saved).toEqual([]);
+  });
+  it("the sign-in of the agent's own model (claude, codex) is not a connection of Cloud: it still works in chat", async () => {
+    saved.length = 0;
+    expect(await run(v2() as never, "sapien", "c", { name: "connect", arg: "claude" })).toBe("SAVED");
+    expect(saved).toEqual(["connectClaude"]);
+  });
+  it("a connector that does not exist is still said not to exist, and the v1 path (no such text) is as before", async () => {
+    expect(String(await run(v2() as never, "sapien", "c", { name: "connect", arg: "nothing-like-this" }))).not.toBe(HUB_CONNECT_TEXT);
+    const v1 = { ...v2(), connectInHub: undefined };
+    saved.length = 0;
+    await run(v1 as never, "sapien", "c", { name: "connect", arg: "plaud" }, "UANA");
+    expect(saved).toContain("connectPlaud");
+  });
+  it("the text names the Hub and says nothing was saved; it holds no address and no secret", () => {
+    expect(HUB_CONNECT_TEXT).toMatch(/Hub/);
+    expect(HUB_CONNECT_TEXT).toMatch(/nothing/i);
+    expect(HUB_CONNECT_TEXT).not.toMatch(/https?:/);
   });
 });

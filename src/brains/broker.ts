@@ -21,7 +21,7 @@ import { seed, seedFiles, safePagePath } from "./store";
 import { brainFailureText, isSetupFault, SETUP_FAULT_TEXT } from "./credential";
 import { installCli, toolShimSource } from "./cli";
 import { checkReceipt, documentTrouble, planReceipt, reportOf, totals, type FiledOutcome, type Plan } from "../receipts/receipts";
-import { fetchPage } from "../web/fetch";
+import { fetchPage, webFetchAnswer } from "../web/fetch";
 
 export interface Reachable {
   id: string;
@@ -344,18 +344,7 @@ export function createBroker(o: BrokerOptions) {
     // One public page, opened from the worker (TOOL-WEB-FETCH). Only for an agent granted it.
     async "web.fetch"(t, _reach, body) {
       if (!t.webFetch) return { status: 403, text: "Web fetch is not granted to this agent, so `tonoman web fetch` does nothing here. An owner can grant it in the Hub (the agent's Tools)." };
-      const url = typeof body.url === "string" ? body.url : "";
-      if (!url) return { status: 400, text: "Say which page: --url https://…" };
-      const from = Math.max(0, Number(body.from ?? 0) || 0);
-      try {
-        const p = await (o.fetchPage ?? fetchPage)(url);
-        const LIMIT = 5000;
-        const part = p.text.slice(from, from + LIMIT);
-        const more = p.text.length > from + LIMIT ? `\n… ${p.text.length - from - LIMIT} more characters: --from ${from + LIMIT}` : "";
-        return { status: 200, text: [`${p.url} (HTTP ${p.status})`, p.title ? `title: ${p.title}` : "", p.description ? `description: ${p.description}` : "", "", part + more].filter((l, i) => l || i === 3).join("\n") };
-      } catch (e) {
-        return { status: 422, text: `Not opened: ${(e as Error).message}.` };
-      }
+      return webFetchAnswer(body, o.fetchPage ?? fetchPage);
     },
     async list(t, reach) {
       if (!reach.speaker.member) return { status: 200, text: "This person is not a member of the tenant, so they reach no context vaults." };

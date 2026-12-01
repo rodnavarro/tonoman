@@ -86,7 +86,7 @@ import { parseRef, readMountedSecret, registrySecretPath } from "../core/secretr
 import { harnessForProvider, providerAccountLabel, providerLabel, type HarnessKind, type InferenceProvider } from "../harness";
 import { accountsFromUsers, accountsOf, makeActivities, type TurnRunReq, type VoiceAccount, type VoiceConfig, type TurnBrains } from "./activities";
 import { publishRecap, startCapabilityPlane, type CapabilityPlane } from "./capability-plane";
-import { calendarChoices, copyFloor, dueCopies, localTools, localToolsOf, skillsNote } from "./localtools";
+import { calendarChoices, copyFloor, dueCopies, localTools, localToolsOf, skillsNote, type CalendarChoice, type PlaudLogin } from "./localtools";
 import { recapJobPrompt, recapNudge } from "../skills/voice/plaud-and-calendar-meetings/prompt";
 import { agendaFacts, describeFacts, localParts, localTimeOn } from "../skills/calendar/agenda-brief/facts";
 import { checkPhase } from "../skills/calendar/agenda-brief/run";
@@ -1247,7 +1247,18 @@ export interface SkillRunStore {
   status(name: string, skillName: string, itemKey: string, instance?: string): Promise<{ status: "running" | "done" | "failed"; attempts: number } | undefined>;
 }
 
+/** v2: where the worker's tools (plaud, calendar) get a person's connections. A v2 worker holds no pool credential, so they come from Tonoman Cloud's turn routes, with the turn token of the tool call (src/v2/worker/turnconnections.ts). */
+export interface TurnConnections {
+  plaudLogins(speaker: string): Promise<PlaudLogin[]>;
+  plaudCreds(agent: string, login: PlaudLogin): Promise<recapFloor.PlaudCreds | undefined>;
+  feeds(choices: CalendarChoice[]): Promise<calendar.CalendarFeed[]>;
+  fetchIcs(url: string): Promise<string>;
+  google(feed: calendar.CalendarFeed, from: number, to: number): Promise<calendar.CalEvent[]>;
+}
+
 export interface TurnDepsCtx {
+  /** Absent in v1, which has the registry. */
+  turnConnections?: TurnConnections;
   cfg: Config;
   signal: AbortSignal;
   only: Set<string>;
@@ -2127,7 +2138,9 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       return undefined;
     },
     voice: (name) => voiceCreds.get(name),
+    ...(ctx.turnConnections ? { plaudLogins: (_name: string, _cfg: AgentConfig, speaker: string) => ctx.turnConnections!.plaudLogins(speaker) } : {}),
     plaudCreds: async (name, login) => {
+      if (ctx.turnConnections) return ctx.turnConnections.plaudCreds(name, login);
       const v = voiceCreds.get(name);
       if (login.user) return v?.accounts?.find((x) => x.user === login.user)?.creds;
       if (login.secretRef) return plaudCredsOf(login.secretRef, name, wired.get(name)?.cfg.guid);
@@ -2141,6 +2154,7 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       return recapFloor.transcribe(creds, rec, v.transcribe, v.vocab, undefined, cacheDir, transcriptionMeterFor(name, user));
     },
     feeds: async (_name, cfg, choices) => {
+      if (ctx.turnConnections) return ctx.turnConnections.feeds(choices);
       const out: calendar.CalendarFeed[] = [];
       for (const c of choices) {
         if (c.kind === "google") out.push({ kind: "google", alias: c.alias, url: "" });
@@ -2155,7 +2169,8 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       const unreadable: string[] = [];
       const events = await calendar.gather(feeds, from, to, {
         exclude: voiceCreds.get(name)?.calendarExclude,
-        google: (f, a, b) => deps.googleCalendar(name, f, a, b),
+        google: ctx.turnConnections ? (f, a, b) => ctx.turnConnections!.google(f, a, b) : (f, a, b) => deps.googleCalendar(name, f, a, b),
+        ...(ctx.turnConnections ? { fetcher: (url: string) => ctx.turnConnections!.fetchIcs(url) } : {}),
         log: (m: string) => {
           console.log(m);
           const bad = /^calendar: (\S+?) could not be read/.exec(m);
@@ -2289,6 +2304,8 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
   // In-channel commands. They read and write the same maps the status footer uses, so what
   // `!status` reports is exactly what the footer would have shown.
   const commandDeps: cmds.CommandDeps = {
+    // A v2 worker keeps no login: Tonoman Cloud does, and a person connects in the Hub (commands.ts, HUB_CONNECT_TEXT).
+    ...(ctx.turnConnections ? { connectInHub: cmds.HUB_CONNECT_TEXT } : {}),
     // Straight off the roster this worker already holds, rather than a call back to the registry.
     // The roster IS the worker's view of an agent, and answering from anything else would let
     // `!connections` disagree with what the flow is actually using — which is precisely the
@@ -2781,7 +2798,9 @@ Record something and I'll pick it up within a couple of minutes - I'll post what
     providerLabelOf: (a) => providerLabel(providerOf(a.cfg)),
   };
 
-  return { dmFor, voiceCreds, disabledFlows, wireVoice, windowsFor, statusModes, modeFor, lastUsage, models, brainsSys, drops, deps, reportAuthState, forgetSession, commandDeps, lorealistarDeps, icsDeps, authDeps, seedPrincipalAuthStates, plaudDeps, hasAccess, noticeFor, policies, admitDeps };
+  /** The worker's own tools, answered (`tonoman plaud | calendar | meeting-recap`): the agent by guid, the person speaking, the group, the command, the arguments. A v2 worker serves them on a loopback port. */
+  const localTool = (guid: string, speaker: string, group: string, command: string, body: Record<string, unknown>) => localToolCall!(guid, speaker, group, command, body);
+  return { localTool, dmFor, voiceCreds, disabledFlows, wireVoice, windowsFor, statusModes, modeFor, lastUsage, models, brainsSys, drops, deps, reportAuthState, forgetSession, commandDeps, lorealistarDeps, icsDeps, authDeps, seedPrincipalAuthStates, plaudDeps, hasAccess, noticeFor, policies, admitDeps };
 }
 
 export async function run(

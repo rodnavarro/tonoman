@@ -57,6 +57,8 @@ export interface PlaudCreds {
    *  shared one — the poll fanned out per person. Passed through to the token store so a member's
    *  tokens are read from their own scope; absent for the shared account. */
   cliUser?: string;
+  /** With `cliAgent`: an access token that Tonoman Cloud refreshed and gave for this turn (v2). It is used as it is; the token store is not read. */
+  accessToken?: string;
 }
 
 export interface Recording {
@@ -115,7 +117,7 @@ async function plaudGet<T>(creds: PlaudCreds, p: string, params?: Record<string,
 }
 
 export async function listRecordings(creds: PlaudCreds, limit = 20): Promise<Recording[]> {
-  if (creds.cliAgent) return plaudapi.list(creds.cliAgent, limit, creds.cliUser);
+  if (creds.cliAgent) return plaudapi.list(creds.cliAgent, limit, creds.cliUser, undefined, creds.accessToken);
   const j = await plaudGet<{ data_file_list?: Record<string, unknown>[] }>(creds, "/file/simple/web", {
     skip: 0,
     limit,
@@ -461,7 +463,7 @@ export async function transcribe(
   // taking them would put the quality of every recap in somebody else's model, tuned for somebody
   // else's purpose, with our vocabulary hints discarded. ffmpeg and Groq stay.
   const tempUrl = creds.cliAgent
-    ? await plaudapi.audioUrl(creds.cliAgent, rec.id, creds.cliUser)
+    ? await plaudapi.audioUrl(creds.cliAgent, rec.id, creds.cliUser, undefined, creds.accessToken)
     : (await plaudGet<{ temp_url: string }>(creds, `/file/temp-url/${rec.id}`)).temp_url;
   // Everything past resolving that URL is source-agnostic — it is the `transcribe` CAPABILITY. The
   // cache is keyed by the recording's KEY so a retry after a rename still finds its chunks.

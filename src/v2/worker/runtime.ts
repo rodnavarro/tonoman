@@ -33,6 +33,11 @@ import type { SkillRuntime } from "./skills";
 import { WorkflowExecutionAlreadyStartedError } from "@temporalio/common";
 import { AlreadyStarted } from "./client";
 import { cliRun, createTurnCli } from "./turncli";
+import { startLocalTools, currentTurnApi, currentTurnToken, type LocalTools } from "./toolserver";
+import { createConnections } from "./connections";
+import { createTurnConnections } from "./turnconnections";
+import { localToolsOf } from "../../worker/localtools";
+import { webFetchAnswer } from "../../web/fetch";
 
 /** PURE: the Claude session id of a session key. The queue holds the key, so the id comes from it. */
 export function sessionIdOf(key: string): string {
@@ -120,6 +125,14 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
   const traces = new AsyncLocalStorage<{ rec: EventRecorder; tools: ToolTracker; state: { usage?: TurnUsage } }>();
   let built: Built | undefined;
   let building: Promise<Built> | undefined;
+  // The loopback server of the worker's tools: one for the life of this runtime, started by the first turn that needs it, answering with the tools of the roster that was built last.
+  let localTool: ((guid: string, speaker: string, group: string, command: string, body: Record<string, unknown>) => Promise<{ status: number; text: string }>) | undefined;
+  let toolServerStarted: Promise<LocalTools> | undefined;
+  const toolServer = (): Promise<LocalTools> =>
+    (toolServerStarted ??= startLocalTools({ call: (...a) => (localTool ? localTool(...a) : Promise.resolve({ status: 503, text: "The tools are not ready yet." })) }).then((s) => {
+      signal.addEventListener("abort", () => void s.close(), { once: true });
+      return s;
+    }));
 
   const build = async (): Promise<Built> => {
     const roster = await client.roster();
@@ -147,7 +160,9 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       const rows = scheduleRows(plan, { agentId: name, poolId: "" })[group].map(({ agentId: _a, poolId: _p, ...row }) => row);
       await client.putSchedules(name, group, rows);
     };
+    const connections = createTurnConnections({ connections: createConnections({ apiUrl: () => currentTurnApi() ?? "" }), turnToken: currentTurnToken });
     const b = await buildTurnDeps({
+      turnConnections: connections,
       cfg,
       signal,
       only,
@@ -174,6 +189,8 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
         pauseVoice: (name) => fill(name, "skills"),
       },
     });
+    // The web fetch tool is the worker's own (one text with the v1 broker, src/web/fetch.ts); the rest are localtools.ts.
+    localTool = (guid, speaker, group, command, body) => (group === "web" && command === "fetch" ? webFetchAnswer(body) : b.localTool(guid, speaker, group, command, body));
     // The queue owns sessions. `key` is what the turn code asked for (v1's `<conversation>#<user>`,
     // plus `@codex`); the queue's key adds `~<n>` after a `/new`.
     const queueKey = (key: string): string => {
@@ -192,7 +209,15 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     const agent = (name: string) => {
       const a = b.deps.agent(name);
       if (!a) return a;
-      const aRun = cliRun(a.run.bind(a) as never, installCli) as typeof a.run;
+      const aRun = cliRun(a.run.bind(a) as never, installCli, {
+        tools: toolServer,
+        // The groups come from the agent's skills as the roster has them now, not from the request.
+        groupsOf: (guid) => {
+          const w = wired.get(guid);
+          // The web group comes from the agent's granted tools, the others from its skills.
+          return w ? [...localToolsOf(w.cfg), ...(w.cfg.granted_tools?.includes("web-fetch") ? ["web"] : [])] : [];
+        },
+      }) as typeof a.run;
       return { ...a, run: (...args: Parameters<typeof a.run>) => {
         const t = traces.getStore();
         // Through the gateway the model is the one the gateway forwards (a Bedrock id), not the agent's alias ("sonnet").

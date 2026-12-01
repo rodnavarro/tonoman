@@ -313,6 +313,8 @@ export interface LocalToolDeps {
   voice(name: string): VoiceConfig | undefined;
   /** The Plaud credentials behind a login. */
   plaudCreds(name: string, login: PlaudLogin): Promise<recap.PlaudCreds | undefined>;
+  /** Which Plaud logins this person has. Absent: worked out from the agent's config (v1). A v2 worker asks Tonoman Cloud, which owns who may use which. */
+  plaudLogins?(name: string, cfg: AgentConfig, speaker: string): Promise<PlaudLogin[]>;
   listRecordings(creds: recap.PlaudCreds, limit: number): Promise<recap.Recording[]>;
   transcribe(name: string, creds: recap.PlaudCreds, rec: recap.Recording, user: string | undefined): Promise<recap.TranscribeResult>;
   /** Calendar feeds for these choices, URLs resolved. */
@@ -354,7 +356,7 @@ export function localTools(deps: LocalToolDeps) {
     const v = deps.voice(name);
 
     if (group === "plaud" || (group === "meeting-recap" && (command === "file" || command === "skip"))) {
-      const logins = plaudLogins(cfg, v, speaker);
+      const logins = deps.plaudLogins ? await deps.plaudLogins(name, cfg, speaker) : plaudLogins(cfg, v, speaker);
       if (group === "plaud" && command === "logins") {
         return { status: 200, text: logins.length ? logins.map((l) => `${l.label}${l.user || l.own ? " (your own)" : " (shared)"}`).join("\n") : "No Plaud login you may use here. Connect yours with !connect plaud in a DM." };
       }

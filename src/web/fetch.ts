@@ -214,3 +214,20 @@ export async function fetchPage(address: string, o: FetchOptions = {}): Promise<
     return { url: url.toString(), status: r.status, ...page };
   }
 }
+
+/** What `tonoman web fetch` prints for one page, and its status (the same for the v1 broker and the v2 worker). `body` is what the command sent: `url`, and `from` (where in the text to start). The grant
+ *  of the agent is the caller's to check. */
+export async function webFetchAnswer(body: Record<string, unknown>, open: (url: string) => Promise<Page> = fetchPage): Promise<{ status: number; text: string }> {
+  const url = typeof body.url === "string" ? body.url : "";
+  if (!url) return { status: 400, text: "Say which page: --url https://…" };
+  const from = Math.max(0, Number(body.from ?? 0) || 0);
+  try {
+    const p = await open(url);
+    const LIMIT = 5000;
+    const part = p.text.slice(from, from + LIMIT);
+    const more = p.text.length > from + LIMIT ? `\n… ${p.text.length - from - LIMIT} more characters: --from ${from + LIMIT}` : "";
+    return { status: 200, text: [`${p.url} (HTTP ${p.status})`, p.title ? `title: ${p.title}` : "", p.description ? `description: ${p.description}` : "", "", part + more].filter((l, i) => l || i === 3).join("\n") };
+  } catch (e) {
+    return { status: 422, text: `Not opened: ${(e as Error).message}.` };
+  }
+}

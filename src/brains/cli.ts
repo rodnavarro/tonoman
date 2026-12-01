@@ -60,7 +60,8 @@ process.stdin.on("end", () => { ended = true; done(); });
 `;
 
 export const cliSource = String.raw`"use strict";
-const URL_ = process.env.TONOMAN_BRAIN_URL, TOKEN = process.env.TONOMAN_BRAIN_TOKEN;
+// v1: the broker (TONOMAN_BRAIN_URL, TONOMAN_BRAIN_TOKEN). v2: the worker's own loopback server for its tools (TONOMAN_LOCAL_URL), with the turn token as the bearer.
+const URL_ = process.env.TONOMAN_BRAIN_URL || process.env.TONOMAN_LOCAL_URL, TOKEN = process.env.TONOMAN_BRAIN_TOKEN || (process.env.TONOMAN_LOCAL_URL ? process.env.TONOMAN_TOKEN : undefined);
 const RECEIPTS = process.env.TONOMAN_RECEIPTS === "1";
 let CLOUD_TOOLS = [];
 try { CLOUD_TOOLS = JSON.parse(process.env.TONOMAN_CLOUD_TOOLS || "[]"); } catch { CLOUD_TOOLS = []; }
