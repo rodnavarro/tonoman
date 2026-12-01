@@ -59,6 +59,15 @@ describe("tonoman in a v2 turn: the worker's tools", () => {
     expect(r.out).not.toContain("plaud");
     expect(r.out).not.toContain("meeting-recap");
   });
+  it("web fetch goes to the worker's server (no broker), when the agent has the web group", async () => {
+    calls.length = 0;
+    tools.grant(TOKEN, ["web"]);
+    const r = await tonoman(turn({ TONOMAN_LOCAL_TOOLS: "web" }), "", "web", "fetch", "--url", "https://example.test/", "--from", "5000");
+    expect(r).toEqual({ code: 0, out: "web fetch for UANA\n" });
+    expect(calls).toEqual([{ group: "web", command: "fetch", body: { url: "https://example.test/", from: "5000" }, speaker: "UANA" }]);
+    expect((await tonoman(turn({ TONOMAN_LOCAL_TOOLS: "web" }), "", "--help")).out).toContain("web");
+    expect((await tonoman(turn({ TONOMAN_LOCAL_TOOLS: "plaud" }), "", "web", "fetch", "--url", "https://example.test/")).code).not.toBe(0);
+  });
   it("a group the agent does not have is refused by the command, and by the server if the command is skipped", async () => {
     calls.length = 0;
     const r = await tonoman(turn({ TONOMAN_LOCAL_TOOLS: "calendar" }), "", "plaud", "list");

@@ -37,6 +37,7 @@ import { startLocalTools, currentTurnApi, currentTurnToken, type LocalTools } fr
 import { createConnections } from "./connections";
 import { createTurnConnections } from "./turnconnections";
 import { localToolsOf } from "../../worker/localtools";
+import { webFetchAnswer } from "../../web/fetch";
 
 /** PURE: the Claude session id of a session key. The queue holds the key, so the id comes from it. */
 export function sessionIdOf(key: string): string {
@@ -188,7 +189,8 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
         pauseVoice: (name) => fill(name, "skills"),
       },
     });
-    localTool = b.localTool;
+    // The web fetch tool is the worker's own (one text with the v1 broker, src/web/fetch.ts); the rest are localtools.ts.
+    localTool = (guid, speaker, group, command, body) => (group === "web" && command === "fetch" ? webFetchAnswer(body) : b.localTool(guid, speaker, group, command, body));
     // The queue owns sessions. `key` is what the turn code asked for (v1's `<conversation>#<user>`,
     // plus `@codex`); the queue's key adds `~<n>` after a `/new`.
     const queueKey = (key: string): string => {
@@ -212,7 +214,8 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
         // The groups come from the agent's skills as the roster has them now, not from the request.
         groupsOf: (guid) => {
           const w = wired.get(guid);
-          return w ? localToolsOf(w.cfg) : [];
+          // The web group comes from the agent's granted tools, the others from its skills.
+          return w ? [...localToolsOf(w.cfg), ...(w.cfg.granted_tools?.includes("web-fetch") ? ["web"] : [])] : [];
         },
       }) as typeof a.run;
       return { ...a, run: (...args: Parameters<typeof a.run>) => {

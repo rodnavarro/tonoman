@@ -59,7 +59,8 @@ export async function startLocalTools(o: { call: Call; now?: () => number; bodyT
 
   const server = http.createServer({ connectionsCheckingInterval: Math.max(100, Math.min(1000, (o.bodyTimeoutMs ?? 10_000) / 2)) }, (req, res) => {
     // The shape of the request first: nothing else of it is looked at until it is `POST /tool/<group>/<command>`.
-    const m = /^\/tool\/([a-z][a-z0-9-]{0,40})\/([a-z][a-z0-9-]{0,40})$/.exec(req.url ?? "");
+    // `/tool/<group>/<command>`, and the one path of the web fetch tool, which the command sends as `/web/fetch`.
+    const m = /^\/tool\/([a-z][a-z0-9-]{0,40})\/([a-z][a-z0-9-]{0,40})$/.exec(req.url ?? "") ?? (req.url === "/web/fetch" ? ["", "web", "fetch"] : null);
     if (req.method !== "POST") return answer(res, 405, "POST only");
     if (!m) return answer(res, 404, "not found");
     const bearer = /^Bearer (\S+)$/.exec(String(req.headers.authorization ?? ""))?.[1];

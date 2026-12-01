@@ -22,8 +22,8 @@ afterEach(() => {
 
 const TOKEN = mintTurnToken("0123456789abcdef".repeat(4), { pool: "p1", agent: "g-ana", user: "UANA", turn: "w1", iat: 1_000_000, exp: Math.floor(Date.now() / 1000) + 600 });
 const skill = (name: string) => ({ id: name + "-id", name, instance: name, since: "2026-01-01T00:00:00.000Z", config: {}, source: null, version: 1, bindings: {}, requires: [], scheduleEnabled: false });
-const row = (skills: unknown[]) =>
-  ({ id: "g-ana", source: "cloud", config: { guid: "g-ana", name: "ana", channel: "slack", skills, principals: [{ kind: "slack_user_id", value: "UANA", label: "Ana" }], botTokenRef: "registry:bot", appTokenRef: "registry:app" }, resolved: { botToken: "xoxb-test", appToken: "xapp-test" } }) as unknown as RosterRow;
+const row = (skills: unknown[], extra: Record<string, unknown> = {}) =>
+  ({ id: "g-ana", source: "cloud", config: { guid: "g-ana", name: "ana", channel: "slack", skills, ...extra, principals: [{ kind: "slack_user_id", value: "UANA", label: "Ana" }], botTokenRef: "registry:bot", appTokenRef: "registry:app" }, resolved: { botToken: "xoxb-test", appToken: "xapp-test" } }) as unknown as RosterRow;
 
 async function fakeCloud() {
   const seen: { method: string; url: string; auth: string }[] = [];
@@ -38,7 +38,7 @@ async function fakeCloud() {
 }
 
 /** Runs one turn of agent g-ana; the runner's `run` calls the tool server with what the `tonoman` command would send, for each of `calls`. */
-async function turn(skills: unknown[], api: string, calls: { group: string; command: string }[]) {
+async function turn(skills: unknown[], api: string, calls: { group: string; command: string; body?: Record<string, unknown> }[], extra: Record<string, unknown> = {}) {
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
   const answers: { status: number; text: string }[] = [];
@@ -51,12 +51,13 @@ async function turn(skills: unknown[], api: string, calls: { group: string; comm
         answers.push({ status: -1, text: "no local url" });
         continue;
       }
-      const r = await fetch(`${e.TONOMAN_LOCAL_URL}/tool/${c.group}/${c.command}`, { method: "POST", headers: { authorization: `Bearer ${e.TONOMAN_TOKEN}`, "content-type": "application/json" }, body: "{}" });
+      const path = c.group === "web" ? "/web/fetch" : `/tool/${c.group}/${c.command}`;
+      const r = await fetch(`${e.TONOMAN_LOCAL_URL}${path}`, { method: "POST", headers: { authorization: `Bearer ${e.TONOMAN_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify(c.body ?? {}) });
       answers.push({ status: r.status, text: await r.text() });
     }
     yield { kind: "done", final: "ok", usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0 } } as TurnEvent;
   });
-  const client = { roster: async () => ({ version: 1, agents: [row(skills)] }) } as unknown as ApiClient;
+  const client = { roster: async () => ({ version: 1, agents: [row(skills, extra)] }) } as unknown as ApiClient;
   const stop = new AbortController();
   const rt = await createTurnRuntime(client, stop.signal, () => {}, { inference: "bedrock", servesLogins: true });
   const item = { id: "w1", kind: "turn", attempt: 1, lease_until: "", payload: { agent: "g-ana", conversation: "C1", channel: "slack", user: "UANA", text: "hello", sessionKey: "C1#UANA", resume: false, gatewayToken: "gw.tok", turnToken: TOKEN, cloudApiUrl: api } } as unknown as WorkItem;
@@ -82,6 +83,19 @@ describe("the worker's tools in a v2 turn", () => {
     expect(reqs[0].cli?.env.TONOMAN_LOCAL_TOOLS).toBe("calendar");
     expect(answers[0].status).toBe(403);
     expect(c.seen.every((s) => !s.url.includes("plaud"))).toBe(true);
+  });
+  it("web fetch: an agent granted `web-fetch` has the web group, and the page is opened by the worker's own guarded fetch (a private address is refused: 422); an agent not granted it has 403", async () => {
+    const c = await fakeCloud();
+    const granted = await turn([], c.api, [{ group: "web", command: "fetch" }], { tools: ["web-fetch"] });
+    expect(granted.reqs[0].cli?.env.TONOMAN_LOCAL_TOOLS).toBe("web");
+    expect(granted.answers[0].status).toBe(400); // no --url: the tool answered
+    const refused = await turn([], c.api, [{ group: "web", command: "fetch", body: { url: "http://127.0.0.1:1/" } }], { tools: ["web-fetch"] });
+    expect(refused.answers[0].status).toBe(422);
+    expect(refused.answers[0].text).toMatch(/^Not opened:/);
+    const none = await turn([], c.api, [{ group: "web", command: "fetch" }], { tools: ["web-search"] });
+    expect(none.answers[0].status).toBe(-1); // no group at all: the command is not even told where the server is
+    const other = await turn([skill("agenda-brief")], c.api, [{ group: "web", command: "fetch" }], { tools: ["web-search"] });
+    expect(other.answers[0].status).toBe(403); // has a server for its calendar, but not for the web
   });
   it("an agent with no skill that brings a tool has no server address in its command, and the shell is still `tonoman`", async () => {
     const c = await fakeCloud();

@@ -69,6 +69,18 @@ describe("the loopback server of the tools of a turn", () => {
     await post(t.url, "/tool/plaud/list", { token: tk, body: JSON.stringify({ user: "UEVE", speaker: "UEVE", agent: "g-bob", agentGuid: "g-bob", login: "mine" }) });
     expect(calls[0]).toMatchObject({ guid: "g-ana", speaker: "UANA" });
   });
+  it("`POST /web/fetch` is the web fetch tool (group web, command fetch): the same grants and limits; no other path without /tool/ is a tool", async () => {
+    const t = await start();
+    const tk = token();
+    t.grant(tk, ["web"]);
+    expect(await post(t.url, "/web/fetch", { token: tk, body: JSON.stringify({ url: "https://example.test/" }) })).toEqual({ status: 200, text: "ok web fetch" });
+    expect(calls[0]).toMatchObject({ group: "web", command: "fetch", body: { url: "https://example.test/" } });
+    const other = token({ turn: "w2" });
+    t.grant(other, ["plaud"]);
+    expect((await post(t.url, "/web/fetch", { token: other })).status).toBe(403); // an agent without web fetch
+    for (const p of ["/web/other", "/web", "/web/fetch/x", "/plaud/list", "/receipts/file"]) expect((await post(t.url, p, { token: tk })).status, p).toBe(404);
+    expect(calls).toHaveLength(1);
+  });
   it("a token that was never granted, one that is released, one that is past its expiry, and a request with no token get 401, and reach nothing", async () => {
     const t = await start();
     const tk = token();
