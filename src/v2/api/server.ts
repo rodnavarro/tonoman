@@ -16,6 +16,7 @@ import { agentIsServed } from "../db/agents";
 import { endSkillRun } from "../queue/schedules";
 import { releaseWork, heartbeatWork, finishWork, getWork } from "../queue/work";
 import { rosterAgents, rosterVersion } from "../db/agents";
+import { noteEventsWritten } from "../cloud/pushwake";
 import { rosterTag } from "../worker/rosterrow";
 
 /** A vault refresh ended: publish its index (checked: the vault of the item, small, the index's own fields), and queue the vault again when the refresh got only part of the way. */
@@ -214,6 +215,7 @@ export function createApi(opts: ApiOptions): http.Server {
         for (const e of evs) {
           await db.query("INSERT INTO run_event (work_id, seq, kind, body) VALUES ($1,$2,$3,$4) ON CONFLICT (work_id, seq) DO NOTHING", [id, e.seq, e.kind, JSON.stringify(e.body ?? {})]);
         }
+        if (evs.length) noteEventsWritten(); // the Cloud link sends the events of a Hub chat now, not after its long poll
         const r = await heartbeatWork(db, id, workerId);
         return r ? json(200, r) : err(409, "lease_lost", "this worker no longer owns the item");
       }

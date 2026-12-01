@@ -5,6 +5,7 @@ import type { Pool } from "pg";
 import { agentIsServed } from "../db/agents";
 import { enqueueMessage } from "../queue/conversation";
 import { historyOf } from "./history";
+import { eventsWritten } from "./pushwake";
 import { teamsInbound } from "../channels/teams";
 import { startSkillRun } from "../queue/skillruns";
 import { skillRunStart } from "../../worker/skillstart";
@@ -184,7 +185,7 @@ const refused = (e: unknown) => e instanceof CloudError && e.status === 404;
 /** Sends the answers of Hub chats written since the last push, grouped by work item, for the Hub's live view. Events of a
  *  Slack or Teams turn, a job or a skill run are never sent. The cursor moves past every row scanned; a send that fails for
  *  another reason than a refusal keeps it before that group, and the error is thrown after the rest was sent. */
-export async function pushEvents(db: Pool, poolId: string, client: Pick<CloudClient, "events">): Promise<number> {
+export async function pushEvents(db: Pool, poolId: string, client: Pick<CloudClient, "events">, opts: { settleMs?: number } = {}): Promise<number> {
   const after = Number((await cursor(db, poolId, "events")) || 0);
   const r = await db.query(
     // A turn names its conversation by its row. A `notice` that the runtime wrote itself (a disabled agent) names it in its payload.
@@ -194,8 +195,8 @@ export async function pushEvents(db: Pool, poolId: string, client: Pick<CloudCli
             COALESCE(c.channel, CASE WHEN w.kind = 'notice' THEN w.payload->>'channel' END) AS channel
        FROM run_event e JOIN work w ON w.id = e.work_id
        LEFT JOIN conversation c ON w.kind = 'turn' AND c.id = w.ref_id
-      WHERE w.pool_id = $1 AND e.id > $2 ORDER BY e.id LIMIT 500`,
-    [poolId, after],
+      WHERE w.pool_id = $1 AND e.id > $2 AND e.at <= now() - make_interval(secs => $3) ORDER BY e.id LIMIT 500`,
+    [poolId, after, (opts.settleMs ?? 0) / 1000],
   );
   const byItem = new Map<string, { first: number; agent: string; conversation: string; events: Array<{ seq: number; kind: string; body: unknown }> }>();
   for (const e of r.rows) {
@@ -300,7 +301,7 @@ export async function round(db: Pool, poolId: string, client: CloudClient, since
   const stored: string[] = [];
   for (const item of a.items) if (await applyItem(db, poolId, item, (id, t) => client.trace(id, t), (id, a) => client.history(id, a))) stored.push(item.id);
   if (stored.length) await client.ack(stored);
-  for (const [name, push] of [["runs", () => pushRuns(db, poolId, client)], ["events", () => pushEvents(db, poolId, client)]] as const) {
+  for (const [name, push] of [["runs", () => pushRuns(db, poolId, client)], ["events", () => pushEventsSerial(db, poolId, client)]] as const) {
     try {
       await push();
     } catch (e) {
@@ -310,11 +311,23 @@ export async function round(db: Pool, poolId: string, client: CloudClient, since
   return { version: a.version, unstored: a.items.length - stored.length };
 }
 
+/** One push of events at a time for a pool: the round (after its long poll) and the fast path (right after a write) share one cursor, so two at once would send the same events twice. */
+const pushLocks = new Map<string, Promise<unknown>>();
+export function pushEventsSerial(db: Pool, poolId: string, client: Pick<CloudClient, "events">, opts: { settleMs?: number } = {}): Promise<number> {
+  const run = (pushLocks.get(poolId) ?? Promise.resolve()).catch(() => {}).then(() => pushEvents(db, poolId, client, opts));
+  pushLocks.set(poolId, run);
+  void run.catch(() => {}).finally(() => pushLocks.get(poolId) === run && pushLocks.delete(poolId));
+  return run;
+}
+
+/** How long a row must be old before it is sent: a row with a LOWER id may commit a moment after one with a higher id, and the cursor would pass it. */
+export const EVENT_SETTLE_MS = 250;
+
 /** Starts the loop of every pool that holds a Cloud credential. Each pool's heartbeat has its own timer and its own try,
  *  so a round that keeps failing does not take the pool offline (a quiet pool loses its Teams messages after 2 minutes). Returns the way to stop. */
 export async function startCloudLink(
   db: Pool,
-  o: { sealKey?: string; version: string; heartbeatMs?: number; log?: (s: string) => void },
+  o: { sealKey?: string; version: string; heartbeatMs?: number; log?: (s: string) => void; eventSafetyMs?: number; eventBackoffMs?: number },
   make: (credential: string) => CloudClient,
 ): Promise<() => void> {
   const log = o.log ?? (() => {});
@@ -335,6 +348,40 @@ export async function startCloudLink(
     const timer = setInterval(() => void beat(), o.heartbeatMs ?? 30_000);
     timer.unref();
     timers.push(timer);
+    // The events leave as soon as they are written, on a path of their own: the long poll below (25 s) must not hold them. It wakes when runtime-api writes events (and, for a writer that does not say so, each
+    // `eventSafetyMs`), waits the settle time, and sends. A failure is tried again with a backoff (the events are in the database, nothing is lost); the answer to a refusal is the one of `pushEvents`.
+    void (async () => {
+      let wake: (() => void) | undefined;
+      let dirty = false; // events were written while a push was running (or failed): look again at once, never wait for the timer
+      const onWritten = () => {
+        dirty = true;
+        wake?.();
+      };
+      eventsWritten.on("written", onWritten);
+      ac.signal.addEventListener("abort", () => (eventsWritten.off("written", onWritten), wake?.()), { once: true });
+      let failures = 0;
+      while (!ac.signal.aborted) {
+        if (!dirty) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, o.eventSafetyMs ?? 2000);
+            wake = () => (clearTimeout(timer), resolve());
+          });
+        }
+        wake = undefined;
+        dirty = false;
+        if (ac.signal.aborted) return;
+        await new Promise((r) => setTimeout(r, EVENT_SETTLE_MS));
+        try {
+          await pushEventsSerial(db, poolId, client, { settleMs: EVENT_SETTLE_MS });
+          failures = 0;
+        } catch (e) {
+          failures++;
+          dirty = true; // the events are still in the database: try again, after a backoff of 0.5 s, 1 s, 2 s ... at most 30 s
+          log(`cloud link ${poolId}: pushing events: ${(e as Error).message}`);
+          await new Promise((r) => setTimeout(r, Math.min((o.eventBackoffMs ?? 500) * 2 ** (failures - 1), 30_000)));
+        }
+      }
+    })();
     void (async () => {
       let since = "";
       while (!ac.signal.aborted) {
