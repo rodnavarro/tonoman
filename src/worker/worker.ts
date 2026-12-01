@@ -1255,6 +1255,8 @@ export interface TurnConnections {
   plaudLogins(speaker: string): Promise<PlaudLogin[]>;
   plaudCreds(agent: string, login: PlaudLogin): Promise<recapFloor.PlaudCreds | undefined>;
   feeds(choices: CalendarChoice[]): Promise<calendar.CalendarFeed[]>;
+  /** The calendars (google, ics) that are the speaker's own in Tonoman Cloud. Nobody ("-") has none. */
+  calendarOwn(speaker: string): Promise<{ label: string; kind: string; alias: string }[]>;
   fetchIcs(url: string): Promise<string>;
   google(feed: calendar.CalendarFeed, from: number, to: number, allDay?: boolean): Promise<calendar.CalEvent[]>;
 }
@@ -2179,6 +2181,7 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
     },
     voice: (name) => voiceCreds.get(name),
     ...(ctx.turnConnections ? { plaudLogins: (_name: string, _cfg: AgentConfig, speaker: string) => ctx.turnConnections!.plaudLogins(speaker) } : {}),
+    ...(ctx.turnConnections ? { calendarOwn: (_name: string, speaker: string) => ctx.turnConnections!.calendarOwn(speaker) } : {}),
     plaudCreds: async (name, login) => {
       if (ctx.turnConnections) return ctx.turnConnections.plaudCreds(name, login);
       const v = voiceCreds.get(name);

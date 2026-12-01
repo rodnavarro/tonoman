@@ -36,6 +36,17 @@ export function createTurnConnections(o: {
       return out;
     },
 
+    /** The calendars that are this person's own (their google and ics connections, scope "mine", connected), by their label. Nobody ("-") has none. */
+    async calendarOwn(speaker: string): Promise<{ label: string; kind: string; alias: string }[]> {
+      const token = o.turnToken();
+      if (!token || speaker === "-") return [];
+      const out: { label: string; kind: string; alias: string }[] = [];
+      for (const kind of ["google", "ics"] as const) {
+        for (const c of await o.connections.list(token, kind)) if (c.kind === kind && c.scope === "mine" && c.status === "connected") out.push({ label: c.label || `${kind} ${c.alias}`, kind, alias: c.alias });
+      }
+      return out;
+    },
+
     /** The Plaud credentials behind a login the person may use, or undefined when it is not connected. "mine" is the person's own and is never another person's. */
     async plaudCreds(agent: string, login: PlaudLogin): Promise<PlaudCreds | undefined> {
       const token = o.turnToken();

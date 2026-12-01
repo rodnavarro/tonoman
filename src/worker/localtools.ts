@@ -145,6 +145,8 @@ export interface CalendarChoice {
   kind: string;
   alias: string;
   secretRef?: string;
+  /** The person's own calendar (v2: a connection of theirs in Tonoman Cloud). */
+  own?: boolean;
 }
 
 /** PURE: the calendars readable on this agent, by label — what any skill copy here is set to read, or,
@@ -163,6 +165,22 @@ export function calendarChoices(cfg: Pick<AgentConfig, "skills" | "credentials">
   const anyBinding = copies.some((t) => t.bindings?.calendar);
   for (const c of anyBinding ? bound : (cfg.credentials ?? [])) add(c);
   return [...seen.values()];
+}
+
+/** PURE: the calendars a person may read: their OWN first (v2: their google and ics connections in Tonoman Cloud), then the agent's shared ones (`calendarChoices`), by label. The binding decides the shared
+ *  ones only: `each_person` means own only, so a copy bound that way adds none (a copy bound to `credentials` next to it still does). A calendar that is both theirs and shared by alias shows once, as theirs. */
+export function calendarChoicesFor(cfg: Pick<AgentConfig, "skills" | "credentials">, own: { label: string; kind: string; alias: string }[], copy?: string): CalendarChoice[] {
+  const copies = (cfg.skills ?? []).filter((t) => !copy || (t.instance ?? t.name) === copy);
+  const sharedToo = !copies.some((t) => t.bindings?.calendar) || copies.some((t) => t.bindings?.calendar && t.bindings.calendar.mode !== "each_person");
+  const seen = new Set<string>();
+  const out: CalendarChoice[] = [];
+  for (const c of [...own.map((o) => ({ ...o, own: true })), ...(sharedToo ? calendarChoices(cfg, copy) : [])]) {
+    const k = `${c.kind}:${c.alias}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(c);
+  }
+  return out;
 }
 
 /** PURE: the calendars `asked` (comma-separated labels) names; nothing asked is every one. */
@@ -321,6 +339,8 @@ export interface LocalToolDeps {
   plaudCreds(name: string, login: PlaudLogin): Promise<recap.PlaudCreds | undefined>;
   /** Which Plaud logins this person has. Absent: worked out from the agent's config (v1). A v2 worker asks Tonoman Cloud, which owns who may use which. */
   plaudLogins?(name: string, cfg: AgentConfig, speaker: string): Promise<PlaudLogin[]>;
+  /** v2: the calendars of the speaker's own (from Tonoman Cloud), which are read first. Absent in v1. */
+  calendarOwn?(name: string, speaker: string): Promise<{ label: string; kind: string; alias: string }[]>;
   listRecordings(creds: recap.PlaudCreds, limit: number): Promise<recap.Recording[]>;
   transcribe(name: string, creds: recap.PlaudCreds, rec: recap.Recording, user: string | undefined): Promise<recap.TranscribeResult>;
   /** Calendar feeds for these choices, URLs resolved. */
@@ -456,9 +476,9 @@ export function localTools(deps: LocalToolDeps) {
     }
 
     if (group === "calendar") {
-      const choices = calendarChoices(cfg);
+      const choices = calendarChoicesFor(cfg, deps.calendarOwn ? await deps.calendarOwn(name, speaker) : []);
       if (command === "list") {
-        return { status: 200, text: choices.length ? choices.map((c) => `${c.label}  (${c.kind})`).join("\n") : "No calendar is connected here." };
+        return { status: 200, text: choices.length ? choices.map((c) => `${c.label}  (${c.kind}${c.own ? ", yours" : ""})`).join("\n") : "No calendar is connected here." };
       }
       const picked = pickCalendars(choices, typeof body.calendars === "string" ? body.calendars : undefined);
       if ("error" in picked) return { status: 400, text: picked.error };

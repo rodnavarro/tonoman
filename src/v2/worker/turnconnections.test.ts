@@ -135,3 +135,27 @@ describe("calendars", () => {
     await expect(c.google({ kind: "google", alias: "none", url: "" }, 1, 2)).rejects.toThrow(/none/);
   });
 });
+
+describe("the calendars that are a person's own", () => {
+  const cal = [
+    { kind: "google", alias: "g-ana", label: "Ana's Google", scope: "mine" as const, status: "connected" },
+    { kind: "google", alias: "g-team", label: "Team Google", scope: "shared" as const, status: "connected" },
+    { kind: "google", alias: "g-old", label: "Old", scope: "mine" as const, status: "expired" },
+  ];
+  const ics = [{ kind: "ics", alias: "u-ana", label: "", scope: "mine" as const, status: "connected" }, { kind: "ics", alias: "x", label: "Odd", scope: "mine" as const, status: "connected" }];
+  it("their own connected google and ics connections, by label (an empty label is the kind and alias); not the shared, not an expired one; asked of Cloud for this turn with the turn token", async () => {
+    const f = fake({ list: { google: cal, ics: [ics[0]!, { ...ics[1]!, kind: "google" }] } });
+    const c = createTurnConnections({ connections: f.conns, turnToken: () => TT });
+    expect(await c.calendarOwn("UANA")).toEqual([
+      { label: "Ana's Google", kind: "google", alias: "g-ana" },
+      { label: "ics u-ana", kind: "ics", alias: "u-ana" },
+    ]); // an answer of another kind in the list of a kind is dropped
+    expect(f.asked).toEqual([`list google ${TT}`, `list ics ${TT}`]);
+  });
+  it("nobody (a run with no person, \"-\") and no turn token have none, and Cloud is not asked", async () => {
+    const f = fake({ list: { google: cal } });
+    expect(await createTurnConnections({ connections: f.conns, turnToken: () => TT }).calendarOwn("-")).toEqual([]);
+    expect(await createTurnConnections({ connections: f.conns, turnToken: () => undefined }).calendarOwn("UANA")).toEqual([]);
+    expect(f.asked).toEqual([]);
+  });
+});
