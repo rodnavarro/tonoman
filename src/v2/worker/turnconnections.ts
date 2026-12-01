@@ -17,10 +17,10 @@ export function createTurnConnections(o: {
   /** The turn token of the tool call that is running (`currentTurnToken`). */
   turnToken: () => string | undefined;
   /** Reads a Google calendar with an access token. Tests give their own. */
-  googleEvents?: (accessToken: string, feed: CalendarFeed, from: number, to: number) => Promise<CalEvent[]>;
+  googleEvents?: (accessToken: string, feed: CalendarFeed, from: number, to: number, allDay?: boolean) => Promise<CalEvent[]>;
 }) {
   const googleEvents =
-    o.googleEvents ?? (async (accessToken, feed, from, to) => googlecal.eventsFromGoogle(await googlecal.listEvents(accessToken, from, to), { kind: feed.kind, alias: feed.alias }));
+    o.googleEvents ?? (async (accessToken, feed, from, to, allDay) => googlecal.eventsFromGoogle(await googlecal.listEvents(accessToken, from, to), { kind: feed.kind, alias: feed.alias }, { allDay }));
 
   return {
     /** The logins this person has, from what Cloud lists for this turn: "mine" when they have their own, and each connected shared login by its label. Nobody ("-") has no own login. */
@@ -32,6 +32,17 @@ export function createTurnConnections(o: {
         if (c.scope === "mine") {
           if (speaker !== "-") out.push({ label: "mine", user: speaker, own: true });
         } else if (!RESERVED.has(c.label.trim().toLowerCase())) out.push({ label: c.label }); // a shared login called "mine" would be taken for the person's own: it is not offered
+      }
+      return out;
+    },
+
+    /** The calendars that are this person's own (their google and ics connections, scope "mine", connected), by their label. Nobody ("-") has none. */
+    async calendarOwn(speaker: string): Promise<{ label: string; kind: string; alias: string }[]> {
+      const token = o.turnToken();
+      if (!token || speaker === "-") return [];
+      const out: { label: string; kind: string; alias: string }[] = [];
+      for (const kind of ["google", "ics"] as const) {
+        for (const c of await o.connections.list(token, kind)) if (c.kind === kind && c.scope === "mine" && c.status === "connected") out.push({ label: c.label || `${kind} ${c.alias}`, kind, alias: c.alias });
       }
       return out;
     },
@@ -76,11 +87,11 @@ export function createTurnConnections(o: {
     },
 
     /** A Google calendar's events, with the short-lived access token Cloud refreshed. */
-    async google(feed: CalendarFeed, from: number, to: number): Promise<CalEvent[]> {
+    async google(feed: CalendarFeed, from: number, to: number, allDay?: boolean): Promise<CalEvent[]> {
       const token = o.turnToken();
       const got = token ? await o.connections.accessToken(token, "google", feed.alias) : undefined;
       if (!got) throw new Error(`google/${feed.alias}: not connected`);
-      return googleEvents(got.accessToken, feed, from, to);
+      return googleEvents(got.accessToken, feed, from, to, allDay);
     },
   };
 }

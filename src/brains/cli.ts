@@ -103,7 +103,7 @@ const GROUPS = {
     about: "open a public web page from here, as a browser would (web-fetch tool)",
     needs: "web",
     commands: {
-      fetch: { route: "web/fetch", args: ["--url", "[--from N]"], about: "Open one public https page and print its title, description and text (5000 characters at a time; --from continues). Use it for a page your web search could not open. Private and internal addresses are refused." },
+      fetch: { route: "web/fetch", args: ["<address> | --url <address>", "[--from N]"], about: "Open one public https page and print its title, description and text (5000 characters at a time; --from continues). Use it for a page your web search could not open. Private and internal addresses are refused." },
     },
   },
   plaud: {
@@ -159,6 +159,22 @@ function help(group) {
   const lines = ["tonoman " + group + " — " + d.about, ""];
   for (const [c, x] of Object.entries(d.commands)) lines.push("  " + c + " " + x.args.join(" "), "      " + x.about);
   return lines.join("\n");
+}
+
+// tonoman web fetch <address>: the address may be the first word, as an agent writes it, or --url <address>. A second loose word, or both forms, is refused with the syntax: nothing is guessed.
+function webFetchArgs(argv) {
+  const loose = [];
+  const flags = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith("--")) {
+      flags.push(a);
+      if (i + 1 < argv.length && !argv[i + 1].startsWith("--")) flags.push(argv[++i]);
+    } else loose.push(a);
+  }
+  const hasUrl = flags.includes("--url");
+  if (loose.length > 1 || (loose.length === 1 && hasUrl)) fail("Say the page once: tonoman web fetch <address> [--from N], or tonoman web fetch --url <address> [--from N].", 2);
+  return loose.length === 1 ? ["--url", loose[0], ...flags] : flags;
 }
 
 function parse(argv) {
@@ -376,7 +392,7 @@ async function cloudVault(cmd, body) {
     return cloudVault(cmd, parse(rest));
   }
   if (!URL_ || !TOKEN) fail("tonoman is not connected in this turn.", 4);
-  const body = parse(rest);
+  const body = parse(group === "web" && cmd === "fetch" ? webFetchArgs(rest) : rest);
   // --vault is the name people and the model read; the broker still takes it as "brain".
   if (body.vault !== undefined) { body.brain = body.vault; delete body.vault; }
   // A command whose whole answer is the point (a transcript) says how much it may print.

@@ -138,6 +138,28 @@ describe("eventsBetween — a single event", () => {
     expect(eventsBetween(doc, ms("2026-09-07T00:00:00Z"), ms("2026-09-08T00:00:00Z"), SRC)).toHaveLength(0);
   });
 
+  it("shows all-day entries when asked, with an all-day mark: a holiday, a birthday, an out-of-office (dates, the end day is not included)", () => {
+    const doc = ics(
+      vevent({ UID: "b@x", SUMMARY: "Labor Day", "DTSTART;VALUE=DATE": "20260907", "DTEND;VALUE=DATE": "20260908" }),
+      vevent({ UID: "o@x", SUMMARY: "Out of office", "DTSTART;VALUE=DATE": "20260907", "DTEND;VALUE=DATE": "20260910" }),
+      vevent({ UID: "t@x", SUMMARY: "Standup", DTSTART: "20260907T140000Z", DTEND: "20260907T143000Z" }),
+    );
+    const w = [ms("2026-09-07T00:00:00Z"), ms("2026-09-09T00:00:00Z")] as const;
+    const out = eventsBetween(doc, w[0], w[1], SRC, { allDay: true });
+    expect(out.map((e) => [e.summary, e.allDay === true])).toEqual(expect.arrayContaining([["Labor Day", true], ["Out of office", true], ["Standup", false]]));
+    const day = out.find((e) => e.summary === "Labor Day")!;
+    expect([new Date(day.start).toISOString().slice(0, 10), new Date(day.end).toISOString().slice(0, 10)]).toEqual(["2026-09-07", "2026-09-08"]);
+    expect(eventsBetween(doc, w[0], w[1], SRC).map((e) => e.summary)).toEqual(["Standup"]); // the default (the recap's match) still skips them
+  });
+
+  it("a yearly all-day birthday (a recurring entry) is expanded and marked when all-day entries are asked for", () => {
+    const doc = ics(vevent({ UID: "bd@x", SUMMARY: "Ana's birthday", "DTSTART;VALUE=DATE": "20200907", "DTEND;VALUE=DATE": "20200908", RRULE: "FREQ=YEARLY" }));
+    const out = eventsBetween(doc, ms("2026-09-06T00:00:00Z"), ms("2026-09-09T00:00:00Z"), SRC, { allDay: true });
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ summary: "Ana's birthday", allDay: true });
+    expect(eventsBetween(doc, ms("2026-09-06T00:00:00Z"), ms("2026-09-09T00:00:00Z"), SRC)).toHaveLength(0);
+  });
+
   it("skips a cancelled occurrence", () => {
     const doc = ics(
       vevent({
@@ -552,5 +574,31 @@ describe("gather — one bad feed must not cost the others", () => {
 
   it("returns nothing, not an error, when an agent has no calendars", async () => {
     expect(await gather([], FROM, TO)).toEqual([]);
+  });
+});
+
+describe("gather: all-day entries are for the tools, not for the recap's match", () => {
+  const doc = ics(
+    vevent({ UID: "h@x", SUMMARY: "Labor Day", "DTSTART;VALUE=DATE": "20260907", "DTEND;VALUE=DATE": "20260908" }),
+    vevent({ UID: "t@x", SUMMARY: "Standup", DTSTART: "20260907T140000Z", DTEND: "20260907T143000Z" }),
+  );
+  const feeds = [{ kind: "ics", alias: "globex", url: "https://example.test/x.ics" }];
+  const run = (extra: Record<string, unknown> = {}) => gather(feeds, ms("2026-09-07T00:00:00Z"), ms("2026-09-08T00:00:00Z"), { fetcher: async () => doc, ...extra });
+  it("by default only the timed entry (the recap's candidates); with allDay both, the all-day one marked", async () => {
+    expect((await run()).map((e) => e.summary)).toEqual(["Standup"]);
+    const all = await run({ allDay: true });
+    expect(all.map((e) => e.summary).sort()).toEqual(["Labor Day", "Standup"]);
+    expect(all.find((e) => e.summary === "Labor Day")?.allDay).toBe(true);
+  });
+  it("a Google reader gets to know that all-day entries are wanted, and its all-day entries follow the same rule", async () => {
+    const seen: (boolean | undefined)[] = [];
+    const google = async (_f: unknown, _a: number, _b: number, allDay?: boolean) => {
+      seen.push(allDay);
+      return [{ summary: "Holiday", start: ms("2026-09-07T00:00:00Z"), end: ms("2026-09-08T00:00:00Z"), attendees: [], attendeeEmails: [], uid: "g", location: "", source: { kind: "google", alias: "w" }, allDay: true }];
+    };
+    const g = [{ kind: "google", alias: "w", url: "" }];
+    expect(await gather(g, ms("2026-09-07T00:00:00Z"), ms("2026-09-08T00:00:00Z"), { google })).toEqual([]); // dropped: not asked for
+    expect((await gather(g, ms("2026-09-07T00:00:00Z"), ms("2026-09-08T00:00:00Z"), { google, allDay: true })).map((e) => e.summary)).toEqual(["Holiday"]);
+    expect(seen).toEqual([false, true]);
   });
 });

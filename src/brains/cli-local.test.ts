@@ -25,7 +25,7 @@ beforeAll(async () => {
       return { status: 200, text: `${group} ${command} for ${speaker}` };
     },
   });
-  tools.grant(TOKEN, ["plaud", "calendar", "meeting-recap"]);
+  tools.grant(TOKEN, ["plaud", "calendar", "meeting-recap", "web"]);
 });
 afterAll(async () => {
   await tools.close();
@@ -84,5 +84,31 @@ describe("tonoman in a v2 turn: the worker's tools", () => {
     // a v1 turn: the broker's variables are set and the local server is not used
     const r = await tonoman({ TONOMAN_BRAIN_URL: "http://127.0.0.1:1", TONOMAN_BRAIN_TOKEN: "b", TONOMAN_LOCAL_TOOLS: "plaud", TONOMAN_LOCAL_URL: tools.url, TONOMAN_TOKEN: TOKEN }, "", "plaud", "list");
     expect(r.code).toBe(5); // "could not be reached": it went to the broker's address, not to the local server
+  });
+});
+
+describe("tonoman web fetch: the address as the first word, or --url", () => {
+  const web = (...args: string[]) => tonoman(turn({ TONOMAN_LOCAL_TOOLS: "web" }), "", "web", "fetch", ...args);
+  it("`tonoman web fetch <address>` works like `--url <address>` (the agent writes it that way first), and --from goes with either", async () => {
+    calls.length = 0;
+    expect((await web("https://example.test/page")).code).toBe(0);
+    expect((await web("--url", "https://example.test/page")).code).toBe(0);
+    expect((await web("https://example.test/page", "--from", "5000")).code).toBe(0);
+    expect((await web("--from", "5000", "--url", "https://example.test/page")).code).toBe(0);
+    expect(calls.map((c) => c.body)).toEqual([{ url: "https://example.test/page" }, { url: "https://example.test/page" }, { url: "https://example.test/page", from: "5000" }, { url: "https://example.test/page", from: "5000" }]);
+  });
+  it("an address AND --url, or a second loose word, is refused with the syntax (nothing is guessed)", async () => {
+    calls.length = 0;
+    const both = await web("https://a.test/", "--url", "https://b.test/");
+    expect(both.code).not.toBe(0);
+    expect(both.out).toMatch(/tonoman web fetch <address>/);
+    const two = await web("https://a.test/", "https://b.test/");
+    expect(two.code).not.toBe(0);
+    expect(calls).toEqual([]);
+  });
+  it("the help of the command shows both forms", async () => {
+    const r = await tonoman(turn({ TONOMAN_LOCAL_TOOLS: "web" }), "", "web", "--help");
+    expect(r.out).toMatch(/fetch <address> [|] --url <address> \[--from N\]/);
+    expect(r.out).toMatch(/--url <address>/);
   });
 });

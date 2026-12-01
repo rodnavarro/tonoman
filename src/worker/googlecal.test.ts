@@ -35,6 +35,14 @@ describe("eventsFromGoogle — Google's events in the shape every calendar uses"
     expect(out.map((e) => e.summary)).toEqual(["Acme weekly"]);
   });
 
+  it("all-day entries are shown, marked, when they are asked for (the end date is not included); never without", () => {
+    const items = [{ ...base, id: "allday", summary: "Holiday", start: { date: "2026-09-17" }, end: { date: "2026-09-19" } }, base];
+    const out = eventsFromGoogle(items, SRC, { allDay: true });
+    expect(out.map((e) => [e.summary, e.allDay === true])).toEqual([["Holiday", true], ["Acme weekly", false]]);
+    expect([new Date(out[0]!.start).toISOString().slice(0, 10), new Date(out[0]!.end).toISOString().slice(0, 10)]).toEqual(["2026-09-17", "2026-09-19"]);
+    expect(eventsFromGoogle(items, SRC).map((e) => e.summary)).toEqual(["Acme weekly"]);
+  });
+
   it("leaves out the calendar's owner and rooms, keeps names, lowercases emails", () => {
     const [e] = eventsFromGoogle(
       [

@@ -38,6 +38,7 @@ const row = (): RosterRow =>
       connections: [],
       secondbrain: [{ id: "sb1", label: "Brain", repo_url: "https://git.example.test/brain.git", secret_ref: null, subpath: "" }],
       principals: [{ kind: "slack_user_id", value: "UANA", label: "Ana" }, { kind: "slack_user_id", value: "UBOB", label: "Bob" }],
+      ...extraConfig,
       botTokenRef: "registry:bot",
       appTokenRef: "registry:app",
     },
@@ -46,6 +47,7 @@ const row = (): RosterRow =>
 
 let cloud: Server | undefined;
 const loggedLines: string[] = [];
+let extraConfig: Record<string, unknown> = {};
 afterEach(async () => {
   vi.restoreAllMocks();
   cloud?.closeAllConnections();
@@ -141,5 +143,17 @@ describe("the vaults block in a v2 turn, through the real runtime", () => {
     expect(accountCalls.filter((c) => c.user === "UANA").map((c) => c.kind).sort()).toEqual(["google", "ics", "plaud"]);
     expect(accountCalls.filter((c) => c.user === "UBOB")).toHaveLength(3);
     expect(accountCalls.some((c) => c.user === "?")).toBe(false);
+  });
+  it("a v2 turn is told what v1's brain turns are told about `tonoman`: the one command, the web (with `tonoman web fetch <address>` when it is granted), and how to read the vaults", async () => {
+    extraConfig = { tools: ["web-search", "web-fetch"] };
+    try {
+      const { prompts } = await turns(["UANA"], () => ({ status: 200, body: { vaults: [] } }));
+      expect(prompts.UANA).toMatch(/tonoman web fetch <address>/);
+      expect(prompts.UANA).toMatch(/Context vaults hold this person's knowledge/);
+    } finally {
+      extraConfig = {};
+    }
+    const { prompts: plain } = await turns(["UANA"], () => ({ status: 200, body: { vaults: [] } }));
+    expect(plain.UANA).not.toMatch(/tonoman web fetch/); // not granted: not offered
   });
 });

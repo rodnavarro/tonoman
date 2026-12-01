@@ -1255,16 +1255,18 @@ export interface TurnConnections {
   plaudLogins(speaker: string): Promise<PlaudLogin[]>;
   plaudCreds(agent: string, login: PlaudLogin): Promise<recapFloor.PlaudCreds | undefined>;
   feeds(choices: CalendarChoice[]): Promise<calendar.CalendarFeed[]>;
+  /** The calendars (google, ics) that are the speaker's own in Tonoman Cloud. Nobody ("-") has none. */
+  calendarOwn(speaker: string): Promise<{ label: string; kind: string; alias: string }[]>;
   fetchIcs(url: string): Promise<string>;
-  google(feed: calendar.CalendarFeed, from: number, to: number): Promise<calendar.CalEvent[]>;
+  google(feed: calendar.CalendarFeed, from: number, to: number, allDay?: boolean): Promise<calendar.CalEvent[]>;
 }
 
 export interface TurnDepsCtx {
   /** Absent in v1, which has the registry. */
   turnConnections?: TurnConnections;
-  /** v2: files a recap into the vault through Tonoman Cloud (no git, no checkout). Absent in v1. */
   /** v2: the context note of a turn (a v2 worker has no second-brain sync that makes it). Absent in v1. */
   turnNote?: (cfg: AgentConfig) => Promise<string>;
+  /** v2: files a recap into the vault through Tonoman Cloud (no git, no checkout). Absent in v1. */
   recapVault?: {
     publish(setting: { named?: string; secondbrainIds?: string[] }, filing: import("../brains/skillpublish").RecapFiling): Promise<{ published: boolean; path: string; route: string }>;
     unpublished(setting: { named?: string; secondbrainIds?: string[] }, recs: recapFloor.Recording[], floorMs: number, journal?: recapFloor.Journal): Promise<recapFloor.Recording[]>;
@@ -2005,6 +2007,7 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       feed: calendar.CalendarFeed,
       from: number,
       to: number,
+      allDay?: boolean,
     ): Promise<calendar.CalEvent[]> => {
       const guid = wired.get(name)?.cfg.guid;
       const baseUrl = process.env.TONOMANCLOUD_API_URL;
@@ -2022,7 +2025,7 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       return googlecal.eventsFromGoogle(await googlecal.listEvents(j.accessToken, from, to), {
         kind: feed.kind,
         alias: feed.alias,
-      });
+      }, { allDay });
     },
     // W3: what a failed turn learned about the credential, recorded where it belongs — the speaker's
     // own row on a per-person agent, the agent's otherwise. Best-effort by contract.
@@ -2178,6 +2181,7 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
     },
     voice: (name) => voiceCreds.get(name),
     ...(ctx.turnConnections ? { plaudLogins: (_name: string, _cfg: AgentConfig, speaker: string) => ctx.turnConnections!.plaudLogins(speaker) } : {}),
+    ...(ctx.turnConnections ? { calendarOwn: (_name: string, speaker: string) => ctx.turnConnections!.calendarOwn(speaker) } : {}),
     plaudCreds: async (name, login) => {
       if (ctx.turnConnections) return ctx.turnConnections.plaudCreds(name, login);
       const v = voiceCreds.get(name);
@@ -2204,11 +2208,12 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       }
       return out;
     },
-    gather: async (name, feeds, from, to) => {
+    gather: async (name, feeds, from, to, opts) => {
       const unreadable: string[] = [];
       const events = await calendar.gather(feeds, from, to, {
         exclude: voiceCreds.get(name)?.calendarExclude,
-        google: ctx.turnConnections ? (f, a, b) => ctx.turnConnections!.google(f, a, b) : (f, a, b) => deps.googleCalendar(name, f, a, b),
+        allDay: opts?.allDay === true,
+        google: ctx.turnConnections ? (f, a, b, d) => ctx.turnConnections!.google(f, a, b, d) : (f, a, b, d) => deps.googleCalendar(name, f, a, b, d),
         ...(ctx.turnConnections ? { fetcher: (url: string) => ctx.turnConnections!.fetchIcs(url) } : {}),
         log: (m: string) => {
           console.log(m);

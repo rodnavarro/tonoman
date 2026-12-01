@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { FAILURE_SENTENCE, ToolFailure, type FailureClass } from "../toolfailure";
 import { PROBES } from "../safereason.probes";
-import { calendarChoices, checkRecap, recapFromText, localTools, localToolsOf, pickCalendars, pickLogin, plaudLogins, skillsNote } from "./localtools";
+import { calendarChoices, calendarChoicesFor, checkRecap, recapFromText, localTools, localToolsOf, pickCalendars, pickLogin, plaudLogins, skillsNote } from "./localtools";
 import { recapJobPrompt, recapNudge } from "../skills/voice/plaud-and-calendar-meetings/prompt";
 import type { AgentConfig } from "../config";
 
@@ -50,6 +50,61 @@ describe("Plaud logins, by label", () => {
 
   it("TOOL-CALLED-BY-LABEL with no login of your own and one shared, nothing named means the shared one", () => {
     expect(pickLogin(plaudLogins(c, v as never, "UBEN"), undefined)).toMatchObject({ label: "Team Plaud" });
+  });
+});
+
+describe("calendars of a person: their own first, then the agent's shared ones", () => {
+  const ownIcs = { label: "Ana's calendar", kind: "ics", alias: "u-ana" };
+  const ownGoogle = { label: "Ana's Google", kind: "google", alias: "g-ana" };
+  const shared = (mode: string) => cfg([recap("meeting-recap", undefined, { mode, credentials: [WORK] })]);
+  it("with the `credentials` binding a person sees their own calendars first and the shared ones after, by label", () => {
+    expect(calendarChoicesFor(shared("credentials"), [ownIcs, ownGoogle]).map((c) => c.label)).toEqual(["Ana's calendar", "Ana's Google", "Work calendar"]);
+  });
+  it("with the `each_person` binding only their own (the shared ones are not read: that binding says own only)", () => {
+    expect(calendarChoicesFor(shared("each_person"), [ownIcs]).map((c) => c.label)).toEqual(["Ana's calendar"]);
+    expect(calendarChoicesFor(shared("each_person"), []).map((c) => c.label)).toEqual([]);
+  });
+  it("a copy bound to `credentials` next to one bound to `each_person`: the shared ones of the first are still read", () => {
+    const c = cfg([recap("a", undefined, { mode: "each_person", credentials: [] }), recap("b", undefined, { mode: "credentials", credentials: [WORK] })]);
+    expect(calendarChoicesFor(c, [ownIcs]).map((c2) => c2.label)).toEqual(["Ana's calendar", "Work calendar"]);
+  });
+  it("no person's own (a v1 worker, or nobody): the same as calendarChoices; a calendar that is both own and shared by alias shows once, as the person's own", () => {
+    expect(calendarChoicesFor(shared("credentials"), []).map((c) => c.label)).toEqual(calendarChoices(shared("credentials")).map((c) => c.label));
+    expect(calendarChoicesFor(shared("credentials"), [{ label: "My work", kind: "ics", alias: "work" }]).map((c) => c.label)).toEqual(["My work"]);
+  });
+  it("no calendar binding at all: the agent's own list of calendars, with the person's first", () => {
+    const c = cfg([], [WORK, HOME]);
+    expect(calendarChoicesFor(c, [ownIcs]).map((x) => x.label)).toEqual(["Ana's calendar", "Work calendar", "Home calendar"]); // the person's first, then the agent's in its own order
+  });
+  describe("through the tools", () => {
+    const people = (speaker: string) => (speaker === "UANA" ? [ownIcs] : speaker === "UBEN" ? [{ label: "Ben's calendar", kind: "ics", alias: "u-ben" }] : []);
+    const rec = { id: "R-1", title: "x", startTime: 0, duration: 1, stamp: "s" };
+    const setup = () => {
+      const feeds: string[][] = [];
+      return { feeds, tools: localTools({ agentByGuid: () => ({ name: "Rex", cfg: shared("credentials") }), voice: () => undefined, calendarOwn: async (_n: string, s: string) => people(s), feeds: async (_n: string, _c: unknown, choices: { alias: string }[]) => (feeds.push(choices.map((c) => c.alias)), choices.map((c) => ({ kind: "ics", alias: c.alias, url: "" }))), gather: async () => ({ events: [], unreadable: [] }), describeDay: () => "x", listRecordings: async () => [rec] } as never) };
+    };
+    it("list: each person sees their own calendars first, marked as theirs, then the shared; nobody sees another person's", async () => {
+      const { tools } = setup();
+      const ana = (await tools("g-1", "UANA", "calendar", "list", {})).text;
+      const ben = (await tools("g-1", "UBEN", "calendar", "list", {})).text;
+      expect(ana.split("\n")).toEqual(["Ana's calendar  (ics, yours)", "Work calendar  (ics)"]);
+      expect(ben.split("\n")).toEqual(["Ben's calendar  (ics, yours)", "Work calendar  (ics)"]);
+      expect(ana).not.toContain("Ben's");
+      expect(ben).not.toContain("Ana's");
+    });
+    it("day and find read the person's own calendar and the shared one, by the feeds of their own list", async () => {
+      const { tools, feeds } = setup();
+      await tools("g-1", "UANA", "calendar", "day", {});
+      await tools("g-1", "UBEN", "calendar", "find", { from: "2026-10-06T00:00:00Z", to: "2026-10-06T23:00:00Z" });
+      expect(feeds).toEqual([["u-ana", "work"], ["u-ben", "work"]]);
+    });
+    it("a calendar asked for by label is found among the person's own first; another person's is not there", async () => {
+      const { tools } = setup();
+      expect((await tools("g-1", "UANA", "calendar", "day", { calendars: "Ana's calendar" })).status).toBe(200);
+      const miss = await tools("g-1", "UBEN", "calendar", "day", { calendars: "Ana's calendar" });
+      expect(miss.status).toBe(400);
+      expect(miss.text).toContain(`"Ben's calendar", "Work calendar"`);
+    });
   });
 });
 
@@ -156,6 +211,39 @@ describe("the tools, answered", () => {
     await call("g-1", "UANA", "plaud", "transcript", { id: "R-1" });
     await call("g-1", "UANA", "meeting-recap", "file", { id: "R-1", recap: JSON.stringify({ summary: "s", highlights: ["h"], decisions: [], followups: [], meeting: "Launch sync" }) });
     expect((calls.closed[0] as unknown[])[4]).toBeUndefined();
+  });
+
+  describe("all-day entries in the calendar tools", () => {
+    const d = (iso: string) => Date.parse(iso + "T00:00:00Z");
+    const allDay = (summary: string, from: string, to: string) => ({ summary, start: d(from), end: d(to), attendees: [], attendeeEmails: [], uid: summary, location: "", source: { kind: "ics", alias: "work" }, allDay: true });
+    const timed = { summary: "Launch sync", start: Date.parse("2026-10-06T10:00:00Z"), end: Date.parse("2026-10-06T10:30:00Z"), attendees: ["Ana"], attendeeEmails: [], uid: "t", location: "", source: { kind: "ics", alias: "work" } };
+    const events = [allDay("Labor Day", "2026-10-06", "2026-10-07"), allDay("Out of office", "2026-10-05", "2026-10-08"), allDay("Yesterday only", "2026-10-05", "2026-10-06"), allDay("Tomorrow only", "2026-10-07", "2026-10-08"), timed];
+    const seen: { opts?: { allDay?: boolean } }[] = [];
+    const setup = () => (seen.length = 0, made({ now: () => Date.parse("2026-10-06T15:00:00Z"), gather: async (_n: string, _f: unknown, _a: number, _b: number, opts?: { allDay?: boolean }) => (seen.push({ opts }), { events: opts?.allDay ? events : [timed], unreadable: [] }), describeDay: (evs: { summary: string }[]) => `timed: ${evs.map((e) => e.summary).join("|")}` }));
+
+    it("find shows all-day entries with a date and the words all day, next to the timed ones", async () => {
+      const { call } = setup();
+      const r = await call("g-1", "UANA", "calendar", "find", { from: "2026-10-06T00:00:00Z", to: "2026-10-06T23:59:00Z" });
+      expect(r.text).toMatch(/"Labor Day"  2026-10-06 \(all day\)  /);
+      expect(r.text).toMatch(/"Out of office"  2026-10-05 to 2026-10-07 \(all day\)/); // the last day, not the day after
+      expect(r.text).toMatch(/"Launch sync"  2026-10-06T10:00:00.000Z → /);
+      expect(seen.at(-1)?.opts?.allDay).toBe(true);
+    });
+    it("day lists today's all-day entries on a line of their own and keeps them out of the timed arithmetic (overlaps, free time)", async () => {
+      const { call } = setup();
+      const r = await call("g-1", "UANA", "calendar", "day", {});
+      expect(r.text).toContain("timed: Launch sync");
+      expect(r.text).not.toMatch(/timed:.*(Labor Day|Out of office)/);
+      expect(r.text).toMatch(/All day today: Labor Day; Out of office/);
+      expect(r.text).not.toMatch(/Yesterday only|Tomorrow only/);
+    });
+    it("the recap's calendar match does not ask for them: a filing gathers without allDay", async () => {
+      const { call } = setup();
+      await call("g-1", "UANA", "plaud", "transcript", { id: "R-1" });
+      await call("g-1", "UANA", "meeting-recap", "file", { id: "R-1", recap: JSON.stringify({ summary: "s", highlights: ["h"], decisions: [], followups: [], meeting: "Launch sync" }) });
+      expect(seen.length).toBeGreaterThan(0);
+      expect(seen.every((s) => s.opts?.allDay !== true)).toBe(true);
+    });
   });
 
   it("a filing that fails says a fixed sentence for the CLASS of the failure, is not closed as done, and what the log holds is the class, the name and a scrubbed text: nothing of any leak probe is in the reply or the log", async () => {
