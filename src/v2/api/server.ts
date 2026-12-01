@@ -334,7 +334,13 @@ export function createApi(opts: ApiOptions): http.Server {
       send(err(404, "not_found", "no such route"));
     } catch (e) {
       const status = (e as { status?: number }).status ?? 500;
-      if (status === 500) process.stderr.write(`api error: ${(e as Error).stack}\n`);
+      // What failed, in one line, for whoever reads the log: the person at the other end only gets "internal error". The route is its shape (ids out), the message is cut, and there is never a body, a token or a header here.
+      if (status === 500) {
+        const failure = e instanceof Error ? e : new Error(String(e));
+        const shape = (req.url ?? "").split("?")[0]!.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, ":id");
+        const frames = (failure.stack ?? "").split("\n").filter((l) => /^\s+at /.test(l)).join("\n");
+        process.stderr.write(`api error: ${req.method} ${shape} ${failure.name}: ${String(failure.message).slice(0, 200)}${frames ? "\n" + frames : ""}\n`);
+      }
       if (!res.headersSent) send(err(status, status === 500 ? "internal" : "bad_request", status === 500 ? "internal error" : (e as Error).message));
     }
   });
