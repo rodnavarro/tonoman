@@ -327,7 +327,8 @@ export interface LocalToolDeps {
   feeds(name: string, cfg: AgentConfig, choices: CalendarChoice[]): Promise<calendar.CalendarFeed[]>;
   /** Every entry in the window, and the calendars that could not be read: said, never taken for an
    *  empty day (CONN-READ-FAILURE-NOT-ABSENCE). */
-  gather(name: string, feeds: calendar.CalendarFeed[], from: number, to: number): Promise<{ events: CalEvent[]; unreadable: string[] }>;
+  /** `allDay`: the calendar tools also want the all-day entries (marked `allDay`); the recap's match does not. */
+  gather(name: string, feeds: calendar.CalendarFeed[], from: number, to: number, opts?: { allDay?: boolean }): Promise<{ events: CalEvent[]; unreadable: string[] }>;
   /** The day's facts, worded (the agenda brief's own arithmetic). */
   describeDay(events: CalEvent[], now: number, timeZone: string): string;
   /** File a recap; where it landed. */
@@ -345,6 +346,13 @@ export interface LocalToolDeps {
 type Answer = { status: number; text: string };
 
 /** The tools, answered: the agent by guid, the person speaking, the group and command, the arguments. */
+/** The date (YYYY-MM-DD) of an instant that stands for a calendar date: an all-day entry is stored as a UTC midnight. */
+const ymdOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+/** The date in a time zone at an instant. */
+function localYmd(ms: number, timeZone: string): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms));
+}
+
 export function localTools(deps: LocalToolDeps) {
   // A transcript just made is what the filing a moment later reads, not a second transcription.
   const made = new Map<string, { rec: recap.Recording; text: string; by: string[] }>();
@@ -354,6 +362,13 @@ export function localTools(deps: LocalToolDeps) {
   };
   const now = () => (deps.now ? deps.now() : Date.now());
   const iso = (ms: number) => new Date(ms).toISOString();
+  /** How an entry reads in a list: the hours of a meeting, or the date (or the first and the last date) of an all-day entry, marked. */
+  const when = (e: CalEvent): string => {
+    if (!e.allDay) return `${iso(e.start)} → ${iso(e.end)}`;
+    const first = ymdOf(e.start);
+    const last = ymdOf(e.end - 24 * 60 * 60 * 1000); // the end date is the day after the last one
+    return `${first === last || last < first ? first : `${first} to ${last}`} (all day)`;
+  };
   const minutes = (ms: number) => Math.max(1, Math.round(ms / 60000));
 
   return async function call(agentGuid: string, speaker: string, group: string, command: string, body: Record<string, unknown>): Promise<Answer> {
@@ -459,20 +474,30 @@ export function localTools(deps: LocalToolDeps) {
         const tz = cfg.timezone || "UTC";
         const t = now();
         const day = 24 * 60 * 60 * 1000;
-        const { events, unreadable } = await deps.gather(name, feeds, t - day, t + day);
-        return { status: 200, text: deps.describeDay(events, t, tz) + unread(unreadable) };
+        const { events, unreadable } = await deps.gather(name, feeds, t - day, t + day, { allDay: true });
+        // The all-day entries (holidays, birthdays, out of office) are listed on a line of their own: they are not meetings, so they stay out of the overlaps and the free time.
+        const today = localYmd(t, tz);
+        const allDay = events.filter((e) => e.allDay && ymdOf(e.start) <= today && today < ymdOf(e.end));
+        const timed = events.filter((e) => !e.allDay);
+        const line = allDay.length ? `
+All day today: ${allDay.map((e) => e.summary).join("; ")}` : "";
+        return { status: 200, text: deps.describeDay(timed, t, tz) + line + unread(unreadable) };
       }
       if (command === "find") {
         const from = Date.parse(String(body.from ?? ""));
         const to = Date.parse(String(body.to ?? ""));
         if (!Number.isFinite(from) || !Number.isFinite(to) || to < from) return { status: 400, text: "--from and --to are ISO times, the first before the second." };
         const pad = (v?.calendarPadMinutes ?? 30) * 60000;
-        const { events, unreadable } = await deps.gather(name, feeds, from - pad, to + pad);
+        const { events: found, unreadable } = await deps.gather(name, feeds, from - pad, to + pad, { allDay: true });
+        // An all-day entry is a date, not an hour: it is shown when its days touch the days asked for (in the tenant's zone).
+        const tz = cfg.timezone || "UTC";
+        const [firstDay, lastDay] = [localYmd(from, tz), localYmd(to, tz)];
+        const events = found.filter((e) => !e.allDay || (ymdOf(e.start) <= lastDay && firstDay < ymdOf(e.end)));
         if (!events.length) return { status: 200, text: `Nothing on those calendars then.${unread(unreadable)}` };
         return {
           status: 200,
           text: events
-            .map((e) => `"${e.summary}"  ${iso(e.start)} → ${iso(e.end)}  ${labelOf(e.source)}${e.attendees.length ? `  with ${e.attendees.slice(0, 8).join(", ")}` : ""}`)
+            .map((e) => `"${e.summary}"  ${when(e)}  ${labelOf(e.source)}${e.attendees.length ? `  with ${e.attendees.slice(0, 8).join(", ")}` : ""}`)
             .join("\n") + unread(unreadable),
         };
       }

@@ -158,6 +158,39 @@ describe("the tools, answered", () => {
     expect((calls.closed[0] as unknown[])[4]).toBeUndefined();
   });
 
+  describe("all-day entries in the calendar tools", () => {
+    const d = (iso: string) => Date.parse(iso + "T00:00:00Z");
+    const allDay = (summary: string, from: string, to: string) => ({ summary, start: d(from), end: d(to), attendees: [], attendeeEmails: [], uid: summary, location: "", source: { kind: "ics", alias: "work" }, allDay: true });
+    const timed = { summary: "Launch sync", start: Date.parse("2026-10-06T10:00:00Z"), end: Date.parse("2026-10-06T10:30:00Z"), attendees: ["Ana"], attendeeEmails: [], uid: "t", location: "", source: { kind: "ics", alias: "work" } };
+    const events = [allDay("Labor Day", "2026-10-06", "2026-10-07"), allDay("Out of office", "2026-10-05", "2026-10-08"), allDay("Yesterday only", "2026-10-05", "2026-10-06"), allDay("Tomorrow only", "2026-10-07", "2026-10-08"), timed];
+    const seen: { opts?: { allDay?: boolean } }[] = [];
+    const setup = () => (seen.length = 0, made({ now: () => Date.parse("2026-10-06T15:00:00Z"), gather: async (_n: string, _f: unknown, _a: number, _b: number, opts?: { allDay?: boolean }) => (seen.push({ opts }), { events: opts?.allDay ? events : [timed], unreadable: [] }), describeDay: (evs: { summary: string }[]) => `timed: ${evs.map((e) => e.summary).join("|")}` }));
+
+    it("find shows all-day entries with a date and the words all day, next to the timed ones", async () => {
+      const { call } = setup();
+      const r = await call("g-1", "UANA", "calendar", "find", { from: "2026-10-06T00:00:00Z", to: "2026-10-06T23:59:00Z" });
+      expect(r.text).toMatch(/"Labor Day"  2026-10-06 \(all day\)  /);
+      expect(r.text).toMatch(/"Out of office"  2026-10-05 to 2026-10-07 \(all day\)/); // the last day, not the day after
+      expect(r.text).toMatch(/"Launch sync"  2026-10-06T10:00:00.000Z → /);
+      expect(seen.at(-1)?.opts?.allDay).toBe(true);
+    });
+    it("day lists today's all-day entries on a line of their own and keeps them out of the timed arithmetic (overlaps, free time)", async () => {
+      const { call } = setup();
+      const r = await call("g-1", "UANA", "calendar", "day", {});
+      expect(r.text).toContain("timed: Launch sync");
+      expect(r.text).not.toMatch(/timed:.*(Labor Day|Out of office)/);
+      expect(r.text).toMatch(/All day today: Labor Day; Out of office/);
+      expect(r.text).not.toMatch(/Yesterday only|Tomorrow only/);
+    });
+    it("the recap's calendar match does not ask for them: a filing gathers without allDay", async () => {
+      const { call } = setup();
+      await call("g-1", "UANA", "plaud", "transcript", { id: "R-1" });
+      await call("g-1", "UANA", "meeting-recap", "file", { id: "R-1", recap: JSON.stringify({ summary: "s", highlights: ["h"], decisions: [], followups: [], meeting: "Launch sync" }) });
+      expect(seen.length).toBeGreaterThan(0);
+      expect(seen.every((s) => s.opts?.allDay !== true)).toBe(true);
+    });
+  });
+
   it("a filing that fails says a fixed sentence for the CLASS of the failure, is not closed as done, and what the log holds is the class, the name and a scrubbed text: nothing of any leak probe is in the reply or the log", async () => {
     const NL = String.fromCharCode(10);
     const cases: [string, Error, FailureClass][] = [

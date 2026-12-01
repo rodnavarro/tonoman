@@ -70,7 +70,7 @@ export interface TurnDeps {
    *  its speaker — rather than on the agent's own login. */
   infer?(agent: string, p: { system: string; user: string }, owner?: string): Promise<string>;
   /** Read one connected Google calendar for a window, through the registry's token refresh. */
-  googleCalendar?(agent: string, feed: calendar.CalendarFeed, from: number, to: number): Promise<calendar.CalEvent[]>;
+  googleCalendar?(agent: string, feed: calendar.CalendarFeed, from: number, to: number, allDay?: boolean): Promise<calendar.CalEvent[]>;
   /** A granted Skill's saved config for this agent (`agent_skill.config`), or `{}`. */
   /** The settings of one instance of a skill on an agent: by the instance's name, else the skill's. */
   skillConfig?(agent: string, skill: string): Record<string, unknown>;
