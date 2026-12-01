@@ -7,6 +7,7 @@ import type { WorkItem } from "./client";
 import { AlreadyStarted } from "./client";
 import { vi, afterEach } from "vitest";
 import { createTurnRuntime } from "./runtime";
+import { lazyTurnRuntime } from "./lazyruntime";
 import type { RosterRow } from "./rosterrow";
 import type { ApiClient } from "./client";
 
@@ -114,5 +115,19 @@ describe("the real turn runtime and the poll of a per-person agent", () => {
     } finally {
       stop.abort();
     }
+  });
+});
+
+describe("the lazy runtime that the worker really uses forwards the Plaud methods (found when the key list test failed: the per-person fan-out would never have run)", () => {
+  it("personPolls and plaudLogin reach the real runtime, with their arguments, and answer what it answers", async () => {
+    const calls: unknown[][] = [];
+    const real = {
+      personPolls: async (...a: unknown[]) => (calls.push(["polls", ...a]), { runs: [], skipped: [] }),
+      plaudLogin: async (...a: unknown[]) => (calls.push(["login", ...a]), "not_connected" as const),
+    } as never;
+    const lazy = lazyTurnRuntime(async () => real, async () => {});
+    expect(await lazy.personPolls!("g", { agent: "g" })).toEqual({ runs: [], skipped: [] });
+    expect(await lazy.plaudLogin!("g", "acct")).toBe("not_connected");
+    expect(calls).toEqual([["polls", "g", { agent: "g" }], ["login", "g", "acct"]]);
   });
 });
