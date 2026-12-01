@@ -292,6 +292,7 @@ A runtime that is not enrolled in Cloud reads its pools and agents from one JSON
 | Variable | Meaning |
 |---|---|
 | `PORT` | default `8080` |
+| `TONOMAN_API_HOST` | the address it listens on; not set or blank is every interface (0.0.0.0), as the image needs inside its network. Set it (for example `127.0.0.1`) on a machine that is on a LAN. A value that is not an address stops the start. |
 | `DATABASE_URL` | the runtime database |
 | `TONOMAN_CONFIG` | the file above |
 | `TONOMAN_GATEWAY_SECRET` | signs gateway tokens; the same on every replica |
