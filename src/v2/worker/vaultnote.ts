@@ -3,6 +3,7 @@
 // get two blocks). Nothing is cached between turns, because access can change. When Cloud cannot be reached the turn runs without the list and the note says so.
 // A vault name is text that a person wrote and that goes into the model's prompt: it is cleaned, cut, and printed as a quoted string that the note calls data.
 import { classOf, ToolFailure } from "../../toolfailure";
+import { cleanText } from "../../cleantext";
 
 const MAX_VAULTS = 20;
 const MAX_BYTES = 2048;
@@ -16,15 +17,8 @@ export interface NoteVault {
   state?: string;
 }
 
-/** Text of a person: Unicode normalized (NFKC), no control, format (bidi, zero width) or separator characters, one line, at most 80 characters. */
-export function cleanName(s: unknown): string {
-  const t = String(s ?? "")
-    .normalize("NFKC")
-    .replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  return Array.from(t).slice(0, MAX_NAME).join("");
-}
+/** Text of a person (see cleantext.ts): at most 80 characters. */
+export const cleanName = (s: unknown): string => cleanText(s, MAX_NAME);
 
 /** The commands that the note names: each must be one of the CLI's own (a test reads them from the CLI's source). */
 export const NOTE_COMMANDS = ["list", "search", "read"] as const;

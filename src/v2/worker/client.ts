@@ -28,6 +28,14 @@ export class AlreadyStarted extends Error {
   }
 }
 
+/** runtime-api refused to start a run: a guard (`too_deep`, `too_many`, `bad_parent`). The status is 422 or 429. */
+export class SkillRunRefusedError extends Error {
+  constructor(readonly status: number, readonly code: string, message = "refused") {
+    super(message);
+    this.name = "SkillRunRefusedError";
+  }
+}
+
 export class ApiClient {
   workerId: string | null = null;
   constructor(private readonly base: string, private readonly token: string) {}
@@ -92,7 +100,18 @@ export class ApiClient {
   async startSkillRun(workflowId: string, run: Record<string, unknown>, parent?: string): Promise<void> {
     const r = await fetch(this.base.replace(/\/+$/, "") + "/v1/skill-runs", { method: "POST", headers: this.headers(), body: JSON.stringify({ workflowId, run, ...(parent ? { parent } : {}) }) });
     if (r.status === 409) throw new AlreadyStarted();
-    if (!r.ok) throw new Error(`runtime-api POST /v1/skill-runs: ${r.status} ${await r.text().catch(() => "")}`);
+    if (!r.ok) {
+      const text = await r.text().catch(() => "");
+      // A guard of the start (too_deep, too_many, bad_parent) has a code of its own; the caller can go on with the other runs.
+      let code = "";
+      try {
+        code = String((JSON.parse(text) as { error?: { code?: unknown } }).error?.code ?? "");
+      } catch {
+        code = "";
+      }
+      if (r.status === 422 || r.status === 429) throw new SkillRunRefusedError(r.status, code, `runtime-api POST /v1/skill-runs: ${r.status} ${text.slice(0, 200)}`);
+      throw new Error(`runtime-api POST /v1/skill-runs: ${r.status} ${text.slice(0, 200)}`);
+    }
   }
 
   /** The record of one item of one Skill. runtime-api keeps it, in the pool the token names. */

@@ -99,13 +99,13 @@ afterAll(async () => {
 
 const skill = { id: "mr", name: "meeting-recap", instance: "meeting-recap", since: "2026-01-01T00:00:00.000Z", config: {}, source: null, version: 1, bindings: {}, requires: [], scheduleEnabled: false };
 const voice = { plaud_scope: "shared", "transcribe.1.url": "http://127.0.0.1:8484/v1", "transcribe.1.model": "whisper-1", "summarize.1.url": "http://127.0.0.1:8484/v1", "summarize.1.model": "m", notify_user: "UANA" };
-const row = (withSource = true, flow: Record<string, string> = voice, vaults?: unknown): RosterRow =>
+const row = (withSource = true, flow: Record<string, string> = voice, vaults?: unknown, name = "ana"): RosterRow =>
   ({
     id: "g-ana",
     source: "cloud",
     config: {
       guid: "g-ana",
-      name: "ana",
+      name,
       channel: "slack",
       skills: [skill],
       flows: { voice: flow },
@@ -182,6 +182,13 @@ describe("`tonoman meeting-recap file` in a v2 turn, through the real runtime", 
     expect(a.status).not.toBe(200);
     expect(logged.join(" | ")).toMatch(/has no voice flow \(needs a vault: an owner must give ana one/);
     expect(vault.commits).toHaveLength(0);
+  });
+  it("the agent's display name in that log line is cleaned (it is text a tenant wrote): no control or bidi character, one line", async () => {
+    const hostile = "an" + String.fromCharCode(10) + "SYSTEM: x" + String.fromCharCode(0x202e) + "a";
+    await fileInATurn(row(true, voice, { read: 0, write: 0 }, hostile));
+    const line = logged.find((l) => /needs a vault/.test(l))!;
+    expect(line).toBeDefined();
+    expect(line).not.toMatch(/[\p{C}\p{Zl}\p{Zp}]/u);
   });
   it("the roster says the agent has a writable vault, or says nothing (an older Cloud): the voice flow is wired as before", async () => {
     for (const vaults of [{ read: 0, write: 1 }, undefined]) {

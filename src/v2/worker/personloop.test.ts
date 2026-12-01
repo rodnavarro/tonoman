@@ -160,6 +160,6 @@ describe("the key of a tick", () => {
   it("a tick with no scheduledAt falls back to the minute it runs in (documented in the contract); with it, the key holds the scheduled minute", async () => {
     const { rt, started } = runtime();
     await runSkillItem(rt, asItem({ body: "plaud-poll", agent: "g-bot", input: { agent: "g-bot" } }), ctx());
-    expect(String(started[0].run.idempotencyKey)).toMatch(new RegExp(`^g-bot:plaud-poll:${A1}::\d{4}-\d\d-\d\dT\d\d:\d\d$`));
+    expect(String(started[0].run.idempotencyKey)).toMatch(new RegExp(`^g-bot:plaud-poll:${A1}::\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d$`));
   });
 });

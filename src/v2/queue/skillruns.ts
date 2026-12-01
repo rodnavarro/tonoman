@@ -68,7 +68,8 @@ export async function startSkillRun(db: Pool, s: SkillRunStart): Promise<boolean
         return false;
       }
     }
-    // (c) At most MAX_OPEN_RUNS runs of one skill of one agent that are not final.
+    // (c) At most MAX_OPEN_RUNS runs of one skill of one agent that are not final. The count and the insert are one step for one (pool, agent, skill): without the lock, 120 starts at once let 52 in.
+    await c.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`skillruns|${s.poolId}|${String(s.run.agent)}|${String(s.run.skill)}`]);
     const open = await c.query("SELECT count(*)::int AS n FROM work WHERE pool_id = $1 AND kind = 'skill_run' AND state IN ('queued','running') AND payload->>'agent' = $2 AND payload->>'skill' = $3", [s.poolId, s.run.agent, s.run.skill]);
     const capKey = `${s.poolId}:${s.run.agent}:${s.run.skill}`;
     if ((open.rows[0].n as number) >= MAX_OPEN_RUNS) {

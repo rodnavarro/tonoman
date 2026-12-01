@@ -165,6 +165,11 @@ export function vaultCounts(v: unknown): { read: number; write: number } | undef
   return c && typeof c === "object" && ok(c.read) && ok(c.write) ? { read: c.read, write: c.write } : undefined;
 }
 
+/** PURE: whether the voice flow must be left out up front because the agent has no vault it may write to. Only on v2 (`v2`), only when Cloud says so (`write` is 0: absent is unknown), and not for a per-person flow, whose recaps are filed into each person's own vault, which the agent's grants do not count. */
+export function voiceNeedsVault(v2: boolean, vaults: { write: number } | undefined, perPerson: boolean): boolean {
+  return v2 && !perPerson && vaults?.write === 0;
+}
+
 export function agentConfigFromRegistry(a: RegistryAgent, r: { botToken: string; appToken: string; identityFile?: string }): AgentConfig {
   const localName = agentLocalName(a);
   const teams = a.channel === "teams";

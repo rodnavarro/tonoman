@@ -128,8 +128,7 @@ describe("(c) under a race", () => {
 
 describe("the lookups have indexes (migration 0017)", () => {
   it("the idempotency key and the open-run count each have a partial index on skill runs", async () => {
-    const idx = (await t.pool.query("SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'work'")).rows.map((r) => r.indexdef as string).join("
-");
+    const idx = (await t.pool.query("SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'work'")).rows.map((r) => r.indexdef as string).join(" ");
     expect(idx).toMatch(/idempotencyKey/);
     expect(idx).toMatch(/'agent'.*'skill'|agent.*skill/s);
   });

@@ -8,6 +8,7 @@ import fixture from "./fixtures/cloud-agent-row.json";
 import type { Envelope } from "../../core/contracts";
 import { wire } from "../../worker/worker";
 import { configFromRoster } from "./runtime";
+import { voiceNeedsVault } from "../../core/controlplane";
 import { canTakeTurns } from "./rosterrow";
 import { runTurnItem, type TurnRuntime } from "./turns";
 import type { WorkItem } from "./client";
@@ -160,4 +161,20 @@ describe("the vault counts of an agent (the roster's `vaults`, Cloud #496)", () 
       expect(withVaults(bad).vaults).toBeUndefined();
     },
   );
+});
+
+describe("voiceNeedsVault: when the voice flow is left out up front", () => {
+  it("v2, Cloud says the agent may write nowhere, a shared flow: yes", () => {
+    expect(voiceNeedsVault(true, { write: 0 }, false)).toBe(true);
+  });
+  it("v1 never stops on the count (it files with git or its brain store)", () => {
+    expect(voiceNeedsVault(false, { write: 0 }, false)).toBe(false);
+  });
+  it("a count above 0, or no count (an older Cloud), does not stop it", () => {
+    expect(voiceNeedsVault(true, { write: 1 }, false)).toBe(false);
+    expect(voiceNeedsVault(true, undefined, false)).toBe(false);
+  });
+  it("a per-person flow is not stopped by the AGENT's grants: each person's recap goes into their own vault", () => {
+    expect(voiceNeedsVault(true, { write: 0 }, true)).toBe(false);
+  });
 });

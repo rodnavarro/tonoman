@@ -5,7 +5,7 @@
 //   - A body that starts the run of one item (`env.startRun`) makes a new item, `run-skill`, through
 //     runtime-api. A run whose workflow id is still queued or running is "already started", as in v1.
 import { runSkillBody, plaudPollBody, dropsPollBody, skillsTickBody, agendaTickBody, type SkillEnv } from "../../worker/skillbody";
-import { AlreadyStarted, type WorkItem, type WorkResult } from "./client";
+import { AlreadyStarted, SkillRunRefusedError, type WorkItem, type WorkResult } from "./client";
 import { withHarnessEnv } from "../../harness/turnharnessenv";
 import { withPlaudAccount, type PlaudOverlay } from "../../worker/voiceoverlay";
 import { turnTokenEnv } from "./harnessenv";
@@ -143,22 +143,28 @@ function isPersonRun(p: { input?: Record<string, unknown>; workflowId?: unknown 
 }
 
 /** Starts the poll of each person of a per-person agent. Undefined when the agent is not one. A run that is still open is left alone (and said). */
-async function fanOut(rt: SkillRuntime, agent: string, input: Record<string, unknown>, parent: string, tick: string): Promise<{ started: string[]; alreadyRunning: string[]; skipped: { accountId: string; why: string }[] } | undefined> {
+async function fanOut(rt: SkillRuntime, agent: string, input: Record<string, unknown>, parent: string, tick: string): Promise<{ started: string[]; alreadyRunning: string[]; skipped: { accountId: string; why: string }[]; refused: { person: string; why: string }[] } | undefined> {
   const plan = await rt.personPolls?.(agent, input);
   if (!plan) return undefined;
   const started: string[] = [];
   const alreadyRunning: string[] = [];
+  const refused: { person: string; why: string }[] = [];
   for (const r of plan.runs) {
     try {
       // The key is (agent, skill, person, copy, tick): the same tick never starts the same person twice, whatever the state of the first run.
       await rt.startSkillRun(r.workflowId, { ...r.run, idempotencyKey: `${agent}:plaud-poll:${String(r.run.user)}:${String(r.run.copy ?? "")}:${tick}` }, parent);
       started.push(String(r.run.user));
     } catch (e) {
-      if (!(e instanceof AlreadyStarted)) throw e;
-      alreadyRunning.push(String(r.run.user));
+      if (e instanceof AlreadyStarted) {
+        alreadyRunning.push(String(r.run.user));
+        continue;
+      }
+      // One person's start that is refused (a guard, or an error) must not stop the others, nor the agenda of the same tick. Only the code is kept: never the message.
+      refused.push({ person: String(r.run.user), why: e instanceof SkillRunRefusedError && e.code ? e.code : "start_failed" });
     }
   }
-  return { started, alreadyRunning, skipped: plan.skipped };
+  if (refused.length) console.log(`skills: ${agent} — ${refused.length} person poll(s) not started (${[...new Set(refused.map((x) => x.why))].join(", ")})`);
+  return { started, alreadyRunning, skipped: plan.skipped, refused };
 }
 
 function agentOf(p: { body?: string }, inp: { agent?: unknown }): string {

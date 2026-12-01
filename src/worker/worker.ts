@@ -59,6 +59,8 @@ import * as gate from "./authgate";
 import { admit, type AdmitDeps } from "./admit";
 import { scheduleSpecs, factsFor, type SkillsPlan, type DropsPlan } from "./schedulespec";
 import { threadModels, perAgentConversation } from "./threadmodels";
+import { voiceNeedsVault } from "../core/controlplane";
+import { cleanText } from "../cleantext";
 import * as secondbrain from "./secondbrain";
 import { brainCredential, makesBrains, type LegacySource } from "../brains/credential";
 import { createStore, type BrainStore, type BrainRef } from "../brains/store";
@@ -1394,8 +1396,8 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
     // v1 files into the agent's second-brain checkout, so it needs a source. On v2 Tonoman Cloud serves the vault (recapvault.ts): the recap is filed there, so no second-brain source is needed.
     const needsSource = !ctx.recapVault;
     // v2: Cloud says how many vaults the agent is granted. None it may write: say so up front. An older Cloud sends no count (unknown): the flow is wired, and a missing vault is found at the filing.
-    if (ctx.recapVault && transcribe.length > 0 && a.cfg.vaults?.write === 0) {
-      console.log(`worker: ${name} has no voice flow (needs a vault: an owner must give ${a.cfg.displayName || name} one that it may write to)`);
+    if (transcribe.length > 0 && voiceNeedsVault(!!ctx.recapVault, a.cfg.vaults, flowcfg.plaudPerPerson(rows))) {
+      console.log(`worker: ${name} has no voice flow (needs a vault: an owner must give ${cleanText(a.cfg.displayName) || name} one that it may write to)`);
       return;
     }
     if (transcribe.length === 0 || (!src && needsSource)) {
