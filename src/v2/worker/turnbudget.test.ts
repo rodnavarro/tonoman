@@ -21,7 +21,7 @@ async function failWith(message: string) {
   const r = await runTurnItem(rt, item, { signal: new AbortController().signal, postEvents: async (b) => void events.push(...b) });
   return { r, notices, events };
 }
-const errorEvent = (events: PostedEvent[]) => events.find((e) => e.type === "error") as unknown as { data?: { message?: string }; message?: string } | undefined;
+const errorEvent = (events: PostedEvent[]) => events.find((e) => e.kind === "error");
 
 describe("a turn refused for its budget", () => {
   it("the person gets the gateway's sentence with a warning sign, and the Hub trace gets the same sentence (as Claude Code prints it, and with the JSON body behind it)", async () => {
@@ -30,8 +30,7 @@ describe("a turn refused for its budget", () => {
       expect(r.state).toBe("failed");
       expect(notices.map((n) => n.text)).toEqual([`⚠️ ${SENTENCE}`]);
       const e = errorEvent(events);
-      expect(JSON.stringify(e)).toContain(SENTENCE);
-      expect(JSON.stringify(e)).not.toContain("API Error");
+      expect(e?.body.message).toBe(SENTENCE);
     }
   });
   it("any other failure is told as before", async () => {
