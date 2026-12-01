@@ -67,7 +67,10 @@ beforeAll(async () => {
     }
     const m = /^\/v1\/turn\/connections\/plaud\/([a-z0-9]+)\/access-token$/.exec(req.url ?? "");
     if (m && access[m[1]!]) return res.end(JSON.stringify({ accessToken: access[m[1]!], expiresAt: null }));
-    res.writeHead(404);
+    // The vault the recaps are filed in (the poll asks it which recordings are not filed yet): one empty vault the person may write.
+    if (req.url === "/v1/turn/vaults") return res.end(JSON.stringify({ vaults: [{ id: "v1", name: "Own", kind: "personal", mode: "write", own: true, state: "active" }] }));
+    if (req.url === "/v1/turn/vaults/v1/files") return res.end(JSON.stringify({ revision: "h0", files: [] }));
+    res.statusCode = 404;
     res.end("{}");
   });
   await new Promise<void>((r) => cloud.listen(0, "127.0.0.1", r));
@@ -171,7 +174,8 @@ describe("the poll reads its login from Tonoman Cloud", () => {
     expect(started).toHaveLength(1);
     expect(started[0].run).toMatchObject({ agent: "g-per", user: ACCT1, notify: "U1", title: "Weekly sync (fake)" });
     expect(cloudSeen.every((c) => c.user === ACCT1)).toBe(true); // always asked as that person
-    expect(cloudSeen.map((c) => c.method + " " + c.url)).toEqual(["GET /v1/turn/connections?kind=plaud", "POST /v1/turn/connections/plaud/a1/access-token"]);
+    // the login, then the vault that says which recordings are already filed (all as that person)
+    expect(cloudSeen.map((c) => c.method + " " + c.url)).toEqual(["GET /v1/turn/connections?kind=plaud", "POST /v1/turn/connections/plaud/a1/access-token", "GET /v1/turn/vaults", "GET /v1/turn/vaults/v1/files"]);
   });
   it("per person: a person whose login Cloud does not have fails the item in plain words, and reads nothing", async () => {
     const { result, started } = await poll(row("g-per2", "per_person", [conn(ACCT2, "per_person")]), { user: ACCT2 }, { person: ACCT2, notify: "U2" });
