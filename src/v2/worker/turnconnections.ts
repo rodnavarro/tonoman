@@ -5,10 +5,12 @@ import type { CalendarFeed } from "../../worker/calendar";
 import * as googlecal from "../../worker/googlecal";
 import type { CalendarChoice, PlaudLogin } from "../../worker/localtools";
 import type { PlaudCreds } from "../../worker/recap";
-import type { createConnections } from "./connections";
+import { withoutRefresh, type createConnections } from "./connections";
 
 type Conns = ReturnType<typeof createConnections>;
 const ICS_PREFIX = "turn-ics:";
+/** The words `pickLogin` reads as the person's own login. */
+const RESERVED = new Set(["mine", "my own", "my plaud", "own"]);
 
 export function createTurnConnections(o: {
   connections: Conns;
@@ -29,7 +31,7 @@ export function createTurnConnections(o: {
       for (const c of (await o.connections.list(token, "plaud")).filter((x) => x.status === "connected")) {
         if (c.scope === "mine") {
           if (speaker !== "-") out.push({ label: "mine", user: speaker, own: true });
-        } else out.push({ label: c.label });
+        } else if (!RESERVED.has(c.label.trim().toLowerCase())) out.push({ label: c.label }); // a shared login called "mine" would be taken for the person's own: it is not offered
       }
       return out;
     },
@@ -54,7 +56,7 @@ export function createTurnConnections(o: {
       }
       if (!got) return undefined;
       // The old captured bearer keeps its stored JSON (the bearer and the app headers); an OAuth login is the access token, which Cloud keeps fresh.
-      if (got.token && typeof got.token.authorization === "string") return { tokenJson: JSON.stringify(got.token) };
+      if (got.token && typeof got.token.authorization === "string") return { tokenJson: JSON.stringify(withoutRefresh(got.token)) };
       return { tokenJson: "", cliAgent: agent, accessToken: got.accessToken };
     },
 

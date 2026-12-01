@@ -83,6 +83,30 @@ describe("which Plaud logins a person has", () => {
   });
 });
 
+describe("what is never kept or taken for another thing", () => {
+  it("a captured bearer's stored JSON holds no key that looks like a refresh token, whatever its spelling", async () => {
+    const stored = { authorization: "bearer X", refresh_token: "R1", refreshToken: "R2", "Refresh-Token": "R3", "x-device-id": "d1" };
+    const f = fake({ list: { plaud: logins }, tokens: { "plaud/u-team": { accessToken: "X", expiresAt: null, token: stored } } });
+    const c = createTurnConnections({ connections: f.conns, turnToken: () => TT });
+    const creds = await c.plaudCreds("ana", { label: "Team Plaud", secretRef: "r" });
+    expect(creds).toEqual({ tokenJson: JSON.stringify({ authorization: "bearer X", "x-device-id": "d1" }) });
+    expect(JSON.stringify(creds)).not.toMatch(/R1|R2|R3/);
+  });
+  it("a shared login that someone labelled \"Mine\" is never the person's own: it is not offered, and `mine` does not reach it", async () => {
+    const shared = [{ kind: "plaud", alias: "u-x", label: "Mine", scope: "shared" as const, status: "connected" }];
+    const f = fake({ list: { plaud: shared }, tokens: { "plaud/u-x": { accessToken: "T", expiresAt: null } } });
+    const c = createTurnConnections({ connections: f.conns, turnToken: () => TT });
+    expect(await c.plaudLogins("UANA")).toEqual([]);
+    expect(await c.plaudCreds("ana", { label: "mine", user: "UANA" })).toBeUndefined();
+    expect(await c.plaudCreds("ana", { label: "Mine", secretRef: "r" })).toBeUndefined();
+    expect(f.asked.some((a) => a.startsWith("token"))).toBe(false);
+    for (const word of ["my own", "My Plaud", "own"]) {
+      const g = fake({ list: { plaud: [{ ...shared[0], label: word }] } });
+      expect(await createTurnConnections({ connections: g.conns, turnToken: () => TT }).plaudLogins("UANA"), word).toEqual([]);
+    }
+  });
+});
+
 describe("calendars", () => {
   const choices: CalendarChoice[] = [
     { label: "Work", kind: "google", alias: "g1" },

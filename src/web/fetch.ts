@@ -38,6 +38,7 @@ export function publicAddress(ip: string): boolean {
     // `[::ffff:10.0.0.1]` in a URL as `::ffff:a00:1`, so the words are read, never the spelling.
     if (zero(5) && w[5] === 0xffff) return publicAddress(v4()); // mapped ::ffff:0:0/96
     if (zero(6)) return publicAddress(v4()); // compatible ::/96 (deprecated)
+    if (zero(4) && w[4] === 0xffff && w[5] === 0) return publicAddress(v4()); // SIIT ::ffff:0:0:0/96 (IPv4-translated): as public as the IPv4 address in it
     if (w[0] === 0x64 && w[1] === 0xff9b) return false; // NAT64 64:ff9b::/96 — reaches any IPv4
     if (w[0] === 0x2002) return false; // 6to4 2002::/16 — carries an IPv4
     if (w[0] === 0x2001 && w[1] === 0) return false; // Teredo 2001::/32 — carries an IPv4
