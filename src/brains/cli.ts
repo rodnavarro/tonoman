@@ -6,6 +6,9 @@
 // the turn's shell. Who it acts for is the turn's token in its environment, checked by the broker on
 // every call (CLI-ACTS-AS-SPEAKER); a token whose turn has ended is refused (CLI-DIES-WITH-TURN).
 
+import { promises as fs } from "node:fs";
+import * as path from "node:path";
+
 /** What the agent's context says about `tonoman`: one paragraph, however many commands there are
  *  (CLI-SMALL-CONTEXT). */
 export const CLI_NOTE = [
@@ -401,3 +404,18 @@ async function cloudVault(cmd, body) {
   out(text);
 })();
 `;
+
+/** Writes the `tonoman` command into `tools`: the CLI script (the text of `cliSource`, the one source) and `bin/tonoman`, a folder that holds that wrapper and nothing else, which
+ *  runs the script with an absolute `node` (so nothing else need be reachable). The broker (v1) and the v2 worker both call it. With `shared`, the folders are made readable and
+ *  runnable by every user, and the files are the owner's to write only: a turn's own Linux user can run `tonoman`, not replace it. Returns the folder to put on a turn's PATH. */
+export async function installCli(tools: string, node: string, shared: boolean): Promise<{ binDir: string; cliPath: string }> {
+  const binDir = path.join(tools, "bin");
+  const cliPath = path.join(tools, "tonoman-cli.cjs");
+  await fs.mkdir(binDir, { recursive: true });
+  await fs.writeFile(cliPath, cliSource, { mode: 0o644 });
+  if (shared) for (const p of [binDir, cliPath]) await fs.chmod(p, p === binDir ? 0o755 : 0o644);
+  await fs.writeFile(path.join(binDir, "tonoman"), `#!/bin/sh
+exec ${JSON.stringify(node)} ${JSON.stringify(cliPath)} "$@"
+`, { mode: 0o755 });
+  return { binDir, cliPath };
+}

@@ -419,6 +419,14 @@ A budget limits what an agent, and each person of an agent, may use through the 
 - **Why 402:** tested with Claude Code 2.1.332 in Bedrock mode against a fake gateway that answered each status with that body. 402: it fails after 1 s and prints `API Error: 402 <the message>`. 403, 429 and 529: Claude Code retries with growing waits (1, 1, 2, 5, 10, 20, 38 s and more), and had printed nothing after 170 s, so a turn would hang for minutes. Use another status only if you accept that.
 - **Soft:** the amount spent is the sum of the rows written when calls ended, and a sum is used again for up to 5 seconds. Calls that run at the same time can pass a limit together, by the cost of those calls. A failure of the lookup lets the call through. The prices of `TONOMAN_PRICES` (and their uncertainty, see "Usage of a model call") decide what a dollar budget means.
 
+## The tonoman command in a turn
+
+A turn, and a skill run, that has a turn token in its harness environment (`TONOMAN_API_URL` and `TONOMAN_TOKEN`, see "The turn token") gets the `tonoman` command (`src/v2/worker/turncli.ts`). The v1 brain broker is not used.
+- **What it is.** The worker writes the CLI once (the text of `cliSource` in `src/brains/cli.ts`, the one source, also used by the v1 broker) and a folder `bin/` that holds one file, the `tonoman` wrapper, which runs it with the worker's own `node`. The folder is `$TONOMAN_TOOLS_DIR` (default `/srv/tonoman/tools`) when turn users are on, otherwise `_cli` under the state root. The image needs no extra file.
+- **What the turn gets.** `cli = { binDir, env }`, where `env` is exactly `TONOMAN_API_URL` and `TONOMAN_TOKEN`, checked by the same rule as the harness environment. Not the gateway token, no cloud key, no AWS name, nothing of the broker.
+- **The shell.** With a `cli`, Claude Code opens Bash for `tonoman` alone: `--allowedTools Bash(tonoman:*)` with the default permission mode, as in v1 (`CLI-ONLY-THIS-COMMAND`). An agent set to a full shell keeps its full shell. With no turn token (or one that does not pass the check) the shell stays closed, as before. A run with no tools (a job, an `infer` step) never gets the command. Each run logs one line, `turn: shell tonoman|full|closed|own list|none`.
+- **What it can do.** Only what the turn token allows in Tonoman Cloud's API (see "The turn token"). If the command cannot be written, the run ends with `the tonoman command could not be installed for this turn` (no path, no token).
+
 ## Codex and the Bedrock route (checked 2026-11-30)
 
 **Codex cannot use the Bedrock route of the gateway as it is.** Checked with Codex CLI 0.172.0 against a fake server that logged each request, with a provider whose `base_url` was `<gateway>/v1/llm/bedrock`:

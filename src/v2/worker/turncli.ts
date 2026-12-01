@@ -1,0 +1,42 @@
+// The `tonoman` command of a v2 turn, made from the turn token alone (docs/v2/contract.md, "The tonoman command in a turn").
+//
+// In v1 only the brain broker made a turn's `cli` (the folder with `tonoman` on its PATH), and a v2 worker has no broker. A v2 turn had Bash shut and no `tonoman`. Now a run
+// of a turn that has a turn token in its harness environment gets `cli = { binDir, env: { TONOMAN_API_URL, TONOMAN_TOKEN } }`: nothing else (no gateway token, no cloud key, no AWS
+// name, nothing of the broker). The harness then opens its shell for `tonoman` alone (`Bash(tonoman:*)`, see `shellOf`); without a token the shell stays shut.
+import type { TurnEvent, TurnRequest } from "../../core/contracts";
+import { installCli } from "../../brains/cli";
+import { currentHarnessEnv } from "../../harness/turnharnessenv";
+import { turnTokenEnv } from "./harnessenv";
+
+/** PURE: the two variables the turn token gives, checked (the same rule that checks them for the harness environment); undefined when there is no valid pair. */
+export function turnCliEnv(harnessEnv: Record<string, string> | undefined): Record<string, string> | undefined {
+  const env = turnTokenEnv({ turnToken: harnessEnv?.TONOMAN_TOKEN, cloudApiUrl: harnessEnv?.TONOMAN_API_URL });
+  return Object.keys(env).length ? env : undefined;
+}
+
+/** Installs the command once (the first call), in `dir`, and gives the folder for a PATH. Readable and runnable by every user, writable by the worker only. */
+export function createTurnCli(dir: string, node: string = process.execPath): () => Promise<string> {
+  let installed: Promise<string> | undefined;
+  return () => (installed ??= installCli(dir, node, true).then((r) => r.binDir, (e) => ((installed = undefined), Promise.reject(e))));
+}
+
+/** Wraps the `run` of an agent: a run that is not a run with no tools (lean, mcpOnly), has no `cli` yet, and has a turn token in the harness environment gets the command. */
+export function cliRun<A extends unknown[]>(
+  run: (req: TurnRequest, ...rest: A) => AsyncIterable<TurnEvent>,
+  install: () => Promise<string>,
+): (req: TurnRequest, ...rest: A) => AsyncIterable<TurnEvent> {
+  return async function* (req, ...rest) {
+    const env = req.lean || req.mcpOnly || req.cli ? undefined : turnCliEnv(currentHarnessEnv());
+    if (env) {
+      let binDir: string;
+      try {
+        binDir = await install();
+      } catch {
+        // No path, no token and no error text of the file system in the message.
+        throw new Error("the tonoman command could not be installed for this turn");
+      }
+      req = { ...req, cli: { binDir, env } };
+    }
+    yield* run(req, ...rest);
+  };
+}
