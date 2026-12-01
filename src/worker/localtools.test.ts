@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { FAILURE_SENTENCE, ToolFailure, type FailureClass } from "../toolfailure";
+import { PROBES } from "../safereason.probes";
 import { calendarChoices, checkRecap, recapFromText, localTools, localToolsOf, pickCalendars, pickLogin, plaudLogins, skillsNote } from "./localtools";
 import { recapJobPrompt, recapNudge } from "../skills/voice/plaud-and-calendar-meetings/prompt";
 import type { AgentConfig } from "../config";
@@ -128,6 +130,34 @@ describe("the tools, answered", () => {
     const f = await call("g-1", "UANA", "meeting-recap", "file", { id: "R-1", recap: JSON.stringify({ summary: "They set the date.", highlights: ["May 4"], decisions: [], followups: [], meeting: "Launch sync" }) });
     expect(f).toMatchObject({ status: 200, text: expect.stringContaining("Meetings/2026-10-06-1000-launch-sync.md") });
     expect(calls.transcribed).toBe(1);
+  });
+
+  it("a filing that fails says a fixed sentence for the CLASS of the failure, is not closed as done, and what the log holds is the class, the name and a scrubbed text: nothing of any leak probe is in the reply or the log", async () => {
+    const NL = String.fromCharCode(10);
+    const cases: [string, Error, FailureClass][] = [
+      ["a refused push", new ToolFailure("write_refused", "git push failed"), "write_refused"],
+      ["an unreachable host", Object.assign(new Error("connect ECONNREFUSED 10.1.2.3:5432"), { code: "ECONNREFUSED" }), "vault_unreachable"],
+      ["any other error", new Error("boom"), "internal"],
+      ...PROBES.map(([what, text]): [string, Error, FailureClass] => [what, new Error(text), "internal"]),
+    ];
+    for (const [what, error, cls] of cases) {
+      const logged: string[] = [];
+      const spy = vi.spyOn(console, "log").mockImplementation((...a) => void logged.push(a.join(" ")));
+      try {
+        const { call, calls } = made({ publish: async () => { throw error; } });
+        const f = await call("g-1", "UANA", "meeting-recap", "file", { id: "R-1", recap: { summary: "x", highlights: [], decisions: [], followups: [], meeting: "" } });
+        expect(f.status, what).toBe(502);
+        expect(f.text, what).toBe(`Nothing was filed. ${FAILURE_SENTENCE[cls]}`);
+        expect(calls.closed, what).toHaveLength(0);
+        const log = logged.join(NL);
+        expect(log, what).toContain(`meeting-recap file failed: class=${cls} name=`);
+        expect(log, what).toContain("[sensitive-local]");
+        const probe = PROBES.find((x) => x[0] === what);
+        if (probe) expect(f.text + NL + log, what).not.toContain(probe[2]);
+      } finally {
+        spy.mockRestore();
+      }
+    }
   });
 
   it("RECAP-JOB-POST-HOOK filing closes the job's run as done, for the copy that asked", async () => {

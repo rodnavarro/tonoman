@@ -8,6 +8,8 @@
 // from the work item. The server listens on 127.0.0.1 only. It holds no credential: a tool reaches Tonoman Cloud with the turn token the call carried (`currentTurnToken`).
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as http from "node:http";
+import { scrubbedText } from "../../safereason";
+import { classOf, FAILURE_SENTENCE } from "../../toolfailure";
 import type { AddressInfo } from "node:net";
 
 const MAX_BODY = 1_000_000;
@@ -59,6 +61,23 @@ export async function startLocalTools(o: { call: Call; now?: () => number; bodyT
   const running = new Map<string, number>();
   let hostOk = new Set<string>();
   const grants = new Map<string, { agent: string; user: string; exp: number; groups: Set<string>; refs: number; api?: string; files: string[] }>();
+  // The same failure again and again in one turn is told once more with a stop: the agent says it could not be done instead of paying for more tries.
+  // Per turn token. After three identical failures of a tool in a row, the tool is NOT run again in that turn: the answer is a fixed "stopped" text.
+  const streaks = new Map<string, { tool: string; key: string; n: number }>();
+  const MAX_SAME_FAILURE = 3;
+  const STOPPED = "Stopped: this tool failed three times in a row with the same answer, so it is not run again in this turn. Tell the person it could not be done. Do not say it was done.";
+  const stopped = (bearer: string, tool: string): boolean => {
+    const s = streaks.get(bearer);
+    return !!s && s.tool === tool && s.n >= MAX_SAME_FAILURE;
+  };
+  const withStop = (bearer: string, tool: string, status: number, text: string): string => {
+    if (status < 500) return (streaks.delete(bearer), text);
+    const key = `${tool}|${status}|${text}`;
+    const s = streaks.get(bearer);
+    const n = s && s.key === key ? s.n + 1 : 1;
+    streaks.set(bearer, { tool, key, n });
+    return text;
+  };
   const answer = (res: http.ServerResponse, status: number, text: string) => {
     res.writeHead(status, { "content-type": "text/plain; charset=utf-8" });
     res.end(text);
@@ -85,6 +104,7 @@ export async function startLocalTools(o: { call: Call; now?: () => number; bodyT
       if (n > 0) running.set(bearer, n);
       else running.delete(bearer);
     });
+    if (stopped(bearer, `${group}/${command}`)) return answer(res, 500, STOPPED);
     const chunks: Buffer[] = [];
     let n = 0;
     let over = false;
@@ -111,8 +131,13 @@ export async function startLocalTools(o: { call: Call; now?: () => number; bodyT
       if (!body || typeof body !== "object" || Array.isArray(body)) return answer(res, 400, "The request is not a JSON object.");
       turn
         .run({ token: bearer, api: g.api, files: g.files }, () => o.call(g.agent, g.user, group, command, body as Record<string, unknown>))
-        .then((r) => answer(res, r.status, r.text))
-        .catch(() => answer(res, 500, "The tool failed. Nothing was changed by this answer."));
+        .then((r) => answer(res, r.status, withStop(bearer, `${group}/${command}`, r.status, r.text)))
+        .catch((e) => {
+          // The agent gets the fixed sentence of the failure's class. The worker's log has the class and the name; the scrubbed text is marked sensitive-local.
+          const cls = classOf(e);
+          console.log(`worker: tool ${group} ${command} failed: class=${cls} name=${e instanceof Error ? e.name : "?"} [sensitive-local] ${scrubbedText(e)}`);
+          answer(res, 500, withStop(bearer, `${group}/${command}`, 500, `The tool failed. ${FAILURE_SENTENCE[cls]} Nothing was changed by this answer.`));
+        });
     });
     req.on("error", () => res.destroy());
   });
@@ -140,7 +165,7 @@ export async function startLocalTools(o: { call: Call; now?: () => number; bodyT
         if (released) return;
         released = true;
         const g = grants.get(token);
-        if (g && --g.refs <= 0) grants.delete(token);
+        if (g && --g.refs <= 0) (grants.delete(token), streaks.delete(token));
       };
     },
     async close() {

@@ -1,16 +1,19 @@
 // The worker's loopback server for the tools of a turn (docs/v2/contract.md, "Tools of a turn": `tonoman plaud`, `calendar`, `meeting-recap`). The `tonoman` command of a v2 turn
 // sends the turn token to it. The worker cannot check a turn token's signature (it has no key), so a token works only while a run that holds it has been granted here.
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import * as http from "node:http";
 import * as net from "node:net";
 import * as os from "node:os";
 import type { AddressInfo } from "node:net";
+import { FAILURE_SENTENCE, ToolFailure, type FailureClass } from "../../toolfailure";
+import { PROBES } from "../../safereason.probes";
 import { startLocalTools, currentTurnToken, currentTurnApi, currentTurnFiles, claimsOf, type LocalTools } from "./toolserver";
 
 const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
 const token = (c: Partial<{ agent: string; user: string; exp: number; turn: string }> = {}) =>
   `tt1.${b64({ v: 1, pool: "p1", agent: "g-ana", user: "UANA", turn: "w1", iat: 1, exp: Math.floor(Date.now() / 1000) + 600, ...c })}.c2ln`;
 
+const NL = String.fromCharCode(10);
 let tools: LocalTools | undefined;
 afterEach(async () => {
   await tools?.close();
@@ -173,6 +176,86 @@ describe("the loopback server of the tools of a turn", () => {
     expect(r.status).toBe(500);
     expect(r.text).not.toMatch(/LEAK|secret/);
     expect(r.text).not.toContain(tk);
+  });
+  it("a tool that throws: the agent hears the fixed sentence of the failure's CLASS (by the error's class, code or name, never its text), the log has the class, the name and a scrubbed text marked sensitive-local", async () => {
+    const cases: [string, () => Error, FailureClass][] = [
+      ["its own class", () => new ToolFailure("write_refused", "secret-repo.git said no"), "write_refused"],
+      ["a conflict", () => new ToolFailure("conflict", "x"), "conflict"],
+      ["too large", () => new ToolFailure("too_large", "x"), "too_large"],
+      ["not connected", () => new ToolFailure("not_connected", "x"), "not_connected"],
+      ["a refused connection (code)", () => Object.assign(new Error("connect ECONNREFUSED 10.9.9.9:5432"), { code: "ECONNREFUSED" }), "vault_unreachable"],
+      ["a fetch error with the code in its cause", () => Object.assign(new Error("fetch failed"), { cause: { code: "ENOTFOUND" } }), "vault_unreachable"],
+      ["a permission error (code)", () => Object.assign(new Error("x"), { code: "EACCES" }), "write_refused"],
+      ["a timeout (name)", () => Object.assign(new Error("x"), { name: "TimeoutError" }), "vault_unreachable"],
+      ["any other error, even one whose text says 'not connected'", () => new Error("this agent has no connected account"), "internal"],
+    ];
+    for (const [what, make, cls] of cases) {
+      const logged: string[] = [];
+      const spy = vi.spyOn(console, "log").mockImplementation((...a) => void logged.push(a.join(" ")));
+      try {
+        tools = await startLocalTools({ call: async () => { throw make(); } });
+        const tk = token();
+        tools.grant(tk, ["plaud"]);
+        const r = await post(tools.url, "/tool/plaud/list", { token: tk });
+        expect(r.status, what).toBe(500);
+        expect(r.text, what).toBe(`The tool failed. ${FAILURE_SENTENCE[cls]} Nothing was changed by this answer.`);
+        expect(logged.join(NL), what).toContain(`worker: tool plaud list failed: class=${cls} name=`);
+        expect(logged.join(NL), what).toContain("[sensitive-local]");
+      } finally {
+        spy.mockRestore();
+        await tools?.close();
+        tools = undefined;
+      }
+    }
+  });
+  it("each leak probe, through the whole path: nothing of it is in the reply or in the log", async () => {
+    for (const [what, text, secret] of PROBES) {
+      const logged: string[] = [];
+      const spy = vi.spyOn(console, "log").mockImplementation((...a) => void logged.push(a.join(" ")));
+      try {
+        tools = await startLocalTools({ call: async () => { throw new Error(text); } });
+        const tk = token();
+        tools.grant(tk, ["plaud"]);
+        const r = await post(tools.url, "/tool/plaud/list", { token: tk });
+        expect(r.text + NL + logged.join(NL), what).not.toContain(secret);
+      } finally {
+        spy.mockRestore();
+        await tools?.close();
+        tools = undefined;
+      }
+    }
+  });
+  it("the same failure three times in a row stops the tool in that turn: the fourth call is answered without running it; another answer or a success starts the count again; another turn is not affected", async () => {
+    let mode = "boom";
+    let ran = 0;
+    tools = await startLocalTools({ call: async () => (ran++, mode === "boom" ? { status: 502, text: "Nothing was filed. x" } : mode === "ok" ? { status: 200, text: "ok" } : { status: 502, text: "Nothing was filed. other" }) });
+    const a = token({ turn: "wa" });
+    const b = token({ turn: "wb", user: "UBEN" });
+    tools.grant(a, ["plaud"]);
+    tools.grant(b, ["plaud"]);
+    const go = (tk: string, cmd = "list") => post(tools!.url, `/tool/plaud/${cmd}`, { token: tk });
+    for (let i = 0; i < 3; i++) expect((await go(a)).text).toBe("Nothing was filed. x");
+    expect(ran).toBe(3);
+    const fourth = await go(a);
+    expect(fourth.text).toMatch(/^Stopped: /);
+    expect(ran).toBe(3); // not run
+    expect((await go(a)).text).toMatch(/^Stopped: /);
+    expect(ran).toBe(3);
+    expect((await go(b)).text).toBe("Nothing was filed. x"); // the other turn's token has its own count
+    expect(ran).toBe(4);
+    expect((await go(a, "other")).text).toBe("Nothing was filed. x"); // a different tool is not stopped
+    mode = "other";
+    expect((await go(b)).text).toBe("Nothing was filed. other"); // another answer: b starts again
+    mode = "boom";
+    await go(b);
+    await go(b); // two in a row
+    mode = "ok";
+    expect((await go(b)).text).toBe("ok");
+    mode = "boom";
+    await go(b);
+    await go(b);
+    expect((await go(b)).text).toBe("Nothing was filed. x"); // the success started the count again: this is the third, still run
+    expect((await go(b)).text).toMatch(/^Stopped: /);
   });
   const elsewhere = Object.values(os.networkInterfaces()).flat().find((i) => i && i.family === "IPv4" && !i.internal)?.address;
   it.skipIf(!elsewhere)("is not reachable on any other address of this machine (it listens on 127.0.0.1 only)", async () => {

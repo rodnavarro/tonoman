@@ -86,7 +86,7 @@ import { parseRef, readMountedSecret, registrySecretPath } from "../core/secretr
 import { harnessForProvider, providerAccountLabel, providerLabel, type HarnessKind, type InferenceProvider } from "../harness";
 import { accountsFromUsers, accountsOf, makeActivities, type TurnRunReq, type VoiceAccount, type VoiceConfig, type TurnBrains } from "./activities";
 import { publishRecap, startCapabilityPlane, type CapabilityPlane } from "./capability-plane";
-import { overlayVoice } from "./voiceoverlay";
+import { overlayCreds, overlayVoice } from "./voiceoverlay";
 import { calendarChoices, copyFloor, dueCopies, localTools, localToolsOf, skillsNote, type CalendarChoice, type PlaudLogin } from "./localtools";
 import { recapJobPrompt, recapNudge } from "../skills/voice/plaud-and-calendar-meetings/prompt";
 import { agendaFacts, describeFacts, localParts, localTimeOn } from "../skills/calendar/agenda-brief/facts";
@@ -1935,11 +1935,14 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       // What the recording is, from Plaud itself — an on-demand run knows only its id.
       let rec: recapFloor.Recording | undefined;
       try {
-        const creds = sharedBound?.secret_ref
-          ? await plaudCredsOf(sharedBound.secret_ref, name, a?.cfg.guid)
-          : j.user
-            ? v?.accounts?.find((x) => x.user === j.user)?.creds
-            : v?.creds;
+        // On v2 the item has its own login from Tonoman Cloud (the overlay); the worker's files hold none.
+        const creds = await overlayCreds(async () =>
+          sharedBound?.secret_ref
+            ? await plaudCredsOf(sharedBound.secret_ref, name, a?.cfg.guid)
+            : j.user
+              ? v?.accounts?.find((x) => x.user === j.user)?.creds
+              : v?.creds,
+        );
         if (creds) rec = (await recapFloor.listRecordings(creds, 50)).find((r) => r.id === j.recordingId);
       } catch (e) {
         console.log(`worker: ${name} recap prompt — could not read the recording's details: ${(e as Error).message}`);
