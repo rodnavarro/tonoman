@@ -65,7 +65,7 @@ Owner: engine. Plan: a next feature, not in the first pass. The recap TOOL (`mee
 
 1. DONE: the older in-process recap path (`processRecording` in `activities.ts`).
 2. DONE: the capability plane's `publishRecap` fallback (`capability-plane.ts`). A skill's own brain target (`skillBrain`) still goes first; it is a v1 feature.
-3. STILL GIT: The second-brain mirror itself: the voice flow is still wired from the agent's second-brain source (checkout, `brain at ...` in the log), and the agent, agenda and journal flows read it. Plan: serve those reads from the vault, then drop the mirror and the need of a second-brain source for the voice flow.
+3. DONE (nothing to move): a v2 worker has no second-brain mirror (the sync runs only in v1). The agent's context now names the vaults the speaker may reach, per turn (contract, "The context note on a v2 worker").
 
 **Gap to decide with the hub:** the roster carries no vault grants, so a v2 recap agent with no writable vault is only found at the filing (class `write_refused`). If the roster carried the agent's vault grants (names only), the voice flow could say "needs a vault" at the start. Owner: engine with hub.
 
