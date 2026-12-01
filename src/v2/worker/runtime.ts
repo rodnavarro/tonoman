@@ -33,7 +33,7 @@ import type { SkillRuntime } from "./skills";
 import { WorkflowExecutionAlreadyStartedError } from "@temporalio/common";
 import { AlreadyStarted } from "./client";
 import { cliRun, createTurnCli } from "./turncli";
-import { startLocalTools, currentTurnApi, currentTurnFiles, currentTurnToken, turnMedia, type LocalTools } from "./toolserver";
+import { startLocalTools, currentTurnApi, currentTurnFiles, currentTurnToken, turnMedia, claimsOf, type LocalTools } from "./toolserver";
 import { createConnections } from "./connections";
 import { createTurnConnections } from "./turnconnections";
 import { localToolsOf } from "../../worker/localtools";
@@ -309,6 +309,8 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       if (!a || !(a.cfg.connections ?? []).some((c) => c.kind === "plaud")) return undefined;
       const perPerson = plaudPerPerson(a.cfg.flows?.voice);
       if (perPerson && !person) return undefined; // the tick of a per-person agent reads no recording
+      // The person of the item is the person in ITS OWN token: Cloud gives that person's login, and the flow announces to the person named here. They must be the same, or one person's recordings would be told to another.
+      if (perPerson && claimsOf(currentHarnessEnv()?.TONOMAN_TOKEN ?? "")?.user !== person) return "not_connected" as const;
       const creds = await itemConnections.plaudCreds(agent, perPerson ? { label: "mine", user: person } : { label: "shared" }).catch(() => undefined);
       return creds ? { perPerson, ...(perPerson ? { user: person } : {}), creds } : ("not_connected" as const);
     },
