@@ -9,6 +9,7 @@ import { startSkillRun } from "../queue/skillruns";
 import { skillRunStart } from "../../worker/skillstart";
 import type { CloudClient, SyncAnswer } from "./client";
 import { CloudError, enrol } from "./client";
+import { CLOUD_POOL_NAME, TURN_KEY_NAME } from "./turnkeys";
 import { seal, unseal } from "./seal";
 
 export const UNSTORED_PAUSE_MS = 5000;
@@ -359,8 +360,13 @@ export async function enrolPools(
     const token = p.cloudEnrolEnv ? env[p.cloudEnrolEnv] : undefined;
     if (!token) continue;
     if ((await db.query("SELECT 1 FROM sealed_credential WHERE pool_id = $1 AND name = 'cloud'", [p.name])).rowCount) continue;
-    const credential = await exchange(cloudUrl, token, version);
-    await db.query("INSERT INTO sealed_credential (pool_id, name, sealed) VALUES ($1, 'cloud', $2)", [p.name, seal(credential, env.TONOMAN_SEAL_KEY)]);
+    const answer = await exchange(cloudUrl, token, version);
+    const a = typeof answer === "string" ? { credential: answer } : answer;
+    const put = (name: string, value: string) => db.query("INSERT INTO sealed_credential (pool_id, name, sealed) VALUES ($1, $2, $3) ON CONFLICT (pool_id, name) DO UPDATE SET sealed = EXCLUDED.sealed", [p.name, name, seal(value, env.TONOMAN_SEAL_KEY)]);
+    // The turn key and Cloud's pool id first: the credential row is what says "enrolled", so a failure here is tried again at the next start.
+    if (a.turnKey && /^[0-9a-f]{64}$/.test(a.turnKey)) await put(TURN_KEY_NAME, a.turnKey);
+    if (a.cloudPoolId) await put(CLOUD_POOL_NAME, a.cloudPoolId);
+    await put("cloud", a.credential);
     done += 1;
   }
   return done;
