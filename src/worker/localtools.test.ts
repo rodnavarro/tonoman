@@ -86,7 +86,7 @@ describe("a recap is checked before it is filed", () => {
 
 describe("the tools, answered", () => {
   const rec = { id: "R-1", title: "Launch sync", startTime: Date.parse("2026-10-06T10:00:00Z"), duration: 30 * 60000, stamp: "2026-10-06-1000" };
-  const made = () => {
+  const made = (extra: Record<string, unknown> = {}) => {
     const calls = { transcribed: 0, published: [] as unknown[], closed: [] as unknown[] };
     const deps = {
       agentByGuid: (g: string) => (g === "g-1" ? { name: "Rex", cfg: cfg([recap("meeting-recap", { mode: "each_person", credentials: [OWN] }, { mode: "credentials", credentials: [WORK] })]) } : undefined),
@@ -106,8 +106,18 @@ describe("the tools, answered", () => {
       },
       closeRun: async (...a: unknown[]) => void calls.closed.push(a),
     };
-    return { call: localTools(deps as never), calls };
+    return { call: localTools({ ...deps, ...extra } as never), calls };
   };
+
+  it("a v2 worker says which logins a person has (from Tonoman Cloud), and the tools use those: 'mine' only when they have one, never another person's", async () => {
+    const asked: string[] = [];
+    const { call } = made({ plaudLogins: async (_n: string, _c: unknown, speaker: string) => (asked.push(speaker), speaker === "UANA" ? [{ label: "mine", user: "UANA" }, { label: "Team" }] : speaker === "-" ? [] : [{ label: "Team" }]) });
+    expect((await call("g-1", "UANA", "plaud", "logins", {})).text).toBe("mine (your own)\nTeam (shared)");
+    expect((await call("g-1", "UBEN", "plaud", "logins", {})).text).toBe("Team (shared)");
+    const none = await call("g-1", "-", "plaud", "list", { login: "mine" });
+    expect(none.status).toBe(400); // nobody has no 'mine', and no login of anybody else is taken for it
+    expect(asked).toEqual(["UANA", "UBEN", "-"]);
+  });
 
   it("TOOL-CALLED-BY-LABEL a transcript is read through your own login and kept for the filing a moment later", async () => {
     const { call, calls } = made();

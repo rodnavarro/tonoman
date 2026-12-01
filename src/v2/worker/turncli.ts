@@ -46,7 +46,7 @@ export function cliRun<A extends unknown[]>(
         groups = local.groupsOf(claims.agent);
         if (groups.length) tools = await local.tools();
       }
-      const release = tools ? tools.grant(env.TONOMAN_TOKEN, groups) : undefined;
+      const release = tools ? tools.grant(env.TONOMAN_TOKEN, groups, env.TONOMAN_API_URL) : undefined;
       try {
         req = { ...req, cli: { binDir, env: tools ? { ...env, TONOMAN_LOCAL_URL: tools.url, TONOMAN_LOCAL_TOOLS: groups.join(",") } : env } };
         yield* run(req, ...rest);

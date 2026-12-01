@@ -33,6 +33,10 @@ import type { SkillRuntime } from "./skills";
 import { WorkflowExecutionAlreadyStartedError } from "@temporalio/common";
 import { AlreadyStarted } from "./client";
 import { cliRun, createTurnCli } from "./turncli";
+import { startLocalTools, currentTurnApi, currentTurnToken, type LocalTools } from "./toolserver";
+import { createConnections } from "./connections";
+import { createTurnConnections } from "./turnconnections";
+import { localToolsOf } from "../../worker/localtools";
 
 /** PURE: the Claude session id of a session key. The queue holds the key, so the id comes from it. */
 export function sessionIdOf(key: string): string {
@@ -147,7 +151,9 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       const rows = scheduleRows(plan, { agentId: name, poolId: "" })[group].map(({ agentId: _a, poolId: _p, ...row }) => row);
       await client.putSchedules(name, group, rows);
     };
+    const connections = createTurnConnections({ connections: createConnections({ apiUrl: () => currentTurnApi() ?? "" }), turnToken: currentTurnToken });
     const b = await buildTurnDeps({
+      turnConnections: connections,
       cfg,
       signal,
       only,
@@ -192,7 +198,14 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     const agent = (name: string) => {
       const a = b.deps.agent(name);
       if (!a) return a;
-      const aRun = cliRun(a.run.bind(a) as never, installCli) as typeof a.run;
+      const aRun = cliRun(a.run.bind(a) as never, installCli, {
+        tools: toolServer,
+        // The groups come from the agent's skills as the roster has them now, not from the request.
+        groupsOf: (guid) => {
+          const w = wired.get(guid);
+          return w ? localToolsOf(w.cfg) : [];
+        },
+      }) as typeof a.run;
       return { ...a, run: (...args: Parameters<typeof a.run>) => {
         const t = traces.getStore();
         // Through the gateway the model is the one the gateway forwards (a Bedrock id), not the agent's alias ("sonnet").

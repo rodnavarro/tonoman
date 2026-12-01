@@ -19,10 +19,10 @@ export interface AccessToken {
   token?: Record<string, unknown>;
 }
 
-export function createConnections(o: { apiUrl: string; fetchFn?: typeof fetch; timeoutMs?: number }) {
+export function createConnections(o: { apiUrl: string | (() => string); fetchFn?: typeof fetch; timeoutMs?: number }) {
   const f = o.fetchFn ?? fetch;
-  const base = o.apiUrl.replace(/\/+$/, "");
   const call = async (token: string, method: string, path: string): Promise<{ status: number; text: string }> => {
+    const base = (typeof o.apiUrl === "function" ? o.apiUrl() : o.apiUrl).replace(/\/+$/, "");
     if (!base) throw new Error("Tonoman Cloud is not set for this worker");
     try {
       const r = await f(base + path, { method, headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(o.timeoutMs ?? 20_000) });

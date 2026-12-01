@@ -3,7 +3,7 @@
 import { describe, it, expect, afterEach } from "vitest";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
-import { startLocalTools, currentTurnToken, claimsOf, type LocalTools } from "./toolserver";
+import { startLocalTools, currentTurnToken, currentTurnApi, claimsOf, type LocalTools } from "./toolserver";
 
 const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
 const token = (c: Partial<{ agent: string; user: string; exp: number; turn: string }> = {}) =>
@@ -15,12 +15,12 @@ afterEach(async () => {
   tools = undefined;
 });
 
-const calls: { guid: string; speaker: string; group: string; command: string; body: Record<string, unknown>; seen: string | undefined }[] = [];
+const calls: { guid: string; speaker: string; group: string; command: string; body: Record<string, unknown>; seen: string | undefined; api: string | undefined }[] = [];
 async function start() {
   calls.length = 0;
   tools = await startLocalTools({
     call: async (guid, speaker, group, command, body) => {
-      calls.push({ guid, speaker, group, command, body, seen: currentTurnToken() });
+      calls.push({ guid, speaker, group, command, body, seen: currentTurnToken(), api: currentTurnApi() });
       return command === "boom" ? { status: 500, text: "it broke" } : { status: 200, text: `ok ${group} ${command}` };
     },
   });
@@ -54,11 +54,11 @@ describe("the loopback server of the tools of a turn", () => {
   it("a granted token reaches the tool as the agent and the person its claims name, and the body is passed on; the answer is the tool's text and status", async () => {
     const t = await start();
     const tk = token();
-    t.grant(tk, ["plaud", "calendar"]);
+    t.grant(tk, ["plaud", "calendar"], "http://cloud.example.test");
     const r = await post(t.url, "/tool/plaud/list", { token: tk, body: JSON.stringify({ login: "mine" }) });
     expect(r).toEqual({ status: 200, text: "ok plaud list" });
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ guid: "g-ana", speaker: "UANA", group: "plaud", command: "list", body: { login: "mine" }, seen: tk }); // the tool's own code can read whose turn it is
+    expect(calls[0]).toMatchObject({ guid: "g-ana", speaker: "UANA", group: "plaud", command: "list", body: { login: "mine" }, seen: tk, api: "http://cloud.example.test" }); // the tool's own code can read whose turn it is
     expect(await post(t.url, "/tool/calendar/boom", { token: tk })).toEqual({ status: 500, text: "it broke" });
     expect(currentTurnToken()).toBeUndefined(); // not outside a call
   });

@@ -6,8 +6,9 @@
 // produces a Recording object — with the wrong date, which is exactly the kind of bug that reaches
 // a customer's second brain before anyone notices.
 
-import { describe, expect, it } from "vitest";
-import { toMs, toRecording, stampFor, envelopeError } from "./plaudapi";
+import { describe, expect, it, vi, afterEach } from "vitest";
+import { toMs, toRecording, stampFor, envelopeError, list, audioUrl } from "./plaudapi";
+import { useStore, resetStore, type TokenStore } from "./tokenstore";
 
 /** Copied verbatim from a real response. */
 const REAL = {
@@ -100,5 +101,42 @@ describe("envelopeError — the 200 that was a failure", () => {
     for (const msg of ["workspace token expired", "unauthorized", "invalid token", "not logged in"]) {
       expect(envelopeError({ status: -1, msg })).toContain("!connect plaud");
     }
+  });
+});
+
+describe("a given access token (a v2 turn: Tonoman Cloud refreshed it and handed it over)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetStore();
+  });
+  // A store that fails the test if it is asked for anything: a given token must not touch it, and must not refresh anything.
+  const noStore = (): TokenStore => ({ load: async () => { throw new Error("the token store was used"); }, save: async () => { throw new Error("the token store was used"); }, users: async () => [] }) as unknown as TokenStore;
+
+  it("is the bearer of the call, and no store is read or written", async () => {
+    useStore(noStore());
+    const seen: { url: string; auth: string }[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((async (url: unknown, init?: { headers?: Record<string, string> }) => {
+      seen.push({ url: String(url), auth: String(init?.headers?.authorization) });
+      return new Response(JSON.stringify({ data: [REAL] }), { status: 200 });
+    }) as never);
+    const recs = await list("agent", 10, undefined, undefined, "ACCESS-1");
+    expect(recs).toHaveLength(1);
+    expect(seen[0].auth).toBe("Bearer ACCESS-1");
+  });
+  it("is also used to ask for the audio of one recording", async () => {
+    useStore(noStore());
+    let auth = "";
+    vi.spyOn(globalThis, "fetch").mockImplementation((async (_u: unknown, init?: { headers?: Record<string, string> }) => {
+      auth = String(init?.headers?.authorization);
+      return new Response(JSON.stringify({ id: "r1", duration: 5, presigned_url: "https://audio.example.test/a" }), { status: 200 });
+    }) as never);
+    expect(await audioUrl("agent", "r1", undefined, undefined, "ACCESS-2")).toBe("https://audio.example.test/a");
+    expect(auth).toBe("Bearer ACCESS-2");
+  });
+  it("a token that Plaud refuses says the login must be connected again; the token is not in the words", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((async () => new Response("no", { status: 401 })) as never);
+    const e = await list("agent", 10, undefined, undefined, "SECRET-ACCESS").catch((x) => x as Error);
+    expect(e.message).toMatch(/connect/);
+    expect(e.message).not.toContain("SECRET-ACCESS");
   });
 });

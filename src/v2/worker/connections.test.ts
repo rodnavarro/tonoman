@@ -53,6 +53,14 @@ describe("connections of a turn", () => {
     const e = await conns.accessToken(TOKEN, "plaud", "old").catch((x) => x as Error);
     expect(e.message).toMatch(/login_expired/);
   });
+  it("the address of Cloud may be given as a function, asked at each call (a v2 worker learns it from the turn that is running)", async () => {
+    const c = await cloud({ "GET /v1/turn/connections?kind=plaud": { body: { connections: [] } } });
+    let api = "";
+    const conns = createConnections({ apiUrl: () => api });
+    await expect(conns.list(TOKEN, "plaud")).rejects.toThrow(/Tonoman Cloud/); // none yet
+    api = c.api;
+    expect(await conns.list(TOKEN, "plaud")).toEqual([]);
+  });
   it("an ics feed is the calendar text", async () => {
     const c = await cloud({ "GET /v1/turn/connections/ics/work/feed": { text: "BEGIN:VCALENDAR\nEND:VCALENDAR\n" } });
     expect(await createConnections({ apiUrl: c.api }).icsFeed(TOKEN, "work")).toContain("BEGIN:VCALENDAR");

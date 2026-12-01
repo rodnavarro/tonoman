@@ -11,11 +11,16 @@ import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 
 const MAX_BODY = 1_000_000;
-const turnToken = new AsyncLocalStorage<string>();
+const turn = new AsyncLocalStorage<{ token: string; api: string | undefined }>();
 
 /** The turn token of the tool call that is running (a tool uses it for the calls it makes to Tonoman Cloud), or undefined. */
 export function currentTurnToken(): string | undefined {
-  return turnToken.getStore();
+  return turn.getStore()?.token;
+}
+
+/** The address of Tonoman Cloud's API that the turn of the running tool call was given (`TONOMAN_API_URL`), or undefined. */
+export function currentTurnApi(): string | undefined {
+  return turn.getStore()?.api;
 }
 
 /** PURE: the agent, the person and the expiry (whole seconds) in a turn token, or undefined for anything that is not one. The signature is not checked here (see above). */
@@ -35,7 +40,7 @@ export interface LocalTools {
   /** `http://127.0.0.1:<port>` */
   url: string;
   /** Lets a run use its turn token here, for these groups. Returns the function that takes it back. A token that is not a turn token is refused. */
-  grant(token: string, groups: string[]): () => void;
+  grant(token: string, groups: string[], api?: string): () => void;
   close(): Promise<void>;
 }
 
@@ -46,7 +51,7 @@ export async function startLocalTools(o: { call: Call; now?: () => number; bodyT
   const maxConcurrent = o.maxConcurrentPerToken ?? 4;
   const running = new Map<string, number>();
   let hostOk = new Set<string>();
-  const grants = new Map<string, { agent: string; user: string; exp: number; groups: Set<string>; refs: number }>();
+  const grants = new Map<string, { agent: string; user: string; exp: number; groups: Set<string>; refs: number; api?: string }>();
   const answer = (res: http.ServerResponse, status: number, text: string) => {
     res.writeHead(status, { "content-type": "text/plain; charset=utf-8" });
     res.end(text);
@@ -90,8 +95,8 @@ export async function startLocalTools(o: { call: Call; now?: () => number; bodyT
       }
       if (!body || typeof body !== "object" || Array.isArray(body)) return answer(res, 400, "The request is not a JSON object.");
       running.set(bearer, (running.get(bearer) ?? 0) + 1);
-      turnToken
-        .run(bearer, () => o.call(g.agent, g.user, group, command, body as Record<string, unknown>))
+      turn
+        .run({ token: bearer, api: g.api }, () => o.call(g.agent, g.user, group, command, body as Record<string, unknown>))
         .then((r) => answer(res, r.status, r.text))
         .catch(() => answer(res, 500, "The tool failed. Nothing was changed by this answer."))
         .finally(() => {
@@ -111,7 +116,7 @@ export async function startLocalTools(o: { call: Call; now?: () => number; bodyT
 
   return {
     url: `http://127.0.0.1:${port}`,
-    grant(token, groups) {
+    grant(token, groups, api) {
       const c = claimsOf(token);
       if (!c) throw new Error("not a turn token");
       // A turn may run its harness more than once at the same time (a repair, a second step): the token works until the LAST of its runs has ended.
@@ -119,7 +124,7 @@ export async function startLocalTools(o: { call: Call; now?: () => number; bodyT
       if (had) {
         had.refs++;
         for (const g of groups) had.groups.add(g);
-      } else grants.set(token, { ...c, groups: new Set(groups), refs: 1 });
+      } else grants.set(token, { ...c, groups: new Set(groups), refs: 1, api });
       let released = false;
       return () => {
         if (released) return;
