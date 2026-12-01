@@ -120,6 +120,20 @@ describe("receipts totals", () => {
     const ok = createReceiptsTool({ receiptsOf: () => ({ brainId: "v-fin" }), api: () => vault!.url, token: () => TT, now: () => new Date("2026-12-01T00:00:00Z"), maxLedgerBytes: 10_000 });
     expect((await ok("g-ana", "UANA", "totals", {})).status).toBe(200);
   });
+  it("an answer that says it is huge is refused before it is parsed: 413, no totals", async () => {
+    await setup();
+    const tool = createReceiptsTool({
+      receiptsOf: () => ({ brainId: "v-fin" }),
+      api: () => vault!.url,
+      token: () => TT,
+      now: () => new Date("2026-12-01T00:00:00Z"),
+      maxLedgerBytes: 1000,
+      fetchFn: (async (url: string, init?: RequestInit) => (/\/files\//.test(String(url)) ? new Response("{}", { status: 200, headers: { "content-length": "999999999" } }) : fetch(url, init))) as typeof fetch,
+    });
+    const r = await tool("g-ana", "UANA", "totals", {});
+    expect(r.status).toBe(413);
+    expect(r.text).toMatch(/do not give totals/);
+  });
   it("without a turn token or an address of Cloud there is nothing to ask: 401, and the text names no address", async () => {
     vault = await startFakeVault("v-fin");
     const tool = createReceiptsTool({ receiptsOf: () => ({ brainId: "v-fin" }), api: () => undefined, token: () => undefined });

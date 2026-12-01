@@ -51,6 +51,12 @@ export function createReceiptsTool(o: {
       body: post === undefined ? undefined : JSON.stringify(post),
       signal: AbortSignal.timeout(60_000),
     });
+    // An answer that says it is far larger than the cap is refused before it is read, let alone parsed (a base64 text is a third larger than its bytes).
+    const said = Number(r.headers.get("content-length") ?? 0);
+    if (said > Math.ceil(maxRead / 3) * 4 + 65_536) {
+      await r.body?.cancel().catch(() => {});
+      throw new TooBig();
+    }
     let json: unknown = null;
     try {
       json = await r.json();
@@ -202,7 +208,12 @@ export function createReceiptsTool(o: {
     if (!o.api() || !o.token()) return { status: 401, text: "tonoman is not connected in this turn." };
     try {
       return command === "totals" ? await totals(settings, body) : await fileReceipt(settings, body);
-    } catch {
+    } catch (e) {
+      if (e instanceof TooBig) {
+        return command === "totals"
+          ? { status: 413, text: `The ledger is larger than ${sizeText(maxRead)}, so it cannot be read here. Say so; do not give totals.` }
+          : { status: 413, text: `Not filed: a file of the vault is larger than ${sizeText(maxRead)}, so it cannot be read here. Nothing was written.` };
+      }
       // No address, no token and no system text in what the agent is told.
       return command === "totals"
         ? { status: 502, text: "The ledger could not be read just now (Tonoman Cloud could not be reached). Say so; do not give totals." }

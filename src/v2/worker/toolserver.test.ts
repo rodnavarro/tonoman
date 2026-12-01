@@ -5,7 +5,7 @@ import * as http from "node:http";
 import * as net from "node:net";
 import * as os from "node:os";
 import type { AddressInfo } from "node:net";
-import { startLocalTools, currentTurnToken, currentTurnApi, claimsOf, type LocalTools } from "./toolserver";
+import { startLocalTools, currentTurnToken, currentTurnApi, currentTurnFiles, claimsOf, type LocalTools } from "./toolserver";
 
 const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
 const token = (c: Partial<{ agent: string; user: string; exp: number; turn: string }> = {}) =>
@@ -93,6 +93,18 @@ describe("the loopback server of the tools of a turn", () => {
     t.grant(other, ["web"]);
     expect((await post(t.url, "/receipts/totals", { token: other })).status).toBe(403);
     expect(calls.map((c) => c.group + "/" + c.command)).toEqual(["receipts/totals", "receipts/file"]);
+  });
+  it("the files of a turn belong to its token: two granted tokens at once see only their own list, and a token with none sees none", async () => {
+    const seenFiles: Record<string, string[]> = {};
+    tools = await startLocalTools({ call: async (_g, speaker) => ((seenFiles[speaker] = currentTurnFiles()), { status: 200, text: "ok" }) });
+    const a = token({ user: "UA", turn: "wa" });
+    const b = token({ user: "UB", turn: "wb" });
+    const c = token({ user: "UC", turn: "wc" });
+    tools.grant(a, ["plaud"], undefined, ["/turns/a/one.jpg"]);
+    tools.grant(b, ["plaud"], undefined, ["/turns/b/two.jpg", "/turns/b/three.jpg"]);
+    tools.grant(c, ["plaud"]);
+    await Promise.all([a, b, c].map((tk) => post(tools!.url, "/tool/plaud/list", { token: tk })));
+    expect(seenFiles).toEqual({ UA: ["/turns/a/one.jpg"], UB: ["/turns/b/two.jpg", "/turns/b/three.jpg"], UC: [] });
   });
   it("a token that was never granted, one that is released, one that is past its expiry, and a request with no token get 401, and reach nothing", async () => {
     const t = await start();

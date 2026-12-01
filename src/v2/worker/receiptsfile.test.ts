@@ -1,6 +1,6 @@
 // `tonoman receipts file` in a v2 turn (docs/v2/contract.md, "Receipts of a turn"): the document the person sent is read from the worker's own disk by NAME from the turn's own list, checked, planned
 // with the same code as the v1 broker, and written to the vault in ONE commit (the evidence as base64, and the ledger row) through Tonoman Cloud's turn routes. Fake Cloud vault, real files.
-import { describe, it, expect, afterEach, beforeEach } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { promises as fs } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -15,6 +15,8 @@ let dir: string;
 const PHOTO = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0, 255, 254, 10, 13]); // bytes that are not text
 const fields = { vendor: "Acme Co", date: "2026-03-05", amount: "12.50", category: "meals", entity: "Acme LLC", file: "lunch.jpg" };
 const nl = String.fromCharCode(10);
+/** A Stats with some fields changed, keeping its methods (isFile ...). */
+const withStat = (s: object, over: Record<string, unknown>) => Object.assign(Object.create(Object.getPrototypeOf(s)), s, over);
 
 beforeEach(async () => {
   vault = await startFakeVault("v-fin");
@@ -92,6 +94,13 @@ describe("receipts file", () => {
     expect(r.text).not.toMatch(/tt1\.|v-fin/);
     expect(vault.commits).toHaveLength(0);
   });
+  it("an answer that says it is huge is refused before it is parsed (413), and nothing is written", async () => {
+    const huge = tool({ maxLedgerBytes: 1000, fetchFn: (async (u: string, init?: RequestInit) => (/\/files$/.test(String(u)) ? new Response("{}", { status: 200, headers: { "content-length": "999999999" } }) : fetch(u, init))) as typeof fetch });
+    const r = await file(huge);
+    expect(r.status).toBe(413);
+    expect(r.text).toMatch(/^Not filed/);
+    expect(vault.commits).toHaveLength(0);
+  });
   it("a vault listing that fails is 502 and nothing is written", async () => {
     const down = tool({ fetchFn: (async (u: string, init?: RequestInit) => (/\/v1\/turn\/vaults$/.test(String(u)) ? new Response("no", { status: 500 }) : fetch(u, init))) as typeof fetch });
     const r = await file(down);
@@ -164,6 +173,55 @@ describe("receipts file", () => {
     expect(r.text).toMatch(/^Filed:/);
     expect(vault.seen.filter((s) => s.url.endsWith("/files") && s.method === "GET")).toHaveLength(2); // read twice
     expect(vault.commits).toHaveLength(1);
+  });
+  it("only `revision_changed` is read and planned again: any other 409 (a file that already exists with no basedOn, say) is not retried", async () => {
+    vault.commitAnswer = { status: 409, body: { error: "already_exists", message: "a file is there" } };
+    const r = await file(tool());
+    expect(r.status).toBe(502);
+    expect(r.text).toMatch(/^Not filed/);
+    expect(vault.seen.filter((s) => s.method === "POST")).toHaveLength(1);
+    expect(vault.seen.filter((s) => s.url.endsWith("/files") && s.method === "GET")).toHaveLength(1);
+  });
+  it("the file that was checked is the file that is read: if it changed between the check and the open (another size, another file), nothing is filed", async () => {
+    const real = fs.open.bind(fs);
+    const spy = vi.spyOn(fs, "open").mockImplementation((async (p: string, flags: string) => {
+      const h = await real(p, flags);
+      const stat = h.stat.bind(h);
+      h.stat = (async (o?: unknown) => withStat(await stat(o as never), { size: PHOTO.length + 5 })) as never;
+      return h;
+    }) as never);
+    try {
+      const r = await file(tool());
+      expect(r.status).toBe(403);
+      expect(r.text).toMatch(/changed while it was being read/);
+      expect(vault.commits).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+    }
+    // the same, with another inode (where the system gives one)
+    const l = await fs.lstat(path.join(dir, "lunch.jpg"));
+    if (l.ino) {
+      const spy2 = vi.spyOn(fs, "open").mockImplementation((async (p: string, flags: string) => {
+        const h = await real(p, flags);
+        const stat = h.stat.bind(h);
+        h.stat = (async (o?: unknown) => withStat(await stat(o as never), { ino: Number(l.ino) + 1 })) as never;
+        return h;
+      }) as never);
+      try {
+        expect((await file(tool())).status).toBe(403);
+      } finally {
+        spy2.mockRestore();
+      }
+    }
+  });
+  it("two turns at once: the files of one turn are not the files of the other (each call sees only the list of its own turn)", async () => {
+    await fs.writeFile(path.join(dir, "b.jpg"), PHOTO);
+    const a = tool({ files: [path.join(dir, "lunch.jpg")] });
+    const b = tool({ files: [path.join(dir, "b.jpg")] });
+    expect((await file(a, { file: "b.jpg" })).status).toBe(403); // turn A names turn B's file
+    expect((await file(b, { file: "lunch.jpg" })).status).toBe(403);
+    expect(vault.commits).toHaveLength(0);
+    expect((await file(b, { file: "b.jpg" })).status).toBe(200);
   });
   it("a second 409 is not filed, try again: two attempts and no more", async () => {
     vault.commitAnswer = { status: 409, body: { error: "revision_changed", message: "changed", revisions: {} } };
