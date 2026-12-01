@@ -22,7 +22,7 @@ import { createHash } from "node:crypto";
 import * as http from "node:http";
 
 const PORT = Number(process.env.PORT ?? 8400);
-const HOST = process.env.HOST ?? "127.0.0.1";
+const HOST = process.env.HOST || "127.0.0.1"; // a blank HOST (an empty line in a compose file) is the default too, never every interface
 const PUBLIC = (process.env.PUBLIC_URL ?? `http://localhost:${PORT}`).replace(/\/+$/, "");
 const files = [{ id: "fake-rec-1", name: "Weekly sync (fake)", start_at: new Date(Date.now() - 2 * 60_000).toISOString().replace("Z", ""), duration: 31_000 }];
 let expired = false;

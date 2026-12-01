@@ -7,7 +7,7 @@
 import * as http from "node:http";
 
 const PORT = Number(process.env.PORT ?? 8181);
-const HOST = process.env.HOST ?? "127.0.0.1";
+const HOST = process.env.HOST || "127.0.0.1"; // a blank HOST (an empty line in a compose file) is the default too, never every interface
 export const TRANSCRIPT = "Fake transcript. Ana: the weekly sync starts now. Rod: we will ship the Plaud recap on version two this week. Ana: agreed, Rod owns the follow up.";
 
 http
@@ -22,4 +22,4 @@ http
     res.statusCode = 404;
     res.end(JSON.stringify({ error: "not found" }));
   })
-  .listen(PORT, HOST, () => process.stderr.write(`whisper-fake: listening on ${PORT}\n`));
+  .listen(PORT, HOST, () => process.stderr.write(`whisper-fake: listening on ${HOST}:${PORT}\n`));

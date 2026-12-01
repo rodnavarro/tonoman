@@ -98,3 +98,50 @@ describe("through the connections of a turn", () => {
     expect((await fetch(`${BASE}/token`, { method: "POST", body: new URLSearchParams({ grant_type: "password" }) })).status).toBe(400);
   });
 });
+
+describe("where the fake listens", () => {
+  const start = (env: Record<string, string>) =>
+    new Promise<{ said: string; stop: () => void }>((resolve, reject) => {
+      const c = spawn(process.execPath, [path.join(process.cwd(), "tools", "v2-fakes", "google-calendar-fake.mjs")], { env: { ...process.env, HOST: "", ...env }, stdio: ["ignore", "ignore", "pipe"] });
+      let said = "";
+      c.stderr!.on("data", (d) => {
+        said += String(d);
+        if (said.includes("listening") && (!said.includes("0.0.0.0") || said.includes("WARNING"))) resolve({ said, stop: () => void c.kill() });
+      });
+      c.on("error", reject);
+      setTimeout(() => reject(new Error("the fake did not start")), 8000);
+    });
+  it("with no HOST it listens on 127.0.0.1 only", async () => {
+    const port = String(20000 + Math.floor(Math.random() * 5000)); // a port of its own: a fake that was killed a moment ago may still hold the last one on Windows
+    const s = await start({ PORT: port });
+    try {
+      expect(s.said).toContain(`listening on 127.0.0.1:${port}`);
+      expect(s.said).not.toContain("WARNING");
+    } finally {
+      s.stop();
+    }
+  });
+  it("asked for 0.0.0.0 it says so on the error output (the control routes have no authentication)", async () => {
+    const s = await start({ PORT: String(25000 + Math.floor(Math.random() * 5000)), HOST: "0.0.0.0" });
+    try {
+      expect(s.said).toMatch(/WARNING: the fake listens on every interface/);
+    } finally {
+      s.stop();
+    }
+  });
+  it("a BLANK HOST (an empty line in a compose file) is the default too, for all three fakes: never every interface", async () => {
+    for (const [file, port] of [["plaud-fake.mjs", String(30000 + Math.floor(Math.random() * 3000))], ["whisper-fake.mjs", String(33000 + Math.floor(Math.random() * 3000))], ["google-calendar-fake.mjs", String(36000 + Math.floor(Math.random() * 3000))]] as const) {
+      const said = await new Promise<string>((resolve, reject) => {
+        const c = spawn(process.execPath, [path.join(process.cwd(), "tools", "v2-fakes", file)], { env: { ...process.env, PORT: port, HOST: "" }, stdio: ["ignore", "ignore", "pipe"] });
+        let out = "";
+        c.stderr!.on("data", (d) => {
+          out += String(d);
+          if (out.includes("listening")) (c.kill(), resolve(out));
+        });
+        c.on("error", reject);
+        setTimeout(() => (c.kill(), reject(new Error(file + " did not start"))), 8000);
+      });
+      expect(said, file).toContain("127.0.0.1");
+    }
+  });
+});

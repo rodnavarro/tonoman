@@ -1,6 +1,7 @@
 // TEST ONLY. NEVER RUN ON A SHARED NETWORK: the control routes below have no authentication.
 // A fake of the Google Calendar API (events list), for the stack proof of the Google path, as plaud-fake.mjs is for Plaud. No dependencies: `node google-calendar-fake.mjs`.
-// Env: PORT (default 8401), HOST (default 127.0.0.1; 0.0.0.0 only inside the stack's own network).
+// Env: PORT (default 8401), HOST (default 127.0.0.1: this machine only). For a stack, bind it to the address of the container network's gateway (for podman, the gateway of the stack's network, for example `podman network inspect <net>`),
+// or run it as a container IN the stack's network and keep the port unpublished. Never 0.0.0.0 on a machine with a LAN: the control routes have no authentication (the fake says so on the error output when it is asked to).
 // The worker points at it with GOOGLE_CALENDAR_API_BASE=<base>/calendar/v3 (src/worker/googlecal.ts). Any non-empty bearer token is accepted, as the worker gets its access token from Cloud.
 //
 // What the worker calls:
@@ -19,7 +20,7 @@
 import * as http from "node:http";
 
 const PORT = Number(process.env.PORT ?? 8401);
-const HOST = process.env.HOST ?? "127.0.0.1";
+const HOST = process.env.HOST || "127.0.0.1"; // a blank HOST (an empty line in a compose file) is the default too, never every interface
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const dateOf = (ms) => new Date(ms).toISOString().slice(0, 10);
@@ -119,4 +120,7 @@ const server = http.createServer((req, res) => {
     send(404, { error: "not found" });
   });
 });
-server.listen(PORT, HOST, () => process.stderr.write(`google calendar fake listening on ${HOST}:${PORT}\n`));
+server.listen(PORT, HOST, () => {
+  process.stderr.write(`google calendar fake listening on ${HOST}:${PORT}\n`);
+  if (HOST === "0.0.0.0" || HOST === "::") process.stderr.write("WARNING: the fake listens on every interface and its control routes have no authentication: bind it to the stack network's gateway address instead\n");
+});
