@@ -124,6 +124,14 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
   const traces = new AsyncLocalStorage<{ rec: EventRecorder; tools: ToolTracker; state: { usage?: TurnUsage } }>();
   let built: Built | undefined;
   let building: Promise<Built> | undefined;
+  // The loopback server of the worker's tools: one for the life of this runtime, started by the first turn that needs it, answering with the tools of the roster that was built last.
+  let localTool: ((guid: string, speaker: string, group: string, command: string, body: Record<string, unknown>) => Promise<{ status: number; text: string }>) | undefined;
+  let toolServerStarted: Promise<LocalTools> | undefined;
+  const toolServer = (): Promise<LocalTools> =>
+    (toolServerStarted ??= startLocalTools({ call: (...a) => (localTool ? localTool(...a) : Promise.resolve({ status: 503, text: "The tools are not ready yet." })) }).then((s) => {
+      signal.addEventListener("abort", () => void s.close(), { once: true });
+      return s;
+    }));
 
   const build = async (): Promise<Built> => {
     const roster = await client.roster();
@@ -180,6 +188,7 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
         pauseVoice: (name) => fill(name, "skills"),
       },
     });
+    localTool = b.localTool;
     // The queue owns sessions. `key` is what the turn code asked for (v1's `<conversation>#<user>`,
     // plus `@codex`); the queue's key adds `~<n>` after a `/new`.
     const queueKey = (key: string): string => {

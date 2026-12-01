@@ -427,6 +427,26 @@ A turn, and a skill run, that has a turn token in its harness environment (`TONO
 - **The shell.** With a `cli`, Claude Code opens Bash for `tonoman` alone: `--allowedTools Bash(tonoman:*)` with the default permission mode, as in v1 (`CLI-ONLY-THIS-COMMAND`). An agent set to a full shell keeps its full shell. With no turn token (or one that does not pass the check) the shell stays closed, as before. A run with no tools (a job, an `infer` step) never gets the command. Each run logs one line, `turn: shell tonoman|full|closed|own list|none`.
 - **What it can do.** Only what the turn token allows in Tonoman Cloud's API (see "The turn token"). If the command cannot be written, the run ends with `the tonoman command could not be installed for this turn` (no path, no token).
 
+## Tools of a turn (`tonoman plaud | calendar | meeting-recap`)
+
+These are the worker's own tools (`src/worker/localtools.ts`), the same code as v1. In v1 the brain broker carried a call to the worker. A v2 worker has no broker, so a turn reaches them like this:
+- **Where.** The worker starts one loopback server (`src/v2/worker/toolserver.ts`, `127.0.0.1`, a random port) the first time a turn needs it. The `tonoman` command sends `POST /tool/<group>/<command>` with the JSON arguments and `Authorization: Bearer <turn token>`. It finds the server in `TONOMAN_LOCAL_URL` and the groups in `TONOMAN_LOCAL_TOOLS` (display only).
+- **Who may call.** The worker cannot check a turn token's signature (it has no key). A token works only while a run that holds it has been granted: when a run starts, the worker grants the token it was given with the work item, for the groups that the agent's skills bring (`localToolsOf`, read from the roster, never from the request). The agent and the person are read from the token's claims. An unknown token, one past its `exp`, or one whose runs have all ended gets `401`; a group the agent does not have gets `403`. A turn that runs its harness twice at once keeps its grant until the last run ends.
+- **Limits.** Only `POST /tool/<group>/<command>`; the `Host` must be this server's loopback address (`403` otherwise); a body over 1 MB is `413`; a body that is too slow is cut off (10 s); at most 4 calls at the same time for one token (`429`); a tool that fails gives a fixed `500` text with no detail.
+- **Credentials.** None are on the worker. See "Connections of a turn".
+
+## Connections of a turn
+
+A tool needs a person's connection (their Plaud, a calendar). It asks Tonoman Cloud with the turn token of the tool call that is running (`src/v2/worker/connections.ts`, `turnconnections.ts`). The worker holds no pool credential, no secret reference and no refresh token.
+- `GET /v1/turn/connections?kind=plaud|google|ics` lists the logins this person may use: `{kind, alias, label, scope: "mine"|"shared", status}`. `label` is what `--login` takes. A person with no person behind the turn (`user: "-"`) is listed shared logins only, and has no `mine`.
+- `POST /v1/turn/connections/:kind/:alias/access-token` answers `{accessToken, expiresAt (ms or null)}`. For Plaud it also gives `token`, the stored token set **without** its refresh token (for the old captured bearer: the bearer and the app headers). Cloud refreshes (Google, and Plaud's OAuth tokens); a login that is past its expiry answers `409 login_expired`, and the tool says the login is not connected. A login that is not there, or not this person's, is the same `404`.
+- `GET /v1/turn/connections/ics/:alias/feed` answers the text of an ics calendar; the feed address stays in Cloud.
+- In a v2 turn the person connects in the Hub. A chat command that saves a login in the worker would store it where Cloud cannot read it.
+
+## Budgets: what is counted
+
+A per-agent budget counts the model calls of turns, skill runs, jobs, notices and vault refreshes: each of their work items carries `payload.agent`, and the gateway names the agent from it. A per-person budget counts turns only, because only a turn has `payload.user`.
+
 ## Codex and the Bedrock route (checked 2026-11-30)
 
 **Codex cannot use the Bedrock route of the gateway as it is.** Checked with Codex CLI 0.172.0 against a fake server that logged each request, with a provider whose `base_url` was `<gateway>/v1/llm/bedrock`:
