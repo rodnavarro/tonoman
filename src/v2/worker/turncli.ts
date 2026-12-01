@@ -34,8 +34,9 @@ export function cliRun<A extends unknown[]>(
       let binDir: string;
       try {
         binDir = await install();
-      } catch {
-        // No path, no token and no error text of the file system in the message.
+      } catch (e) {
+        // The worker's log says why (the system code); the person's turn gets no path, no token and no error text of the file system.
+        console.log(`worker: the tonoman command could not be installed: ${(e as { code?: string }).code ?? (e as Error).name}`);
         throw new Error("the tonoman command could not be installed for this turn");
       }
       // The groups come from the agent the token names, as the roster has it now, never from the request. The grant is taken back when the run ends, however it ends.
