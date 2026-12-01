@@ -133,3 +133,31 @@ describe("the lookups have indexes (migration 0017)", () => {
     expect(idx).toMatch(/'agent'.*'skill'|agent.*skill/s);
   });
 });
+
+describe("the locks of a start, with many writers at once (no deadlock, no lost start, no double)", () => {
+  it("60 rounds of mixed starts at the same time (keys, no keys, two skills of one agent, two agents, the same key twice): no deadlock, each key once, each id once, the cap of each skill kept", async () => {
+    let errors = 0;
+    for (let round = 0; round < 60; round++) {
+      await t.pool.query("DELETE FROM skill_run");
+      await t.pool.query("DELETE FROM work");
+      const k = (n: number) => `r${round}-k${n}`;
+      const starts = [
+        ...Array.from({ length: 6 }, (_, i) => startSkillRun(t.pool, { poolId: "p1", workflowId: `a${i}`, run: run({ idempotencyKey: k(i % 3) }) })), // 3 keys, each sent twice
+        ...Array.from({ length: 4 }, (_, i) => startSkillRun(t.pool, { poolId: "p1", workflowId: `b${i}`, run: { ...run({ idempotencyKey: k(10 + (i % 2)) }), skill: "meeting-recap", body: "run-skill" } })),
+        ...Array.from({ length: 3 }, (_, i) => startSkillRun(t.pool, { poolId: "p1", workflowId: `c${i}`, run: { ...run(), agent: "g-other" } })),
+        ...Array.from({ length: 3 }, (_, i) => startSkillRun(t.pool, { poolId: "p2", workflowId: `d${i}`, run: run({ idempotencyKey: k(0) }) })), // the same key in another pool is another run
+        startSkillRun(t.pool, { poolId: "p1", workflowId: "same", run: run() }),
+        startSkillRun(t.pool, { poolId: "p1", workflowId: "same", run: run() }), // the same id twice
+      ].map((p) => p.catch((e) => (errors++, e)));
+      const r = await Promise.all(starts);
+      expect(r.filter((x) => x instanceof Error)).toEqual([]);
+      const rows = (await t.pool.query("SELECT pool_id, payload->>'workflowId' AS w, payload->>'idempotencyKey' AS k FROM work")).rows as { pool_id: string; w: string; k: string | null }[];
+      const keys = rows.filter((x) => x.k).map((x) => `${x.pool_id}|${x.k}`);
+      expect(new Set(keys).size).toBe(keys.length); // each key once in a pool
+      expect(rows.filter((x) => x.w === "same")).toHaveLength(1); // the same id, once
+      expect(rows.filter((x) => x.pool_id === "p1" && x.k?.endsWith("-k0"))).toHaveLength(1);
+      expect(rows.filter((x) => x.pool_id === "p2")).toHaveLength(1);
+    }
+    expect(errors).toBe(0);
+  }, 120_000);
+});

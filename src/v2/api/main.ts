@@ -35,10 +35,19 @@ export function listenPort(env: NodeJS.ProcessEnv): number {
   return n;
 }
 
+/** The address runtime-api listens on: `TONOMAN_API_HOST`, and every interface when it is not set or blank (as it always was: the image listens inside its own network). A machine that is on a LAN sets it, for example to 127.0.0.1. A value that is not an address stops the start. */
+export function listenHost(env: NodeJS.ProcessEnv): string {
+  const raw = (env.TONOMAN_API_HOST ?? "").trim();
+  if (raw === "") return "0.0.0.0";
+  if (raw.length > 253 || !/^[A-Za-z0-9.:_-]+$/.test(raw)) throw new Error(`TONOMAN_API_HOST must be an address (an IP or a host name), not "${raw.slice(0, 40)}"`);
+  return raw;
+}
+
 export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const url = env.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL is not set");
   const port = listenPort(env);
+  const host = listenHost(env);
   const db = openPool(url);
   const ran = await migrate(db);
   if (ran.length) process.stdout.write(`migrations run: ${ran.join(", ")}\n`);
@@ -112,8 +121,8 @@ export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void
   // The Slack sockets. Under an advisory lock, one instance reads each agent's socket.
   const slack = startSlackInbound(db, { env, refs: registryRefs, log: (l) => process.stderr.write(`${l}
 `) });
-  await new Promise<void>((r) => srv.listen(port, "0.0.0.0", r));
-  process.stdout.write(`runtime-api listening on ${port}\n`);
+  await new Promise<void>((r) => srv.listen(port, host, r));
+  process.stdout.write(`runtime-api listening on ${host}:${port}\n`);
   const stop = () => {
     stopLink();
     void slack.stop();

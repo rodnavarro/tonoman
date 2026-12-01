@@ -8,13 +8,13 @@ export async function rosterAgents(db: Pool, poolId: string): Promise<{ id: stri
 }
 
 /**
- * The version of the pool's roster: the SUM of the counters of its agents (disabled ones too). Each change of an agent raises that agent's counter by 1 and nothing lowers it, so the sum rises by at
- * least 1 on ANY change of ANY agent, and is the same when nothing changed. The highest counter was not enough: a change to an agent whose counter was below the highest did not move it, and the
- * workers (GET /v1/roster?since=<version> answers 304 on the same number) kept the old config until they were restarted. An agent that moves to another pool lowers the sum of the old pool: the
- * number is then different from the one a worker holds, which also gives it the new roster (it asks for 304 only on equality).
+ * The version of the pool's roster: ONE counter on the pool row (migration 0018). A trigger raises it by 1 for every change of an agent of the pool, in the same transaction as the change (an insert, an
+ * update of any column, a delete; an agent that moves to another pool raises both pools), and nothing lowers it, so a number that a worker holds is never reached again. A worker asks
+ * `GET /v1/roster?since=<version>` and gets 304 on the same number. (It was the highest counter of the agents, which did not move for an agent below the highest, and then the sum, which fell when an
+ * agent moved away and could equal an old number by chance.)
  */
 export async function rosterVersion(db: Pool, poolId: string): Promise<number> {
-  return (await db.query("SELECT coalesce(sum(config_version), 0)::int AS v FROM agent WHERE pool_id = $1", [poolId])).rows[0].v;
+  return (await db.query("SELECT roster_version AS v FROM pool WHERE id = $1", [poolId])).rows[0]?.v ?? 0;
 }
 
 /** The config of an agent that may take a job on this pool, or nothing. */

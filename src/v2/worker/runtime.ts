@@ -80,7 +80,7 @@ export function configFromRoster(agents: RosterRow[], o: { identityFile?: (name:
       // fall back to the token of the environment, which is another agent's. A row with no ref keeps the environment (`wire` reads it).
       const t = o.tokens?.get(row.id);
       const teams = entry.channel === "teams";
-      if (t && (!t.bot || (!teams && !t.app))) {
+      if (t && tokensMissing(row, t)) {
         o.log?.(`roster: skipping ${entry.name ?? row.id} - the ${!t.bot ? "bot" : "app"} token ref cannot be read`);
         continue;
       }
@@ -96,6 +96,12 @@ export function configFromRoster(agents: RosterRow[], o: { identityFile?: (name:
   const cfg = { agents: out } as Config;
   applyDefaults(cfg);
   return cfg;
+}
+
+/** Whether the tokens that a Cloud row names by ref are not all there: the bot token, and for Slack the app token too (a Teams agent has no app token). The one rule of the roster and of the refresh that looks again. */
+export function tokensMissing(row: RosterRow, t: { bot: string; app: string }): boolean {
+  const teams = (row.config as { channel?: string }).channel === "teams";
+  return !t.bot || (!teams && !t.app);
 }
 
 /** Writes the identity text of an agent to a file, as v1 does (the harness takes a file). Failing to write is said and leaves the agent without it. */
@@ -120,6 +126,8 @@ interface Built {
   wired: ReturnType<typeof wire>;
   admitDeps: Awaited<ReturnType<typeof buildTurnDeps>>["admitDeps"];
   activities: ReturnType<typeof makeActivities>;
+  /** The Cloud rows that can take turns but were left out because a token ref could not be read. The refresh reads their refs again (a mounted secret may appear after the start). */
+  skipped: RosterRow[];
   /** The capability plane of this build. It is closed when a newer build takes over. */
   plane?: Awaited<ReturnType<typeof startSkillPlane>>;
 }
@@ -266,14 +274,22 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       await fill(name, "drops").catch((e) => log(`schedules of ${name} (drops): ${(e as Error).message}`));
     }
     log(`roster ${roster.version}: ${wired.size} agent(s) can take turns`);
-    return { version: roster.version, tag: rosterTag(roster.agents), wired, admitDeps: b.admitDeps, activities: makeActivities(deps as typeof b.deps), plane };
+    const skipped = roster.agents.filter((row) => (row.source ?? "file") === "cloud" && canTakeTurns(row) && tokens.has(row.id) && tokensMissing(row, tokens.get(row.id)!));
+    return { version: roster.version, tag: rosterTag(roster.agents), skipped, wired, admitDeps: b.admitDeps, activities: makeActivities(deps as typeof b.deps), plane };
   };
 
   /** The runtime of the current roster. It is built again when the roster version changes. */
   const refresh = async (): Promise<Built> => {
     if (built) {
       const r = await client.roster(built.version, built.tag).catch(() => null); // 304 or a failure: keep what we have. A new version or new values: build again.
-      if (!r) return built;
+      if (!r) {
+        // The roster is the same, but an agent that was left out for a secret that could not be read may have its secret now (a mounted secret that shows up after the start): the refs of the skipped agents are read
+        // again each time (a file read each), and the runtime is built again when one of them is complete. It says so once: the next build has no such agent.
+        const now = built.skipped.length ? await resolveCloudTokens(built.skipped, {}).catch(() => undefined) : undefined; // no log: it would say "cannot be read" at every interval
+        const ready = built.skipped.filter((row) => now?.get(row.id) && !tokensMissing(row, now.get(row.id)!));
+        if (!ready.length) return built;
+        for (const row of ready) log(`roster: ${row.id} can take turns now (its secret is there)`);
+      }
     }
     building ??= build().finally(() => (building = undefined));
     const next = await building;

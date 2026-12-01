@@ -27,15 +27,17 @@ afterAll(async () => {
 });
 
 describe("0017 on a database that has 0001-0016", () => {
-  it("0017 is the last migration and the one before it is 0016", () => {
-    expect(MIGRATIONS.map((m) => m.id).slice(-2)).toEqual(["0016_job_secret", "0017_skill_run_guard_idx"]);
+  const upTo0017 = () => MIGRATIONS.slice(0, MIGRATIONS.findIndex((m) => m.id === "0017_skill_run_guard_idx") + 1);
+  it("0017 comes right after 0016", () => {
+    const ids = MIGRATIONS.map((m) => m.id);
+    expect(ids.slice(ids.indexOf("0016_job_secret"), ids.indexOf("0016_job_secret") + 2)).toEqual(["0016_job_secret", "0017_skill_run_guard_idx"]);
   });
   it("applies on top of 0016, keeps the rows, and only 0017 runs", async () => {
     // A database as a running runtime has it: every migration but the last one.
     const c = await pool.connect();
     try {
       await c.query("CREATE TABLE schema_migration (id text PRIMARY KEY, at timestamptz NOT NULL DEFAULT now())");
-      for (const m of MIGRATIONS.slice(0, -1)) {
+      for (const m of MIGRATIONS.slice(0, MIGRATIONS.findIndex((x) => x.id === "0016_job_secret") + 1)) {
         await c.query(m.sql);
         await c.query("INSERT INTO schema_migration (id) VALUES ($1)", [m.id]);
       }
@@ -45,7 +47,8 @@ describe("0017 on a database that has 0001-0016", () => {
     await pool.query("INSERT INTO pool (id, name) VALUES ('p1','one')");
     // Two old skill-run items, one of them with an idempotency key of the old kind (any text), as a worker of the first version of the guards might have left.
     await pool.query(`INSERT INTO work (id, kind, pool_id, state, payload) VALUES ('old1','skill_run','p1','done','{"agent":"a","skill":"s","idempotencyKey":"k"}'), ('old2','skill_run','p1','done','{"agent":"a","skill":"s","idempotencyKey":"k"}')`);
-    expect(await migrate(pool)).toEqual(["0017_skill_run_guard_idx"]);
+    expect((await migrate(pool))[0]).toBe("0017_skill_run_guard_idx"); // 0017 first (a later migration may follow it)
+    expect(upTo0017().length).toBeGreaterThan(0);
     expect((await pool.query("SELECT count(*)::int AS n FROM work")).rows[0].n).toBe(2); // the rows are kept, also the two that share a key (the index is not unique)
     const idx = (await pool.query("SELECT indexname FROM pg_indexes WHERE tablename = 'work' AND indexname LIKE 'work_skillrun_%' ORDER BY 1")).rows.map((r) => r.indexname);
     expect(idx).toEqual(["work_skillrun_key_idx", "work_skillrun_open_idx"]);

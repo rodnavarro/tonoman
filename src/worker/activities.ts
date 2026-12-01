@@ -1689,7 +1689,7 @@ export function receiptsOf(skills: { name: string; version?: number; config?: Re
 }
 
 /** What the turn is told about `tonoman` (CLI-SMALL-CONTEXT), and how to use brains well. */
-function guidanceFor(
+export function guidanceFor(
   provider: "claude" | "codex",
   receipts?: { entities?: string[] },
   cloudTools: CloudTool[] = [],

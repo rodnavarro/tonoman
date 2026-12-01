@@ -100,9 +100,11 @@ describe("api", () => {
     await t.pool.query("INSERT INTO agent (id, pool_id, config, config_version) VALUES ('a1','p1','{\"x\":1}',3), ('a2','p2','{}',9)");
     const r = await fetch(base + "/v1/roster", { headers: H });
     const body = await r.json();
-    expect(body.version).toBe(3);
+    expect(body.version).toBe(1); // one insert in this pool: the counter of the pool (another pool's agent does not count)
     expect(body.agents).toEqual([{ id: "a1", source: "file", config: { x: 1 } }]); // the shape of the row depends on its source (see roster.test.ts)
-    expect((await fetch(base + "/v1/roster?since=3", { headers: H })).status).toBe(304);
+    expect((await fetch(base + "/v1/roster?since=1", { headers: H })).status).toBe(304);
+    await t.pool.query("UPDATE agent SET config = '{\"x\":2}' WHERE id = 'a1'");
+    expect((await fetch(base + "/v1/roster?since=1", { headers: H })).status).toBe(200); // any change of an agent moves it
   });
 
   it("puts a gateway token in the payload of a claimed item when it has a secret", async () => {
