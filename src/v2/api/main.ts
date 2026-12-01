@@ -26,10 +26,19 @@ import { CloudClient } from "../cloud/client";
 import { TurnEnds } from "../cloud/turnend";
 import { RegistryRefs } from "../cloud/refs";
 
+/** The port runtime-api listens on. A blank `PORT` is not set: `Number("")` is 0, which would mean a random port that nothing knows. A value that is not a port stops the start. */
+export function listenPort(env: NodeJS.ProcessEnv): number {
+  const raw = (env.PORT ?? "").trim();
+  if (raw === "") return 8080;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > 65535) throw new Error(`PORT must be a port number from 1 to 65535, not "${raw}"`);
+  return n;
+}
+
 export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const url = env.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL is not set");
-  const port = Number(env.PORT ?? 8080);
+  const port = listenPort(env);
   const db = openPool(url);
   const ran = await migrate(db);
   if (ran.length) process.stdout.write(`migrations run: ${ran.join(", ")}\n`);
