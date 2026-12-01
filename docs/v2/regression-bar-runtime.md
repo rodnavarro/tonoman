@@ -10,7 +10,7 @@ Tonoman Cloud #417 is the list of everything the book shows. This file is the pa
 | 2 | A job (`POST /v1/jobs`) runs and returns a result | stack | #417 section C; `tonoman-v2-eng`: jobs `3f9dbfd8-...`, `b3051011-...` | none |
 | 3 | A budget stops a job at the gateway | stack | `tonoman-v2-eng`, image with #122: job 1 ran (814 tokens), job 2 failed at once with `402 budget_exceeded`, rows 200 and 402 with `agent_id` | the bug that jobs had no agent was fixed by #122; before it, jobs were never limited |
 | 4 | The Hub chat shows the message of a refused (402) turn | not proved | the gateway answer is proved; what the Hub chat prints is not | one Hub chat turn over budget on a stack |
-| 5 | Per-person budgets | unit | only a turn has `payload.user`, so only turns count per person (contract, "Budgets: what is counted") | one stack run with two people |
+| 5 | Per-person budgets | unit | only a turn has `payload.user`, so only turns count per person (contract, "Budgets: what is counted"); `TONOMAN_AGENT_BUDGETS` gives a named test agent a budget (3 tests); the proof script is written (`tools/v2-proofs/per-person-budget.sh`) | one stack run with two people (owner: engine, in the proof window) |
 | 6 | Codex turns use the gateway and its budget | not served | Codex 0.172.0 speaks the Responses API only; the gateway has no such route (#116) | a decision: a new gateway route, or accept that Codex turns have no budget stop |
 | 7 | A job brings its own MCP servers; the connection is pinned to the checked address | stack (http) | integration: a `tools: true` job through the worker's local proxy to a container name; QA: real Claude Code 2.1.332 connects through the proxy with a dead HTTP proxy in the environment | an `https` server through the pin (needs a certificate); an idle upstream (the run's time limit ends it) |
 | 8 | A turn has the `tonoman` command made from its turn token; its shell is `tonoman` only | unit + real Claude | #120, #121: QA ran real Claude Code (`Bash(tonoman:*)`: chains, `$()`, pipes refused); modes proved in a Linux container (node 22) | one turn on a stack that runs `tonoman vault list` |
@@ -41,3 +41,7 @@ Tonoman Cloud #417 is the list of everything the book shows. This file is the pa
 6. **The Helm chart on a cluster (box 22).**
 7. **Per-person budgets on a stack (box 5).**
 8. **The pool slot cap with two real workers (box 18).**
+
+## Decision for Rod: where a Cloud agent's budget comes from
+
+Today a Cloud agent's budget cannot come from Cloud: `applyRoster` stores the served entry as the agent's config and overwrites it on each sync, and Cloud sends no `budget`. So a budget for a Cloud agent is an operator knob in the runtime's environment (`TONOMAN_AGENT_BUDGETS` for named agents, `TONOMAN_BUDGET_DEFAULT` for all). A budget set in the Hub would need only this: Cloud puts a `budget` field in the served agent entry (`{unit, perAgent: {day, month}, perUser: {day, month}}`, checked with the same rules as `parseBudget`), because the runtime already stores the whole entry and the gateway already reads `config.budget` of the agent. Per person (a different limit for one person) would need one more field keyed by the person's account; the gateway counts per person by the chat id or account in the turn's user, so that key must be the same id.
