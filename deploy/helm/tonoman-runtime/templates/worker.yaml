@@ -25,7 +25,7 @@ spec:
       {{- end }}
       containers:
         - name: worker
-          image: {{ include "tr.image" $ }}
+          image: {{ include "tr.image" (list $ "worker") }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           args: ["node", "/opt/tonoman/dist/cli.js", "worker", "--v2"]
           env:
