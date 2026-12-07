@@ -2,7 +2,9 @@
 # docs/v2/contract.md. Nothing here names a customer: an install sets its own values.
 
 image:
-  repository: ghcr.io/rodnavarro/tonoman
+  # One build, two names (the same image, the same digest): the api and the workers each have their own, like their containers.
+  apiRepository: ghcr.io/rodnavarro/tonoman-api
+  workerRepository: ghcr.io/rodnavarro/tonoman-worker
   tag: ""            # required: a published tag, for example pr-30 or v2.0.0
   digest: ""         # optional: sha256:... pins the exact image; the tag is then only a label
   pullPolicy: IfNotPresent

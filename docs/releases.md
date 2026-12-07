@@ -1,7 +1,7 @@
 # Releases
 
-The runtime ships as one image, `ghcr.io/rodnavarro/tonoman`, built by `.github/workflows/publish-images.yml`
-from `build/gateway/Containerfile`. The same image runs as the worker and as the auth sidecar, on the
+The runtime ships as one image, built by `.github/workflows/publish-images.yml`
+from `build/gateway/Containerfile`. One build is pushed under three names, with the same tag and digest: `ghcr.io/rodnavarro/tonoman-api` (runtime-api) and `ghcr.io/rodnavarro/tonoman-worker` (the workers) for the v2 Helm chart and the test stacks, and `ghcr.io/rodnavarro/tonoman` for v1 and `tonomanctl`. The same image runs as the worker and as the auth sidecar, on the
 Cloud's pool and on a person's own machine.
 
 ## Cutting a release

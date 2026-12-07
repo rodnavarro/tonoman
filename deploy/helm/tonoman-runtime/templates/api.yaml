@@ -44,7 +44,7 @@ spec:
       securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000 }
       containers:
         - name: api
-          image: {{ include "tr.image" . }}
+          image: {{ include "tr.image" (list . "api") }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: ["node", "/opt/tonoman/dist/cli.js", "api"]
           ports: [{ name: http, containerPort: {{ .Values.api.port }} }]

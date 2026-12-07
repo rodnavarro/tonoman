@@ -59,6 +59,9 @@ jobs:
           set -euo pipefail
           owner="${GITHUB_REPOSITORY_OWNER,,}"   # GHCR requires a lowercase owner
           echo "image=${REGISTRY}/${owner}/tonoman" >> "$GITHUB_OUTPUT"
+          # The runtime is one build with three names: `tonoman-api` and `tonoman-worker` (v2: the Helm chart and the stacks) and `tonoman` (v1 and tonomanctl).
+          echo "api=${REGISTRY}/${owner}/tonoman-api" >> "$GITHUB_OUTPUT"
+          echo "worker=${REGISTRY}/${owner}/tonoman-worker" >> "$GITHUB_OUTPUT"
           if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
             echo "tag=pr-${{ github.event.pull_request.number }}" >> "$GITHUB_OUTPUT"
             echo "latest=0" >> "$GITHUB_OUTPUT"
@@ -86,8 +89,11 @@ jobs:
       - name: Build and push (amd64 and arm64)
         run: |
           set -euo pipefail
-          tags=(-t "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}")
-          if [ "${{ steps.meta.outputs.latest }}" = "1" ]; then tags+=(-t "${{ steps.meta.outputs.image }}:latest"); fi
+          tags=()
+          for img in "${{ steps.meta.outputs.image }}" "${{ steps.meta.outputs.api }}" "${{ steps.meta.outputs.worker }}"; do
+            tags+=(-t "$img:${{ steps.meta.outputs.tag }}")
+            if [ "${{ steps.meta.outputs.latest }}" = "1" ]; then tags+=(-t "$img:latest"); fi
+          done
           docker buildx build --platform linux/amd64,linux/arm64 --push \
             -f build/gateway/Containerfile \
             --build-arg "TONOMAN_VERSION=${{ steps.meta.outputs.tag }}" \
@@ -100,8 +106,10 @@ jobs:
         run: |
           {
             echo "### Published"
-            echo "- \`${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}\`"
-            [ "${{ steps.meta.outputs.latest }}" = "1" ] && echo "- \`${{ steps.meta.outputs.image }}:latest\`"
+            for img in "${{ steps.meta.outputs.image }}" "${{ steps.meta.outputs.api }}" "${{ steps.meta.outputs.worker }}"; do
+              echo "- \`$img:${{ steps.meta.outputs.tag }}\`"
+              [ "${{ steps.meta.outputs.latest }}" = "1" ] && echo "- \`$img:latest\`"
+            done
             echo ""
             echo "First publish only: set the package's visibility to Public under the repository's Packages settings."
           } >> "$GITHUB_STEP_SUMMARY"
