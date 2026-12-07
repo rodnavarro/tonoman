@@ -30,6 +30,14 @@ describe("the lazy turn runtime", () => {
     expect(calls).toEqual(["scope hub", "adopt bot C1", "admit bot", "runTurn", "postNotice", "skillActs", "refresh"]);
   });
 
+  it("forwards the way to ask Cloud's policy gate to admit (#401)", async () => {
+    const seen: unknown[] = [];
+    const real = { admit: async (_a: string, _e: unknown, cloud: unknown) => (seen.push(cloud), { admitted: true }) } as never;
+    const lazy = lazyTurnRuntime(async () => real, async () => {});
+    await lazy.admit("bot", {} as never, { apiUrl: "http://cloud.test", token: "tt1.x.y" });
+    expect(seen).toEqual([{ apiUrl: "http://cloud.test", token: "tt1.x.y" }]);
+  });
+
   it("has the same keys as the real runtime (a method added there must be forwarded here)", async () => {
     const real = await createTurnRuntime({} as never, new AbortController().signal);
     const lazy = lazyTurnRuntime(async () => real, async () => {});
