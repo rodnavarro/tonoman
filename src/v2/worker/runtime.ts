@@ -45,6 +45,7 @@ import { receiptsOf } from "../../worker/activities";
 import { createReceiptsTool } from "./receiptstool";
 import { webFetchAnswer } from "../../web/fetch";
 import { personRuns } from "./plaudpersons";
+import { turnPolicyGate, type TurnCloud } from "./turnpolicy";
 import { plaudPerPerson } from "../../worker/flowcfg";
 
 /** PURE: the Claude session id of a session key. The queue holds the key, so the id comes from it. */
@@ -136,6 +137,8 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
   /** The operator set TONOMAN_GATEWAY_SERVES_LOGINS on a gateway: the login gate asks nothing (off by default). */
   const servesLogins = !!how.servesLogins;
   /** What the queue says about the session of the turn that is running. */
+  // The policy gate of a turn, with its one-minute memory of a yes (turnpolicy.ts).
+  const policyGate = turnPolicyGate();
   const sessions = new AsyncLocalStorage<{ key: string; resume: boolean }>();
   /** The trace of the turn that is running. */
   const traces = new AsyncLocalStorage<{ rec: EventRecorder; tools: ToolTracker; state: { usage?: TurnUsage } }>();
@@ -307,10 +310,13 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     async adopt(agent: string, conversation: string, channelRef: unknown) {
       (await current()).wired.get(agent)?.conn.adopt?.(conversation, channelRef);
     },
-    async admit(agent: string, env: Envelope) {
+    async admit(agent: string, env: Envelope, cloud?: TurnCloud) {
       const b = await current();
       const a = b.wired.get(agent);
-      return a ? admit(b.admitDeps, agent, a, env) : null;
+      if (!a) return null;
+      // POLICY-AGENT-GATE (#401): with Cloud's token for this turn, the policy check asks Cloud's turn route, for Slack, Teams and the runtime's own messages.
+      const deps = cloud ? { ...b.admitDeps, policies: { check: async (_name: string, who: { slackUserId: string }) => policyGate(cloud, agent, who.slackUserId) } } : b.admitDeps;
+      return admit(deps, agent, a, env);
     },
     async runTurn(input: TurnInput, session) {
       const b = await current();

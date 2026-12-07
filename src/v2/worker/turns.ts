@@ -14,11 +14,12 @@ import { harnessEnvFor, turnTokenEnv, type Inference } from "./harnessenv";
 import { channelConversation } from "../channels/keys";
 import { EventRecorder, toRunUsage } from "./events";
 import type { HandlerContext } from "./loop";
+import type { TurnCloud } from "./turnpolicy";
 
 /** What a turn needs from the worker's runtime. `createTurnRuntime` makes the real one. */
 export interface TurnRuntime {
-  /** Runs the gates for one message. `null` when the agent is not in the roster. */
-  admit(agent: string, env: Envelope): Promise<Admission | null>;
+  /** Runs the gates for one message. `null` when the agent is not in the roster. `cloud` is how the policy gate asks Cloud (this turn's token); a turn without it has no policy gate. */
+  admit(agent: string, env: Envelope, cloud?: TurnCloud): Promise<Admission | null>;
   /** Gives the agent's connector the channel address that runtime-api saved with the conversation (Teams). Before any send. */
   adopt?(agent: string, conversation: string, channelRef: unknown): Promise<void>;
   /** Runs a whole work item with one built runtime, so a roster change in the middle does not swap the connectors.
@@ -131,7 +132,9 @@ async function turnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext, re
   // The gates may answer in the channel, and the Hub connector posts to the work item: they run in the turn's context too.
   const turnCtx = contextFor(signal, item.id, rec);
   if (p.channelRef) await rt.adopt?.(p.agent, p.conversation, p.channelRef);
-  const admission = await runInTurn(turnCtx, () => rt.admit(p.agent, env));
+  // The policy gate asks Cloud with this turn's token (#401). Without a token and an address (a runtime with no Cloud), it has no one to ask.
+  const cloud = p.turnToken && p.cloudApiUrl ? { apiUrl: p.cloudApiUrl, token: p.turnToken } : undefined;
+  const admission = await runInTurn(turnCtx, () => rt.admit(p.agent, env, cloud));
   if (!admission) return { state: "failed", error: `harness_error: no agent "${p.agent}" in the roster` };
   // A message the gates stopped starts no turn. The gate has said what it had to say in the channel.
   if (!admission.admitted) return { state: "done" };
