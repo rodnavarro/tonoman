@@ -241,3 +241,12 @@ describe("Router — auth failure → actionable notice (gw-auth-actionable)", (
     expect(appended.length).toBeGreaterThan(0); // the recovered turn IS committed
   });
 });
+
+describe("buildPrompt — attached files (#526)", () => {
+  it("names each file by its plain name and says to pass the name only, no folder", () => {
+    const p = buildPrompt("Atlas", "", [], { ...env, text: "file this", mediaPaths: ["/tmp/turn-9/lunch.jpg"] });
+    expect(p).toContain("/tmp/turn-9/lunch.jpg"); // the model still reads the picture by its path
+    expect(p).toContain("name: lunch.jpg");
+    expect(p).toMatch(/pass the name only, no folder/i);
+  });
+});
