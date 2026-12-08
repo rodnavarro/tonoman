@@ -110,7 +110,11 @@ export function createReceiptsTool(o: {
     if (typeof named !== "string" || !named.trim()) return { status: 400, text: "Name the attached file (--file <name>)." };
     const name = named.trim();
     const mine = /[\\/]/.test(name) ? undefined : (o.turnFiles?.() ?? []).find((p) => path.basename(p) === name);
-    if (!mine) return { status: 403, text: "That is not a file the person sent in this conversation. Only a file they sent can be filed." };
+    if (!mine) {
+      const plain = path.basename(name.replace(/\\/g, "/"));
+      const hint = /[\\/]/.test(name) && plain ? ` Pass the name only, no folder: --file ${plain}.` : "";
+      return { status: 403, text: `That is not a file the person sent in this conversation. Only a file they sent can be filed.${hint}` };
+    }
     let fh: fs.FileHandle | undefined;
     try {
       const l = await fs.lstat(mine);
