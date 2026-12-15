@@ -22,6 +22,8 @@ import { noteEventsWritten } from "../cloud/pushwake";
 import { rosterTag } from "../worker/rosterrow";
 import type { McpHttpServer } from "../mcpservers";
 import { withTurnMcp } from "./turnmcp";
+import { MAX_LOGIN_BYTES, PERSON } from "../cloud/logins";
+import { CloudError } from "../cloud/client";
 
 /** A vault refresh ended: publish its index (checked: the vault of the item, small, the index's own fields), and queue the vault again when the refresh got only part of the way. */
 async function finishVaultRefresh(db: Pool, opts: ApiOptions, poolId: string, w: { id: string; payload: unknown }, b: { state?: string; result?: unknown }): Promise<void> {
@@ -104,6 +106,8 @@ export interface ApiOptions {
   mcpAllowedHosts?: string[];
   /** The MCP servers of agents' turns (`turnMcpServers` of the config, with their header values): they join the claim of that agent's turn only (turnmcp.ts). */
   turnMcpServers?: Map<string, McpHttpServer[]>;
+  /** Agents' Claude logins kept sealed in Cloud (cloud/logins.ts): the worker's `GET`/`PUT /v1/logins/:agent`. Absent: a runtime with no Cloud keeps none. */
+  logins?: { get(poolId: string, agent: string, person?: string): Promise<string | null>; put(poolId: string, agent: string, person: string | undefined, value: string): Promise<boolean> };
   /** The agents whose turns get ONLY their turn servers (`only` in `turnMcpServers`): their claim says `mcpOnly`. */
   turnMcpOnly?: ReadonlySet<string>;
   /** Signs the gateway token that a claimed work item carries. Without it, no token is added. */
@@ -308,6 +312,28 @@ export function createApi(opts: ApiOptions): http.Server {
       } catch (e) {
         if (e instanceof RecordRejected) return err(400, "record_rejected", e.message);
         throw e;
+      }
+    }
+
+    // An agent's Claude login, kept sealed in Cloud (cloud/logins.ts): the worker restores it after a restart and stores it after a sign-in or a refresh.
+    // The pool comes from the token, the agent from the path, and it must be an agent of that pool. The value is passed through and never logged.
+    const login = /^\/v1\/logins\/([^/]+)$/.exec(p);
+    if (login && (method === "GET" || method === "PUT")) {
+      if (!opts.logins) return err(404, "no_logins", "this runtime keeps no logins in Cloud");
+      const agent = decodeURIComponent(login[1]);
+      const person = url.searchParams.get("person") || undefined;
+      if (person !== undefined && !PERSON.test(person)) return err(400, "bad_request", "person must be letters, digits, _ or -");
+      if (!(await agentIsServed(db, poolId, agent))) return err(404, "unknown_agent", `no agent "${agent}" in this pool`);
+      try {
+        if (method === "GET") {
+          const value = await opts.logins.get(poolId, agent, person);
+          return value === null ? err(404, "no_login", "no login is stored for this agent") : json(200, { value });
+        }
+        const value = (body as { value?: unknown } | undefined)?.value;
+        if (typeof value !== "string" || !value || Buffer.byteLength(value) > MAX_LOGIN_BYTES) return err(400, "bad_request", "value must be the login file, at most 64 KiB");
+        return (await opts.logins.put(poolId, agent, person, value)) ? json(200, { stored: true }) : err(404, "no_logins", "this pool has no Cloud credential to keep the login with");
+      } catch (e) {
+        return err(502, "cloud_unavailable", `Cloud did not take the login (${e instanceof CloudError ? e.status : (e as Error).name})`);
       }
     }
 
