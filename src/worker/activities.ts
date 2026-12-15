@@ -422,6 +422,9 @@ export interface TurnRunReq {
   lean?: boolean;
   /** `tonoman` as one tool, for a harness with no shell (Codex). */
   mcpServers?: McpServerSpec[];
+  /** v2: the operator's MCP servers of this turn (turnMcpServers), added by the v2 runtime: their config file and names. Never a header value. */
+  mcpConfigFile?: string;
+  mcpServerNames?: string[];
   /** `tonoman`, the turn's one command (cli.md in Tonoman Cloud). */
   cli?: { binDir: string; env: Record<string, string> };
   /** Web search for this turn (TOOL-WEB-SEARCH); false only for an agent not granted it. */

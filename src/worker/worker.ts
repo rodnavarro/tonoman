@@ -887,6 +887,10 @@ function runClosure(runner: TurnRunner, cfg: AgentConfig, users?: TurnUsers): Wi
           configHome: runAs ? homeIn(runAs, cfg.name, providerOf(cfg)) : perPerson ? configHomeOf(cfg, r.user) : undefined,
           runAs,
           mcpServers: r.lean ? undefined : r.mcpServers,
+          // The operator's MCP servers of a turn (v2 turnMcpServers): their config file and names. Left out here, Claude Code got neither the
+          // file nor their tools, and the turn ran without them (TURN-MCP).
+          mcpConfigFile: r.lean ? undefined : r.mcpConfigFile,
+          mcpServerNames: r.lean ? undefined : r.mcpServerNames,
           // `tonoman` and the agent's shell setting. Left out here, no real turn ever had either:
           // the harness tests passed and the path turns take dropped them (CLI-CLOSED-WHATEVER-FAILS).
           cli: r.lean ? undefined : r.cli,
