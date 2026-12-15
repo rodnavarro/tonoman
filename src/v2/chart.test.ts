@@ -167,3 +167,19 @@ describe.skipIf(!hasHelm)("runtime chart: the link to Cloud", () => {
     expect(out.split("---").find((d) => d.includes("-worker-"))).toContain("kubernetes.io/arch: arm64");
   });
 });
+
+describe.skipIf(!hasHelm)("runtime chart: workers on a Claude login", () => {
+  const sub = ["--set", "image.tag=x", "--set", "inference.mode=anthropic", "--set", "worker.inference=subscription"];
+
+  it("gives the workers the subscription inference, and the gateway no Anthropic key when none is named", () => {
+    const out = render(sub);
+    expect(out).toContain('{ name: TONOMAN_INFERENCE, value: "subscription" }');
+    expect(out).not.toContain("TONOMAN_ANTHROPIC_API_KEY");
+  });
+
+  it("still gives the gateway its key when one is named, and the workers follow inference.mode when no override is set", () => {
+    const out = render(["--set", "image.tag=x", "--set", "inference.mode=anthropic", "--set", "inference.anthropic.apiKeySecret=key"]);
+    expect(out).toContain("TONOMAN_ANTHROPIC_API_KEY");
+    expect(out).toContain('{ name: TONOMAN_INFERENCE, value: "anthropic" }');
+  });
+});
