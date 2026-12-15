@@ -12,42 +12,48 @@ const dropKind = dropWatch.requires[0]!.kind;
 const skill = (name: string) => ({ name }) as never;
 
 describe("connectKindsOf: what an agent may connect", () => {
-  it("an agent on the seat route with no skills and no flows: only its own sign-in", () => {
-    expect(connectKindsOf({ inference_route: "seat" })).toEqual(["claude"]);
-    expect(connectKindsOf({})).toEqual(["claude"]); // no route given: the seat, as before
-    expect(connectKindsOf({ inference_route: "seat", inference_provider: "codex" })).toEqual(["codex"]);
-  });
+  /** The voice flow switched off, so a case shows only what it is about. */
+  const noVoice = { voice: { enabled: "false" } };
 
-  it("a Cloud agent as the roster gives it (seat, shared, no skills, flows {}), whose turns get only their MCP servers: only its sign-in", () => {
-    const row = { inference_route: "seat", inference_mode: "shared", auth_state: "ok", skills: [], flows: {}, granted_tools: [] } as never;
-    expect(connectKindsOf(row)).toEqual(["claude"]);
+  it("an agent on the seat route with no skills and its voice flow off: only its own sign-in", () => {
+    expect(connectKindsOf({ inference_route: "seat", flows: noVoice })).toEqual(["claude"]);
+    expect(connectKindsOf({ flows: noVoice })).toEqual(["claude"]); // no route given: the seat, as before
+    expect(connectKindsOf({ inference_route: "seat", inference_provider: "codex", flows: noVoice })).toEqual(["codex"]);
   });
 
   it("an agent on Bedrock (or a key, or an endpoint) has no sign-in to offer, and with nothing else, nothing", () => {
-    for (const r of ["bedrock", "anthropic_key", "endpoint"] as const) expect(connectKindsOf({ inference_route: r })).toEqual([]);
+    for (const r of ["bedrock", "anthropic_key", "endpoint"] as const) expect(connectKindsOf({ inference_route: r, flows: noVoice })).toEqual([]);
+  });
+
+  it("the voice flow runs with no rows at all (as the worker runs it): the recorder and the calendars; switched off: none", () => {
+    expect(connectKindsOf({ inference_route: "bedrock" })).toEqual(["plaud", "google", "outlook", "ics"]);
+    expect(connectKindsOf({ inference_route: "bedrock", flows: {} })).toEqual(["plaud", "google", "outlook", "ics"]);
+    expect(connectKindsOf({ inference_route: "bedrock", flows: { voice: { notify_channel: "C1" } } })).toEqual(["plaud", "google", "outlook", "ics"]);
+    expect(connectKindsOf({ inference_route: "bedrock", flows: { voice: { enabled: "false" } } })).toEqual([]);
+    expect(connectKindsOf({ inference_route: "bedrock", flows: { voice: { enabled: "FALSE" } } })).toEqual([]);
+  });
+
+  it("a Cloud agent as the roster gives it (seat, shared, no skills, no voice rows): its sign-in and what its running voice flow needs; with the flow off, only its sign-in", () => {
+    const row = { inference_route: "seat", inference_mode: "shared", auth_state: "ok", skills: [], flows: {}, granted_tools: [] };
+    expect(connectKindsOf(row as never)).toEqual(["claude", "plaud", "google", "outlook", "ics"]);
+    expect(connectKindsOf({ ...row, flows: noVoice } as never)).toEqual(["claude"]);
   });
 
   it("a calendar skill brings the calendar connectors, and only those", () => {
-    expect(connectKindsOf({ inference_route: "bedrock", skills: [skill("agenda-brief")] })).toEqual(["google", "outlook", "ics"]);
+    expect(connectKindsOf({ inference_route: "bedrock", flows: noVoice, skills: [skill("agenda-brief")] })).toEqual(["google", "outlook", "ics"]);
   });
 
   it("the recap skill brings the recorder and the calendars", () => {
-    expect(connectKindsOf({ inference_route: "bedrock", skills: [skill("meeting-recap")] })).toEqual(["plaud", "google", "outlook", "ics"]);
+    expect(connectKindsOf({ inference_route: "bedrock", flows: noVoice, skills: [skill("meeting-recap")] })).toEqual(["plaud", "google", "outlook", "ics"]);
   });
 
   it("the drop-watch skill brings the connector its manifest requires", () => {
-    expect(connectKindsOf({ inference_route: "bedrock", skills: [skill("drop-watch")] })).toEqual([dropKind]);
+    expect(connectKindsOf({ inference_route: "bedrock", flows: noVoice, skills: [skill("drop-watch")] })).toEqual([dropKind]);
     expect(CONNECT_KINDS as readonly string[]).toContain(dropKind);
   });
 
-  it("a configured voice flow brings the recorder and the calendars; one switched off, or none, brings nothing", () => {
-    expect(connectKindsOf({ inference_route: "bedrock", flows: { voice: { notify_channel: "C1" } } })).toEqual(["plaud", "google", "outlook", "ics"]);
-    expect(connectKindsOf({ inference_route: "bedrock", flows: { voice: { enabled: "false" } } })).toEqual([]);
-    expect(connectKindsOf({ inference_route: "bedrock", flows: {} })).toEqual([]);
-  });
-
   it("an unknown skill, or one that needs no connector, adds nothing", () => {
-    expect(connectKindsOf({ inference_route: "bedrock", skills: [skill("receipts"), skill("not-a-skill")] })).toEqual([]);
+    expect(connectKindsOf({ inference_route: "bedrock", flows: noVoice, skills: [skill("receipts"), skill("not-a-skill")] })).toEqual([]);
   });
 
   it("keeps the order of CONNECT_KINDS, with no duplicates", () => {

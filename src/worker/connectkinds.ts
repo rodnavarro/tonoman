@@ -5,6 +5,7 @@
 // its skills and flows need (each skill's manifest says, in `requires`). An agent with none of those offers nothing but its sign-in.
 import type { AgentConfig } from "../config";
 import { CONNECT_KINDS } from "./commands";
+import { voiceSettings } from "./flowcfg";
 import type { SkillManifest } from "./skills/contract";
 import { agendaBrief } from "./skills/agenda-brief";
 import { dropWatch } from "./skills/drop-watch";
@@ -29,9 +30,10 @@ export function connectKindsOf(cfg: ConnectShape, manifests: Readonly<Record<str
   // Its own sign-in only when it answers on a seat (a Claude or Codex login). On Bedrock, a key or an endpoint there is none to make.
   if ((cfg.inference_route ?? "seat") === "seat") want.add(cfg.inference_provider === "codex" ? "codex" : "claude");
   for (const s of cfg.skills ?? []) for (const r of manifests[s.name]?.requires ?? []) needs(r.kind);
-  // A voice flow the tenant configured (a row for it, not switched off) listens to a recorder and looks up the meeting in a calendar.
-  const voice = cfg.flows?.voice;
-  if (voice && (voice.enabled ?? "true").toLowerCase() !== "false") {
+  // The voice flow listens to a recorder and looks up the meeting in a calendar. Whether it runs is the worker's own answer (voiceSettings,
+  // flowcfg.ts): ON with no rows at all, off only when its `enabled` row says "false". One source of truth, so `!connect plaud` is offered
+  // exactly when the flow that needs it runs.
+  if (voiceSettings(cfg.flows?.voice ?? {}, {}).enabled) {
     needs("plaud");
     needs("calendar");
   }
