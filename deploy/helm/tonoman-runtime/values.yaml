@@ -86,6 +86,9 @@ api:
     names: []                 # a Secret name; the volume is named by its place in this list, so a dot or a capital letter in the name is fine
 
 worker:
+  # The workers' inference: "" follows inference.mode. "subscription" runs the Claude login kept in the worker's home (the logins of the agents of
+  # a Cloud-linked runtime). Then the gateway needs no Anthropic key: with mode anthropic and no apiKeySecret, runtime-api gets no key.
+  inference: ""
   replicas: 1
   slots: 2
   # Optional v1 turn users (setpriv). Empty = the harness runs as the worker's own user, which

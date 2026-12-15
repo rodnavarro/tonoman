@@ -74,7 +74,7 @@ spec:
             {{- if eq .Values.inference.mode "bedrock" }}
             - { name: TONOMAN_BEDROCK_REGION, value: {{ required "inference.bedrock.region is required" .Values.inference.bedrock.region | quote }} }
             - { name: TONOMAN_BEDROCK_MODELS, value: {{ join "," .Values.inference.bedrock.allowModels | quote }} }
-            {{- else }}
+            {{- else if or .Values.inference.anthropic.apiKeySecret .Values.externalSecrets.anthropic.enabled }}
             - name: TONOMAN_ANTHROPIC_API_KEY
               valueFrom: { secretKeyRef: { name: {{ include "tr.anthropicSecret" . }}, key: {{ .Values.inference.anthropic.apiKeyKey }} } }
             {{- end }}
