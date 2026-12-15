@@ -18,6 +18,7 @@ import { lazyTurnRuntime } from "./lazyruntime";
 import { runSkillItem, type SkillRuntime } from "./skills";
 import { withGateway } from "../../worker/gatewayctx";
 import { runVaultRefresh, VaultRefreshError, type VaultRefreshDeps, type VaultRefreshPayload } from "./vaultrefresh";
+import { startLocalRuntime } from "./localruntime";
 
 const VERSION = "0.1.0-dev";
 
@@ -109,7 +110,7 @@ export async function runWorkerV2(env: NodeJS.ProcessEnv = process.env): Promise
   const client = new ApiClient(apiUrl, token);
   // The turn runtime is made at the first turn, so a worker that only runs jobs never loads the v1 turn code.
   let made: Promise<TurnRuntime & SkillRuntime> | undefined;
-  const lazy = (): Promise<TurnRuntime & SkillRuntime> => (made ??= import("./runtime").then((m) => m.createTurnRuntime(client, ac.signal, (l) => process.stderr.write(`worker: ${l}\n`), { inference, servesLogins: gatewayServesLogins(inference, env) })));
+  const lazy = (): Promise<TurnRuntime & SkillRuntime> => (made ??= startLocalRuntime(env).then((r) => { if (r) ac.signal.addEventListener("abort", r.close, { once: true }); return import("./runtime"); }).then((m) => m.createTurnRuntime(client, ac.signal, (l) => process.stderr.write(`worker: ${l}\n`), { inference, servesLogins: gatewayServesLogins(inference, env) })));
   const turns = lazyTurnRuntime(lazy, (w, r, parent) => client.startSkillRun(w, r, parent));
   // A worker whose agents only have scheduled Skills gets no message, so it looks at the roster itself.
   const stopRefresh = startRosterRefresh({ client, runtime: lazy, intervalMs: refreshIntervalMs(env), log: (l) => process.stderr.write(`worker: ${l}
