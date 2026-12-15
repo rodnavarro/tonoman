@@ -53,8 +53,10 @@ export function routeProblem(a: { inference_route?: string | null; inference_set
 }
 
 /** PURE: which gateway family a turn uses (what the harness is given, see harnessenv.ts). An agent on Bedrock uses the Bedrock path; an agent on an Anthropic key or an
- *  endpoint uses the Anthropic path (the gateway sends it to the agent's own key or URL). An agent on the seat, or with no route, uses its pool's own inference. */
-export function inferenceFamily<T extends string>(route: string | null | undefined, pool: T): T | "bedrock" | "anthropic" {
+ *  endpoint uses the Anthropic path (the gateway sends it to the agent's own key or URL). An agent whose roster SAYS `seat` uses its Claude login, whatever its pool's own
+ *  inference is: the Hub's choice wins over the pool's default (second-brain#628). A roster that names no route keeps its pool's own inference. */
+export function inferenceFamily<T extends string>(route: string | null | undefined, pool: T): T | "bedrock" | "anthropic" | "subscription" {
+  if (route === "seat") return "subscription";
   switch (routeOf({ inference_route: route })) {
     case "bedrock":
       return "bedrock";

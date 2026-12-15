@@ -160,6 +160,8 @@ function isCodexModel(m: string | undefined): boolean {
 export interface RuntimeOptions {
   /** listen port; 0 lets the OS pick (tests read server.address().port). */
   port: number;
+  /** the address to listen on; all addresses when absent. The v2 worker serves itself on 127.0.0.1 only. */
+  host?: string;
   /** shared bearer token; when set, /turn requires `Authorization: Bearer <token>`.
    * /turn runs `claude --dangerously-skip-permissions`, so anything reaching it drives the
    * agent — the token (plus a NetworkPolicy in k8s) is the access control. */
@@ -1028,6 +1030,6 @@ export function serveRuntime(opts: RuntimeOptions): http.Server {
     res.writeHead(404, { "content-type": "application/json" });
     res.end('{"error":"not found"}\n');
   });
-  server.listen(opts.port);
+  server.listen(opts.port, opts.host);
   return server;
 }

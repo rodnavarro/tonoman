@@ -49,10 +49,10 @@ describe("INFERENCE-ROUTE: what a turn's claim says about the route", () => {
     expect(p.routeProblem).toBeUndefined();
     expect(JSON.stringify(p)).not.toMatch(/AKIA|sk-ant|secret-access/);
   });
-  it("an agent on the seat: no route in the claim, and the pool's default model as before", async () => {
+  it("an agent whose roster says seat: the claim names the seat, so the worker uses its Claude login and not the pool's default (second-brain#628)", async () => {
     const p = await claimOf("g-seat", { inferenceRoute: "seat" });
-    expect(p).toMatchObject({ model: "us.anthropic.claude-haiku-4-5-20251001-v1:0" });
-    expect(p.route).toBeUndefined();
+    expect(p.route).toBe("seat");
+    expect(p.routeProblem).toBeUndefined();
   });
   it("an agent with no route at all (an older Cloud) is the same as the seat", async () => {
     const none = await claimOf("g-none", {});

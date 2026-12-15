@@ -7,6 +7,7 @@ import {
   fmtReset,
   fmtResetShort,
   renderSmall,
+  modelDisplayName,
   renderFull,
   renderStatus,
   fetchRemoteAccountUsage,
@@ -72,25 +73,30 @@ describe("statusline pure helpers (gw-command-statusline)", () => {
     expect(fmtReset(undefined, now)).toBe("");
   });
 
-  it("renderSmall is one line with tokens, context, windows, and time-to-reset", () => {
+  it("renderSmall is one line: context, the two windows with time to reset, then the model", () => {
     const now = Date.parse("2026-06-18T00:00:00Z");
     const w = [
       { key: "5h", usedPct: 7, resetAt: "2026-06-18T04:50:00Z" },
       { key: "7d", usedPct: 19, resetAt: "2026-06-23T03:00:00Z" },
     ];
+    expect(renderSmall({ ...U, iterationsUsed: 3 }, "claude-sonnet-5-5", w, now)).toBe("c 11% | 5h 7% 4h50m | 7d 19% 5d3h | Sonnet 5.5 · ⟳3");
     const line = renderSmall(U, "sonnet", w, now);
-    // No icon, and no orphaned separator where it used to be.
     expect(line).not.toContain("📊");
-    expect(line.startsWith("sonnet")).toBe(true);
-    expect(line).toContain("sonnet"); // model shown (falls back to the passed model)
-    expect(line).toContain("21.1k tok");
-    expect(line).toContain("ctx 11%");
+    expect(line).not.toContain("tok"); // no token count any more
     expect(line).not.toContain("$"); // cost removed
-    expect(line).toContain("5h 7% ⏳4h50m"); // time left until the 5h window resets
-    expect(line).toContain("7d 19% ⏳5d3h"); // time left until the 7d window resets
     expect(line.split("\n")).toHaveLength(1);
     // the model the turn ACTUALLY ran wins over the configured one
-    expect(renderSmall({ ...U, model: "opus-4-8[1m]" }, "sonnet", w, now)).toContain("opus-4-8[1m]");
+    expect(renderSmall({ ...U, model: "opus-4-8[1m]" }, "sonnet", w, now)).toContain("Opus 4.8");
+  });
+
+  it("modelDisplayName reads a model as a person does", () => {
+    expect(modelDisplayName("claude-sonnet-5-5")).toBe("Sonnet 5.5");
+    expect(modelDisplayName("us.anthropic.claude-sonnet-4-6")).toBe("Sonnet 4.6");
+    expect(modelDisplayName("claude-haiku-4-5-20251001")).toBe("Haiku 4.5");
+    expect(modelDisplayName("claude-opus-5")).toBe("Opus 5");
+    expect(modelDisplayName("sonnet")).toBe("Sonnet");
+    expect(modelDisplayName("sol")).toBe("sol");
+    expect(modelDisplayName(undefined)).toBeUndefined();
   });
 
   it("fmtResetShort is terse: d+h, h+m, m, then <1m / now / empty", () => {
@@ -103,9 +109,9 @@ describe("statusline pure helpers (gw-command-statusline)", () => {
   });
 
   it("renderSmall omits windows when account usage is unavailable", () => {
-    const line = renderSmall(U, "sonnet", []);
-    expect(line).toContain("21.1k tok");
-    expect(line).not.toContain("5h");
+    // No login (Bedrock, a key): context, then the model, and no window.
+    expect(renderSmall({ ...U, iterationsUsed: 3 }, "us.anthropic.claude-sonnet-4-6", [])).toBe("c 11% | Sonnet 4.6 · ⟳3");
+    expect(renderSmall(U, "sonnet", [])).not.toContain("5h");
   });
 
   it("renderFull breaks the turn down and shows account windows with resets", () => {
@@ -130,7 +136,7 @@ describe("statusline pure helpers (gw-command-statusline)", () => {
   it("renderStatus: none → null, small/full → text; null usage → null", () => {
     expect(renderStatus("none", U, "sonnet", [], 0)).toBeNull();
     expect(renderStatus("small", undefined, "sonnet", [], 0)).toBeNull();
-    expect(renderStatus("small", U, "sonnet", [], 0)).toContain("sonnet");
+    expect(renderStatus("small", U, "sonnet", [], 0)).toContain("Sonnet");
     expect(renderStatus("full", U, "sonnet", [], 0)).toContain("Usage — this turn");
   });
 });
