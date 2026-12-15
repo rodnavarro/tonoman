@@ -57,6 +57,21 @@ export class CloudClient {
   endTurn(workId: string): Promise<unknown> {
     return this.call("POST", `/v1/runtime/turns/${encodeURIComponent(workId)}/end`, {});
   }
+  /** One secret of one agent of this pool, sealed by Cloud (an agent's Claude login: `claude.login:<agent>[:<person>]`). Null when none is stored. Pool credential.
+   *  The value never goes into an error: a refusal says only its status. */
+  async agentSecret(agent: string, ref: string): Promise<string | null> {
+    try {
+      const a = await this.call<{ value?: unknown }>("GET", `/v1/system/agents/${encodeURIComponent(agent)}/secrets/${encodeURIComponent(ref)}`);
+      return typeof a.value === "string" ? a.value : null;
+    } catch (e) {
+      if (e instanceof CloudError && e.status === 404) return null;
+      throw e;
+    }
+  }
+  /** Stores (or replaces) one secret of one agent of this pool. Cloud seals it and answers without the value. Pool credential. */
+  putAgentSecret(agent: string, ref: string, value: string): Promise<unknown> {
+    return this.call("PUT", `/v1/system/agents/${encodeURIComponent(agent)}/secrets/${encodeURIComponent(ref)}`, { value });
+  }
   /** The index of a vault that the refresh worked out (the map, the topics, the graph). Pool credential. */
   putIndex(vaultId: string, index: unknown): Promise<unknown> {
     return this.call("PUT", `/v1/system/brains/${encodeURIComponent(vaultId)}/index`, index);

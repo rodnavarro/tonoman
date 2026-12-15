@@ -15,7 +15,8 @@ import type { Envelope } from "../../core/contracts";
 import * as tokenstore from "../../worker/tokenstore";
 import { buildTurnDeps, wire, startSkillPlane } from "../../worker/worker";
 import { makeActivities, type TurnInput } from "../../worker/activities";
-import { lineTap } from "../../harness/claudecode";
+import { configHomeFor, lineTap } from "../../harness/claudecode";
+import { createLoginSync, type LoginSync } from "./loginsync";
 import type { TurnUsage } from "../../core/contracts";
 import { EventRecorder } from "./events";
 import { ToolTracker, traced } from "./trace";
@@ -140,6 +141,20 @@ interface Built {
   plane?: Awaited<ReturnType<typeof startSkillPlane>>;
 }
 
+/** PURE: whether an agent answers on its own Claude login (the seat route, the Claude harness): only such an agent has a login file to keep. */
+export function claudeSeat(cfg: Pick<AgentConfig, "inference_route" | "inference_provider"> | undefined): boolean {
+  return !!cfg && (cfg.inference_route ?? "seat") === "seat" && cfg.inference_provider !== "codex";
+}
+
+/** PURE: the login a turn of this agent answers on: the agent's one login, or the speaker's own on a per-person agent. Undefined when it has none to keep. */
+export function loginOf(cfg: Pick<AgentConfig, "inference_route" | "inference_provider" | "inference_mode"> | undefined, agent: string, user?: string): { agent: string; person?: string } | undefined {
+  if (!claudeSeat(cfg)) return undefined;
+  // The person as the config folder names them (configHomeFor): the same letters, so the file and Cloud's copy are the same person's.
+  const person = (user ?? "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 128);
+  if (cfg?.inference_mode === "per_user") return person ? { agent, person } : undefined;
+  return { agent };
+}
+
 export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, log: (s: string) => void = () => {}, how: { inference?: string; servesLogins?: boolean } = {}): Promise<TurnRuntime & SkillRuntime> {
   /** The operator set TONOMAN_GATEWAY_SERVES_LOGINS on a gateway: the login gate asks nothing (off by default). */
   const servesLogins = !!how.servesLogins;
@@ -149,6 +164,8 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
   const sessions = new AsyncLocalStorage<{ key: string; resume: boolean }>();
   // Which session each conversation resumes, across roster rebuilds: a repaired one is remembered (sessionbook.ts).
   const sessionBook = createSessionBook(sessionIdOf);
+  // An agent's Claude login survives the pod: kept sealed in Cloud through runtime-api, restored when its file is missing (loginsync.ts).
+  const logins: LoginSync = createLoginSync({ store: client, home: (agent, person) => configHomeFor(agent, person), log });
   /** The trace of the turn that is running. */
   const traces = new AsyncLocalStorage<{ rec: EventRecorder; tools: ToolTracker; state: { usage?: TurnUsage } }>();
   // The connections of a WORK ITEM (a poll or a run of a skill): the item's own turn token and Cloud address are in its harness environment.
@@ -288,6 +305,8 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       await fill(name, "drops").catch((e) => log(`schedules of ${name} (drops): ${(e as Error).message}`));
     }
     log(`roster ${roster.version}: ${wired.size} agent(s) can take turns`);
+    // Each agent that answers on its own Claude login: a login already here is kept in Cloud once, a missing one comes back. Never delays the build.
+    for (const [name, a] of wired) if (claudeSeat(a.cfg)) void logins.adopt(name).catch((e) => log(`login: ${name}: ${(e as Error).message}`));
     const skipped = roster.agents.filter((row) => (row.source ?? "file") === "cloud" && canTakeTurns(row) && tokens.has(row.id) && tokensMissing(row, tokens.get(row.id)!));
     return { version: roster.version, tag: rosterTag(roster.agents), skipped, wired, admitDeps: b.admitDeps, authDeps: b.authDeps, activities: makeActivities(deps as typeof b.deps), plane };
   };
@@ -334,9 +353,17 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       const rec = session.rec;
       const tools = new ToolTracker(rec);
       const state: { usage?: TurnUsage } = {};
-      await sessions.run({ key: session.key, resume: session.resume }, () =>
-        traces.run({ rec, tools, state }, () => lineTap.run((l) => tools.feed(l), () => turnMedia.run(input.mediaPaths ?? [], () => b.activities.runTurn(input)))),
-      );
+      // The login this turn answers on (its agent's, or the speaker's own on a per-person agent): back from Cloud if its file is gone, and kept again
+      // after the turn if Claude Code refreshed it. A failure is said in the log and never stops the turn.
+      const login = loginOf(b.wired.get(input.agent)?.cfg, input.agent, input.user);
+      if (login) await logins.restore(login.agent, login.person).catch((e) => log(`login: ${login.agent}: ${(e as Error).message}`));
+      try {
+        await sessions.run({ key: session.key, resume: session.resume }, () =>
+          traces.run({ rec, tools, state }, () => lineTap.run((l) => tools.feed(l), () => turnMedia.run(input.mediaPaths ?? [], () => b.activities.runTurn(input)))),
+        );
+      } finally {
+        if (login) await logins.save(login.agent, login.person).catch((e) => log(`login: ${login.agent}: ${(e as Error).message}`));
+      }
       return { usage: state.usage };
     },
     async postNotice(input) {
@@ -349,7 +376,11 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     },
     async signInFinish(agent: string, user: string | undefined, speaker: string, code: string) {
       const b = await current();
-      return b.wired.get(agent) ? finishSignIn(b.authDeps, agent, user, speaker, code) : ({ ok: false, reason: "this agent is not in the roster" } as const);
+      if (!b.wired.get(agent)) return { ok: false, reason: "this agent is not in the roster" } as const;
+      const done = await finishSignIn(b.authDeps, agent, user, speaker, code);
+      // The new login is kept in Cloud at once, so a restart a minute later does not sign the agent out again.
+      if (done.ok) await logins.save(agent, user).catch((e) => log(`login: ${agent}: ${(e as Error).message}`));
+      return done;
     },
     /** Builds the runtime when it has not been built, or when the roster changed. Fills the schedule rows. */
     async refresh() {

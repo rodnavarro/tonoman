@@ -18,6 +18,7 @@ import { VaultIndex } from "../cloud/vaultindex";
 import { parseAllowedHosts } from "../mcpservers";
 import { applyConfig, readConfig } from "./config";
 import { resolveTurnMcpServers, turnMcpOnlyAgents } from "./turnmcp";
+import { CloudLogins } from "../cloud/logins";
 import { createJobRoutes, dropEndedJobSecrets, expireJobContent, parseTraceUrlTemplate, purgeOldJobs } from "../jobs/routes";
 import { createRunRoutes } from "../runs/routes";
 import { startScheduleTick } from "../queue/schedules";
@@ -105,7 +106,7 @@ export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void
   const turnMcpServers = env.TONOMAN_CONFIG ? resolveTurnMcpServers(turnMcpList, env, mcpAllowedHosts) : undefined;
   const turnMcpOnly = turnMcpOnlyAgents(turnMcpList);
   const vaultIndex = env.TONOMAN_CLOUD_URL ? new VaultIndex(db, { sealKey: env.TONOMAN_SEAL_KEY, cloudUrl: env.TONOMAN_CLOUD_URL, log: (l) => process.stderr.write(`${l}\n`) }) : undefined;
-  const srv = createApi({ db, vaultIndex, mcpAllowedHosts, turnMcpServers, turnMcpOnly, gateway, gatewaySecret: secret, sealKey: env.TONOMAN_SEAL_KEY, turnKey, turnKeys: new TurnKeys(db, { sealKey: env.TONOMAN_SEAL_KEY, log: (l) => process.stderr.write(`${l}
+  const srv = createApi({ db, vaultIndex, mcpAllowedHosts, turnMcpServers, turnMcpOnly, logins: env.TONOMAN_CLOUD_URL ? new CloudLogins(db, { sealKey: env.TONOMAN_SEAL_KEY, cloudUrl: env.TONOMAN_CLOUD_URL }) : undefined, gateway, gatewaySecret: secret, sealKey: env.TONOMAN_SEAL_KEY, turnKey, turnKeys: new TurnKeys(db, { sealKey: env.TONOMAN_SEAL_KEY, log: (l) => process.stderr.write(`${l}
 `) }), cloudApiUrl: env.TONOMAN_CLOUD_URL || undefined, turnEnds, registryRefs, defaultModel: env.TONOMAN_DEFAULT_MODEL || undefined, extraRoutes: [createJobRoutes(db, { traceUrlTemplate: parseTraceUrlTemplate(env.TONOMAN_TRACE_URL_TEMPLATE), sealKey: env.TONOMAN_SEAL_KEY, mcpAllowedHosts }), createRunRoutes(db)] });
   // Jobs and their results are kept for 7 days.
   const purge = () => void Promise.all([dropEndedJobSecrets(db), expireJobContent(db), purgeOldJobs(db), purgeOldCalls(db)]).catch((e) => process.stderr.write(`purge failed: ${e}\n`));

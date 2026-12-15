@@ -92,6 +92,25 @@ export class ApiClient {
   }
 
   /** Sets the schedule rows of one agent's group (`skills` or `drops`), and removes its other rows of that group. */
+  /** An agent's Claude login as Cloud keeps it (cloud/logins.ts), or null when none is stored. The value is never put in an error. */
+  async getLogin(agent: string, person?: string): Promise<string | null> {
+    const q = person ? `?person=${encodeURIComponent(person)}` : "";
+    const r = await fetch(this.base.replace(/\/+$/, "") + `/v1/logins/${encodeURIComponent(agent)}${q}`, { headers: this.headers() });
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error(`runtime-api GET login: ${r.status}`);
+    const v = ((await r.json()) as { value?: unknown }).value;
+    return typeof v === "string" ? v : null;
+  }
+
+  /** Stores an agent's Claude login in Cloud. False when the runtime keeps none (no Cloud). Throws on a failure, with the status only. */
+  async putLogin(agent: string, person: string | undefined, value: string): Promise<boolean> {
+    const q = person ? `?person=${encodeURIComponent(person)}` : "";
+    const r = await fetch(this.base.replace(/\/+$/, "") + `/v1/logins/${encodeURIComponent(agent)}${q}`, { method: "PUT", headers: this.headers(), body: JSON.stringify({ value }) });
+    if (r.status === 404) return false;
+    if (!r.ok) throw new Error(`runtime-api PUT login: ${r.status}`);
+    return true;
+  }
+
   async putSchedules(agent: string, group: "skills" | "drops", rows: Record<string, unknown>[]): Promise<void> {
     await this.call("PUT", `/v1/schedules/${encodeURIComponent(agent)}`, { group, rows });
   }
