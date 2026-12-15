@@ -51,3 +51,22 @@ export function routeProblem(a: { inference_route?: string | null; inference_set
   if (route === "endpoint" && !/^https:\/\//.test(s.url ?? "")) return "its endpoint URL is not set";
   return undefined;
 }
+
+/** PURE: which gateway family a turn uses (what the harness is given, see harnessenv.ts). An agent on Bedrock uses the Bedrock path; an agent on an Anthropic key or an
+ *  endpoint uses the Anthropic path (the gateway sends it to the agent's own key or URL). An agent on the seat, or with no route, uses its pool's own inference. */
+export function inferenceFamily<T extends string>(route: string | null | undefined, pool: T): T | "bedrock" | "anthropic" {
+  switch (routeOf({ inference_route: route })) {
+    case "bedrock":
+      return "bedrock";
+    case "anthropic_key":
+    case "endpoint":
+      return "anthropic";
+    default:
+      return pool;
+  }
+}
+
+/** PURE: what to tell a person whose agent's route cannot run yet. One plain sentence, who can fix it, and where. */
+export function routeProblemNotice(problem: string): string {
+  return `\u26a0\ufe0f I can't answer yet: ${problem.replace(/[.\s]+$/, "")}. Ask whoever manages me to fix it in the Hub (my page, Thinks with).`;
+}

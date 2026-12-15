@@ -37,3 +37,22 @@ describe("INFERENCE-ROUTE: how an agent's turn reaches a model", () => {
     expect(routeProblem({ inference_route: "endpoint", inference_settings: { url: "https://x.example" } })).toBeUndefined();
   });
 });
+
+import { inferenceFamily, routeProblemNotice } from "./inferenceroute";
+describe("INFERENCE-ROUTE: the gateway family of a turn, and the words for a route that cannot run", () => {
+  it("Bedrock uses the Bedrock path; an API key or an endpoint uses the Anthropic path; the seat and no route keep the pool's own", () => {
+    expect(inferenceFamily("bedrock", "subscription")).toBe("bedrock");
+    expect(inferenceFamily("anthropic_key", "bedrock")).toBe("anthropic");
+    expect(inferenceFamily("endpoint", "subscription")).toBe("anthropic");
+    for (const r of ["seat", undefined, null, "carrier-pigeon"]) {
+      expect(inferenceFamily(r, "bedrock")).toBe("bedrock");
+      expect(inferenceFamily(r, "subscription")).toBe("subscription");
+    }
+  });
+  it("the notice is one plain sentence that says who can fix it and where, and never a command", () => {
+    const t = routeProblemNotice("its Anthropic API key is not set.");
+    expect(t).toContain("I can't answer yet: its Anthropic API key is not set.");
+    expect(t).toContain("in the Hub");
+    expect(t).not.toMatch(/!connect|`/);
+  });
+});

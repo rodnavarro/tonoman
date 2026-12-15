@@ -83,6 +83,34 @@ export class RegistryRefs {
     return out;
   }
 
+  /** The values of `registry:` refs of ONE agent of this pool (the keys of its inference route), by the ref as given. Same rules as `resolve`: only an agent of this pool, a short
+   *  memory, never written down, never logged; a ref Cloud does not resolve is left out. Never throws. */
+  async valuesOf(poolId: string, agent: string, refs: string[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    try {
+      const own = (await this.db.query("SELECT 1 FROM agent WHERE pool_id = $1 AND id = $2", [poolId, agent])).rows.length > 0;
+      if (!own || !refs.length) return out;
+      const now = (this.o.now ?? Date.now)();
+      const ttl = this.o.ttlMs ?? 60_000;
+      const missTtl = this.o.missTtlMs ?? 15_000;
+      const key = (w: { agent: string; ref: string }) => `${poolId}|${w.agent}|${w.ref}`;
+      const items = refs.filter((r) => parseRef(r)?.kind === "registry").map((ref) => ({ agent, ref }));
+      const need = items.filter((w) => {
+        const hit = this.cache.get(key(w));
+        return !hit || now - hit.at >= (hit.value === null ? missTtl : ttl);
+      });
+      if (need.length) await this.ask(poolId, need, key, now);
+      for (const w of items) {
+        const v = this.cache.get(key(w))?.value;
+        if (typeof v === "string" && v) out.set(w.ref, v);
+        else this.sayOnce(`registry refs: agent ${agent}: the ref "${w.ref}" did not resolve (Cloud gave no value)`);
+      }
+    } catch (e) {
+      this.sayOnce(`registry refs: failed (${(e as Error).message})`);
+    }
+    return out;
+  }
+
   private async ask(poolId: string, items: { agent: string; ref: string }[], key: (w: { agent: string; ref: string }) => string, now: number): Promise<void> {
     const sealed = (await this.db.query("SELECT sealed FROM sealed_credential WHERE pool_id = $1 AND name = 'cloud'", [poolId])).rows[0]?.sealed as Buffer | undefined;
     if (!sealed) return void this.sayOnce(`registry refs: pool ${poolId} has no Cloud credential, so its registry refs are not resolved`);

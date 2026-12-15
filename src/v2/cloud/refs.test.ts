@@ -255,3 +255,39 @@ describe("GET /v1/roster with values", () => {
     expect((await fetch(base + `/v1/roster?since=${first.version}`, { headers: { authorization: "Bearer w1" } })).status).toBe(304);
   });
 });
+
+describe("RegistryRefs.valuesOf (the keys of an agent's inference route)", () => {
+  it("asks Cloud for the refs of one agent of the pool, with the pool's credential, and gives the values by ref; a ref that does not resolve is left out", async () => {
+    await addAgent("p1", "g1");
+    const cloud = await fakeCloud({ "g1|registry:inference-api-key-g1": "sk-ant-SECRET-route-key", "g1|registry:inference-key-g1": null });
+    const refs = new RegistryRefs(t.pool, { sealKey: SEAL, cloudUrl: cloud.url });
+    const got = await refs.valuesOf("p1", "g1", ["registry:inference-api-key-g1", "registry:inference-key-g1"]);
+    expect([...got.entries()]).toEqual([["registry:inference-api-key-g1", "sk-ant-SECRET-route-key"]]);
+    expect(cloud.calls).toHaveLength(1);
+    expect(cloud.calls[0]!.body.refs).toEqual([{ agent: "g1", ref: "registry:inference-api-key-g1" }, { agent: "g1", ref: "registry:inference-key-g1" }]);
+  });
+  it("an agent of another pool, or no agent, gets nothing and Cloud is not asked", async () => {
+    await addAgent("p2", "g2");
+    const cloud = await fakeCloud({ "g2|registry:inference-api-key-g2": "sk-ant-SECRET-route-key" });
+    const refs = new RegistryRefs(t.pool, { sealKey: SEAL, cloudUrl: cloud.url });
+    expect((await refs.valuesOf("p1", "g2", ["registry:inference-api-key-g2"])).size).toBe(0);
+    expect((await refs.valuesOf("p1", "nobody", ["registry:x"])).size).toBe(0);
+    expect(cloud.calls).toHaveLength(0);
+  });
+  it("a value is kept in memory for a short time (one call to Cloud for two turns), and is in no log", async () => {
+    await addAgent("p1", "g1");
+    const cloud = await fakeCloud({ "g1|registry:inference-api-key-g1": "sk-ant-SECRET-route-key" });
+    const lines: string[] = [];
+    const refs = new RegistryRefs(t.pool, { sealKey: SEAL, cloudUrl: cloud.url, log: (l) => lines.push(l) });
+    await refs.valuesOf("p1", "g1", ["registry:inference-api-key-g1"]);
+    await refs.valuesOf("p1", "g1", ["registry:inference-api-key-g1"]);
+    expect(cloud.calls).toHaveLength(1);
+    expect(lines.join(" ")).not.toContain("SECRET");
+  });
+  it("a Cloud that does not answer gives no values and does not throw", async () => {
+    await addAgent("p1", "g1");
+    const cloud = await fakeCloud({}, { status: 500 });
+    const refs = new RegistryRefs(t.pool, { sealKey: SEAL, cloudUrl: cloud.url });
+    expect((await refs.valuesOf("p1", "g1", ["registry:inference-api-key-g1"])).size).toBe(0);
+  });
+});
