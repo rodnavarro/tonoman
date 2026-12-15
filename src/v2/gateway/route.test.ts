@@ -59,17 +59,17 @@ describe("INFERENCE-ROUTE: the route of a work item (runtime-api)", () => {
     expect(await routeOfWork(db(undefined, undefined), r)("w")).toBeUndefined();
     expect(asked).toBe(0);
   });
-  it("a claim carries the route and its model for a turn, and why a route cannot run, and nothing for the seat", async () => {
+  it("a claim carries the route and its model for a turn, and why a route cannot run, and only the seat's name for a seat the roster names (second-brain#628)", async () => {
     expect(await turnRouteOf(db({ pool_id: "p1", agent: A }, { source: "cloud", config: cfg }), "w")).toEqual({ route: "anthropic_key", model: "claude-sonnet-4-6" });
     expect(await turnRouteOf(db({ pool_id: "p1", agent: A }, { source: "cloud", config: { ...cfg, inferenceSecretRefs: {} } }), "w")).toMatchObject({ route: "anthropic_key", routeProblem: expect.stringMatching(/not set/) });
-    expect(await turnRouteOf(db({ pool_id: "p1", agent: A }, { source: "cloud", config: { inferenceRoute: "seat", model: "sonnet" } }), "w")).toEqual({});
+    expect(await turnRouteOf(db({ pool_id: "p1", agent: A }, { source: "cloud", config: { inferenceRoute: "seat", model: "sonnet" } }), "w")).toEqual({ route: "seat" });
   });
 });
 
 describe("the claim carries the address of the Hub's sign-in page (second-brain#626), for the seat's failure reply", () => {
   it("an https address is carried, on the seat and on a route; anything else is not", async () => {
     const url = "https://hub.example/acme/agents/agent-1/sign-in";
-    expect(await turnRouteOf(db({ pool_id: "p1", agent: A }, { source: "cloud", config: { inferenceRoute: "seat", signInUrl: url } }), "w")).toEqual({ signInUrl: url });
+    expect(await turnRouteOf(db({ pool_id: "p1", agent: A }, { source: "cloud", config: { inferenceRoute: "seat", signInUrl: url } }), "w")).toEqual({ route: "seat", signInUrl: url });
     expect(await turnRouteOf(db({ pool_id: "p1", agent: A }, { source: "cloud", config: { inferenceRoute: "bedrock", inferenceSettings: { region: "us-east-1" }, model: "m", signInUrl: url } }), "w")).toMatchObject({ route: "bedrock", signInUrl: url });
     expect(await turnRouteOf(db({ pool_id: "p1", agent: A }, { source: "cloud", config: { signInUrl: "http://hub.example/x" } }), "w")).toEqual({});
     expect(await turnRouteOf(db({ pool_id: "p1", agent: A }, { source: "cloud", config: { signInUrl: "javascript:alert(1)" } }), "w")).toEqual({});
