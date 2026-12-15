@@ -141,6 +141,9 @@ worker:
     persist: false
     size: 1Gi
     storageClassName: ""
+    # More annotations on the claim, on top of `helm.sh/resource-policy: keep` (which Argo CD does not read when it prunes: there, for
+    # example, argocd.argoproj.io/sync-options: Delete=false).
+    annotations: {}
 
 # The runtime's own secrets: the gateway secret (TONOMAN_GATEWAY_SECRET), one worker token per
 # pool (TONOMAN_POOL_<POOL>_WORKER_TOKEN, the pool name in capitals, "-" as "_"), and with cloud.url

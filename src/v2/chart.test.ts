@@ -270,6 +270,14 @@ describe.skipIf(!hasHelm)("runtime chart: the Claude logins on a volume of their
     expect(worker(render(["--set", "image.tag=t", "--set", "worker.homes.existingClaim=homes"]))).toContain("strategy: { type: Recreate }");
   });
 
+  it("the worker can write the volume (runs as 1000 with fsGroup 1000), and the claim is kept when the release drops it", () => {
+    const out = render([...on, "--set-string", "worker.claudeLogins.annotations.argocd\\.argoproj\\.io/sync-options=Delete=false"]);
+    expect(worker(out)).toContain("securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000 }");
+    const pvc = docs(out).find((d) => /kind: PersistentVolumeClaim/.test(d)) ?? "";
+    expect(pvc).toContain("helm.sh/resource-policy: keep");
+    expect(pvc).toContain("argocd.argoproj.io/sync-options: Delete=false");
+  });
+
   it("refuses more than one worker replica on such a claim", () => {
     expect(() => render([...on, "--set", "pools[0].replicas=2"])).toThrow(/runs as one replica/);
     expect(() => render([...on, "--set", "worker.replicas=2"])).toThrow(/runs as one replica/);

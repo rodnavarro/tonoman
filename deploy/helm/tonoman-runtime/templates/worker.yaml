@@ -15,6 +15,12 @@ metadata:
   labels: {{- include "tr.labels" $ | nindent 4 }}
     app.kubernetes.io/component: worker
     tonoman.dev/pool: {{ .name }}
+  # The logins outlive a release that drops them, or a values slip: deleting this claim signs every agent of the pool out.
+  annotations:
+    helm.sh/resource-policy: keep
+    {{- with $.Values.worker.claudeLogins.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
 spec:
   accessModes: [ReadWriteOnce]
   resources: { requests: { storage: {{ $.Values.worker.claudeLogins.size | quote }} } }
