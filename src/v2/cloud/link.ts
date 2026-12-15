@@ -13,6 +13,7 @@ import type { CloudClient, SyncAnswer } from "./client";
 import { CloudError, enrol } from "./client";
 import { CLOUD_POOL_NAME, TURN_KEY_NAME } from "./turnkeys";
 import { seal, unseal } from "./seal";
+import { applySignInRequest, pushSignInAnswers } from "./signin";
 
 export const UNSTORED_PAUSE_MS = 5000;
 
@@ -61,7 +62,7 @@ async function tellSwitchedOff(db: Pool, poolId: string, itemId: string, agentId
 }
 
 /** Stores one inbound item. Returns false for a kind this runtime does not handle yet (it is not acknowledged). */
-export async function applyItem(db: Pool, poolId: string, item: Item, answerTrace: (id: string, t: unknown) => Promise<unknown>, answerHistory?: (id: string, a: unknown) => Promise<unknown>): Promise<boolean> {
+export async function applyItem(db: Pool, poolId: string, item: Item, answerTrace: (id: string, t: unknown) => Promise<unknown>, answerHistory?: (id: string, a: unknown) => Promise<unknown>, answerSignIn?: (id: string, a: unknown) => Promise<unknown>): Promise<boolean> {
   const p = item.payload;
   // These three kinds start something on an agent's name. They do not come through the API routes, so they ask here whether the
   // agent is served. An item for an agent that is disabled (or not in this pool) is acknowledged and dropped: Cloud does not send it again.
@@ -155,6 +156,7 @@ export async function applyItem(db: Pool, poolId: string, item: Item, answerTrac
     await answerHistory?.(requestId, agent && conversation ? await historyOf(db, poolId, { agent, conversation, limit: p.limit }) : { messages: [], notFound: true });
     return true;
   }
+  if (item.kind === "signin_request") return applySignInRequest(db, poolId, item as never, (id, a) => (answerSignIn ?? (async () => undefined))(id, a));
   if (item.kind === "schedules_request") {
     // Read only: the source of a schedule is the agent's skills in Cloud. This is the runtime's state of them.
     const r = await db.query(
@@ -361,9 +363,9 @@ export async function round(db: Pool, poolId: string, client: CloudClient, since
   const a = await client.sync(since, wait, signal);
   if (a.roster) await applyRoster(db, poolId, a.roster);
   const stored: string[] = [];
-  for (const item of a.items) if (await applyItem(db, poolId, item, (id, t) => client.trace(id, t), (id, a) => client.history(id, a))) stored.push(item.id);
+  for (const item of a.items) if (await applyItem(db, poolId, item, (id, t) => client.trace(id, t), (id, a) => client.history(id, a), (id, a) => client.signIn(id, a))) stored.push(item.id);
   if (stored.length) await client.ack(stored);
-  for (const [name, push] of [["runs", () => pushRuns(db, poolId, client)], ["events", () => pushEventsSerial(db, poolId, client)]] as const) {
+  for (const [name, push] of [["runs", () => pushRuns(db, poolId, client)], ["events", () => pushEventsSerial(db, poolId, client)], ["signin", () => pushSignInAnswers(db, poolId, client)]] as const) {
     try {
       await push();
     } catch (e) {

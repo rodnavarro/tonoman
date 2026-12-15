@@ -6,6 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { issueToken } from "../gateway/gateway";
 import { turnRouteOf } from "../gateway/route";
+import { signInCodes } from "../cloud/signin";
 import { unseal } from "../cloud/seal";
 import { indexFromResult, MAX_REFRESH_ROUNDS, type IndexBody } from "../cloud/vaultindex";
 import { mintTurnToken, TURN_TIMEOUT_SECONDS, TURN_TOKEN_GRACE_SECONDS } from "../turntoken";
@@ -192,6 +193,11 @@ export function createApi(opts: ApiOptions): http.Server {
             const r = await turnRouteOf(db, w.id);
             if (r.route) payload = { ...(payload as object), route: r.route, ...(r.model ? { model: r.model } : {}), ...(r.routeProblem ? { routeProblem: r.routeProblem } : {}) };
             if (r.signInUrl) payload = { ...(payload as object), signInUrl: r.signInUrl };
+          }
+          // The code of a sign-in from the Hub's page: in this claim only, from memory; never the work row, never a log (cloud/signin.ts).
+          if (w.kind === "auth_code") {
+            const code = signInCodes.get(w.id);
+            if (code) payload = { ...(payload as object), code };
           }
           // A turn or a skill run shows Cloud's API a token for this one work item, this agent and this person (turntoken.ts). Nothing is stored for it.
           const stored = await opts.turnKeys?.of(poolId);

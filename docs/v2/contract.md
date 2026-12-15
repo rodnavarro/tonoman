@@ -156,6 +156,20 @@ The skill catalogue is not part of this hop. The platform registers it, once, wi
 
 **Traces stay in the runtime database.** To show one, the Hub asks Cloud. Cloud puts a trace request in the queue that `sync` answers, and the waiting long-poll returns at once. runtime-api answers with `POST /v1/runtime/traces/:requestId`. Cloud keeps no copy.
 
+## Sign-in requests (a sign-in from the Hub's page, second-brain#626)
+A person signs an agent in to Claude on a page in the Hub: they open the provider's sign-in, and paste back the code it shows. Cloud asks the runtime for the two steps with one item kind and gets each answer once. Cloud keeps nothing.
+
+| Step | Cloud to runtime | The runtime's answer |
+|---|---|---|
+| 1. start | `signin_request` with `{requestId, flowId, op: "start", agent, user?, speaker}` | `POST /v1/runtime/signin/<requestId>` `{ok, flowId, url?}` or `{ok: false, flowId, reason}` |
+| 2. code | `signin_request` with `{requestId, flowId, op: "code", agent, user?, speaker, code}` | `POST /v1/runtime/signin/<requestId>` `{ok, flowId}` or `{ok: false, flowId, reason}` |
+
+- **Who.** `user` is the person's chat id (their row on People), for an agent that signs in per person; it is absent for the agent's shared login. Cloud sets `user` and `speaker` from the signed-in Hub person, never from the request body. A `start` and the `code` that follows are accepted only for the **same agent and the same person** (and the same `flowId`), within 15 minutes; any other `code` is answered at once with a reason in words and nothing is queued.
+- **Start and code meet.** The pending login (the harness that waits for the code, with its PKCE verifier) lives in the worker process that ran `auth_start`. runtime-api records that worker in the item (`payload.worker`) and pins the `auth_code` item to it (`payload.pinWorker`; `claimWork` gives the item to that worker only). If that worker is gone, any worker takes the item after 30 seconds and answers that no login is pending. A test with two workers checks this.
+- **The code is kept as little as it can be.** In Cloud it is in the inbox row of the item only until runtime-api acknowledges the item, a few seconds, and the row is deleted then (as the text of a chat message is); it is in no log. In runtime-api it is **never in a database**: it is held in memory by work id for two minutes and joined to the claim of its work item only (as a job's MCP header values are); it is in no work row, no event, no log. The code is a one-time code that the provider expires quickly. If the inbox row must hold no code at all, Cloud can seal it with a key derived from the pool's turn key and runtime-api can open it with the same key (not done in this version). A restart of runtime-api inside those two minutes makes the person start again, told in words.
+- **Answers.** A finished step is answered once (`payload.answered` marks it). A step that failed or was cancelled is answered `{ok: false, reason}`. The worker handles two work kinds, `auth_start` and `auth_code`, which run the same calls as the gate and `!connect claude` (and record the outcome the same way: the registry's `auth_state`, the person registered). A device-code login (codex) is not offered on the page.
+- **One process.** The code memory here, the request map in Cloud and the waiting Hub calls are in the memory of ONE runtime-api process and ONE cloud-api process (the same limit as "One cloud-api process" above; production runs one of each today). With a second replica, a `code` could reach a replica that does not hold the code or the flow, and the person would start again. Moving the maps to a store shared by the replicas is part of #380.
+
 ## Jobs an app starts and waits for (#381 in Tonoman Cloud)
 An app in the same install starts a job and reads its result. Nothing calls the app back.
 
