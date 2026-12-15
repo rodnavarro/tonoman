@@ -25,14 +25,18 @@ describe.skipIf(!hasHelm)("runtime chart: the image", () => {
 
   it("pins the image by digest when one is set, and the version label stays a valid label", () => {
     const out = render(["--set", "image.tag=pr-31", "--set", `image.digest=${digest}`]);
-    expect(out).toContain(`image: ghcr.io/rodnavarro/tonoman:pr-31@${digest}`);
+    // One build, two names: the same digest is in both repositories.
+    expect(out).toContain(`image: ghcr.io/rodnavarro/tonoman-api:pr-31@${digest}`);
+    expect(out).toContain(`image: ghcr.io/rodnavarro/tonoman-worker:pr-31@${digest}`);
     const labels = [...out.matchAll(/app\.kubernetes\.io\/version: "([^"]*)"/g)].map((m) => m[1]);
     expect(labels.length).toBeGreaterThan(0);
     for (const l of labels) expect(l).toMatch(/^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$/);
   });
 
   it("uses the tag alone when there is no digest", () => {
-    expect(render(["--set", "image.tag=v2.0.0"])).toMatch(/image: ghcr\.io\/rodnavarro\/tonoman:v2\.0\.0\r?\n/);
+    const out = render(["--set", "image.tag=v2.0.0"]);
+    expect(out).toMatch(/image: ghcr\.io\/rodnavarro\/tonoman-api:v2\.0\.0\r?\n/);
+    expect(out).toMatch(/image: ghcr\.io\/rodnavarro\/tonoman-worker:v2\.0\.0\r?\n/);
   });
 
   it("cuts a long tag to 63 characters for the label", () => {

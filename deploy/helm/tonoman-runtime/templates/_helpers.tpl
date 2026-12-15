@@ -6,9 +6,12 @@ app.kubernetes.io/name: tonoman-runtime
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/version: {{ .Values.image.tag | trunc 63 | trimSuffix "-" | quote }}
 {{- end -}}
+{{- /* The image of a role: call with (list $root "api") or (list $root "worker"). One build is pushed under both names, so the tag and the digest are the same. */ -}}
 {{- define "tr.image" -}}
-{{- $ref := required "image.tag is required" .Values.image.tag | printf "%s:%s" .Values.image.repository -}}
-{{- if .Values.image.digest }}{{ printf "%s@%s" $ref .Values.image.digest }}{{ else }}{{ $ref }}{{ end -}}
+{{- $root := index . 0 -}}{{- $role := index . 1 -}}
+{{- $repo := ternary $root.Values.image.apiRepository $root.Values.image.workerRepository (eq $role "api") -}}
+{{- $ref := required "image.tag is required" $root.Values.image.tag | printf "%s:%s" $repo -}}
+{{- if $root.Values.image.digest }}{{ printf "%s@%s" $ref $root.Values.image.digest }}{{ else }}{{ $ref }}{{ end -}}
 {{- end -}}
 {{- define "tr.dbSecret" -}}
 {{- if .Values.externalSecrets.database.enabled -}}{{ include "tr.name" . }}-database{{- else -}}{{ required "database.existingSecret is required" .Values.database.existingSecret }}{{- end -}}
