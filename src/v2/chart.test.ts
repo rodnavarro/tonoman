@@ -123,3 +123,47 @@ describe.skipIf(!hasHelm)("runtime chart: the Secrets that a pod reads by refere
     expect(out).toContain('{ name: TONOMAN_SECRETS_DIR, value: "/etc/tonoman-secrets" }');
   });
 });
+
+describe.skipIf(!hasHelm)("runtime chart: the link to Cloud", () => {
+  const t = ["--set", "image.tag=t"];
+  const api = (out: string) => out.split("---").find((d) => d.includes("kind: Deployment") && d.includes("name: t-api")) ?? "";
+  it("adds nothing without cloud.url: no Cloud URL, no seal key, no enrolment", () => {
+    const out = render([...t, "--set", "pools[0].cloudEnrolSecret=enrol"]);
+    expect(out).not.toContain("TONOMAN_CLOUD_URL");
+    expect(out).not.toContain("TONOMAN_SEAL_KEY");
+    expect(out).not.toContain("cloudEnrolEnv");
+  });
+  it("with cloud.url: runtime-api gets the URL, the seal key from the internal Secret, and the pool's optional enrolment token named in the config file", () => {
+    const out = render([...t, "--set", "cloud.url=https://cloud.example", "--set", "pools[0].cloudEnrolSecret=enrol", "--set", "internal.existingSecret=int"]);
+    const a = api(out);
+    expect(a).toContain('{ name: TONOMAN_CLOUD_URL, value: "https://cloud.example" }');
+    expect(a).toContain("valueFrom: { secretKeyRef: { name: int, key: TONOMAN_SEAL_KEY } }");
+    expect(a).toContain("valueFrom: { secretKeyRef: { name: enrol, key: TONOMAN_CLOUD_ENROL_TOKEN, optional: true } }");
+    expect(out).toContain('"cloudEnrolEnv": "TONOMAN_POOL_DEFAULT_CLOUD_ENROL_TOKEN"');
+  });
+  it("generates a 64-hex seal key with the other internal secrets when it makes them itself", () => {
+    const out = render([...t, "--set", "cloud.url=https://cloud.example"]);
+    const m = out.match(/TONOMAN_SEAL_KEY: (\S+)/);
+    expect(m).not.toBeNull();
+    expect(Buffer.from(m![1], "base64").toString()).toMatch(/^[0-9a-f]{64}$/);
+  });
+  it("makes the enrolment token and the Anthropic key from a secret store, the whole entry when no property is given", () => {
+    const out = render([...t, "--set", "cloud.url=https://cloud.example", "--set", "internal.existingSecret=int",
+      "--set", "inference.mode=anthropic", "--set", "externalSecrets.storeRef.name=store",
+      "--set", "externalSecrets.anthropic.enabled=true", "--set", "externalSecrets.anthropic.remoteKey=env/anthropic",
+      "--set", "externalSecrets.cloudEnrol.enabled=true", "--set", "externalSecrets.cloudEnrol.remoteKey=env/enrol"]);
+    const es = out.split("---").filter((d) => d.includes("kind: ExternalSecret"));
+    const anth = es.find((d) => d.includes("name: t-anthropic")) ?? "";
+    const enrol = es.find((d) => d.includes("name: t-enrol-default")) ?? "";
+    expect(anth).toContain("key: env/anthropic");
+    expect(anth).not.toContain("property:");
+    expect(enrol).toContain("key: env/enrol");
+    expect(api(out)).toContain("valueFrom: { secretKeyRef: { name: t-anthropic, key: ANTHROPIC_API_KEY } }");
+    expect(api(out)).toContain("name: t-enrol-default, key: TONOMAN_CLOUD_ENROL_TOKEN, optional: true");
+  });
+  it("places the pods with nodeSelector and tolerations", () => {
+    const out = render([...t, "--set", "worker.nodeSelector.kubernetes\\.io/arch=arm64", "--set", "api.tolerations[0].key=workload", "--set", "api.tolerations[0].operator=Exists"]);
+    expect(api(out)).toContain("tolerations:");
+    expect(out.split("---").find((d) => d.includes("-worker-"))).toContain("kubernetes.io/arch: arm64");
+  });
+});

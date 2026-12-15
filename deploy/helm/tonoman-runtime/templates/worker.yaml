@@ -20,6 +20,12 @@ spec:
     spec:
       # The worker needs no cloud identity: it holds only its pool's worker token.
       automountServiceAccountToken: false
+      {{- with $.Values.worker.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.worker.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- if not $.Values.worker.turnUsers }}
       securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000 }
       {{- end }}

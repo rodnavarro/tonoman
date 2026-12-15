@@ -30,6 +30,11 @@ pools:
     # The Secret that holds the credential an app sends to /v1/jobs (key: appTokenKey).
     appTokenSecret: ""        # required unless externalSecrets.poolToken.enabled
     appTokenKey: TONOMAN_POOL_TOKEN
+    # Optional, only with cloud.url: the one-time enrolment token from the Hub for this pool (contract: "Enrolment").
+    # runtime-api exchanges it at start, once, and keeps the sealed credential in its database; after that the
+    # Secret may go. A missing Secret or key does not stop the pod (the env is optional).
+    # cloudEnrolSecret: ""    # a Secret name; or externalSecrets.cloudEnrol below makes <release>-enrol-<pool>
+    # cloudEnrolKey: TONOMAN_CLOUD_ENROL_TOKEN
 agents: []
 #  - id: example-agent
 #    pool: default
@@ -50,6 +55,12 @@ inference:
     apiKeySecret: ""
     apiKeyKey: ANTHROPIC_API_KEY
 
+# The link to Tonoman Cloud (contract: "Hop 2"). Empty url = a standalone runtime, no link.
+# With a url, runtime-api also gets TONOMAN_SEAL_KEY (64 hex characters) from the internal Secret: it seals the
+# Cloud credential of each pool in the database. Keep the seal key for the life of the database.
+cloud:
+  url: ""
+
 # Jobs that bring their own MCP servers (contract: "MCP servers of a job").
 mcp:
   # Exact host names that a job's MCP server url may use with plain http, on top of localhost and host.containers.internal
@@ -67,6 +78,8 @@ api:
   resources:
     requests: { cpu: 50m, memory: 128Mi }
     limits: { memory: 512Mi }
+  nodeSelector: {}
+  tolerations: []
   # The same mount as worker.secretMounts, for the Slack receiver of runtime-api (it reads the channel tokens of Cloud agents by reference).
   secretMounts:
     mountPath: /etc/tonoman-secrets
@@ -87,6 +100,8 @@ worker:
   resources:
     requests: { cpu: 250m, memory: 1Gi }
     limits: { memory: 2Gi }
+  nodeSelector: {}
+  tolerations: []
   # Secrets the worker reads by reference (the roster names a ref like "<secret>:<key>" for a channel token).
   # Each name is an existing Kubernetes Secret. It is mounted read-only at <mountPath>/<name>, so the ref
   # "<name>:<key>" reads the file <mountPath>/<name>/<key>. TONOMAN_SECRETS_DIR is set to mountPath.
@@ -98,8 +113,9 @@ worker:
   homes:
     existingClaim: ""
 
-# The runtime's own secrets: the gateway secret (TONOMAN_GATEWAY_SECRET) and one worker token per
-# pool (TONOMAN_POOL_<POOL>_WORKER_TOKEN, the pool name in capitals, "-" as "_").
+# The runtime's own secrets: the gateway secret (TONOMAN_GATEWAY_SECRET), one worker token per
+# pool (TONOMAN_POOL_<POOL>_WORKER_TOKEN, the pool name in capitals, "-" as "_"), and with cloud.url
+# the seal key (TONOMAN_SEAL_KEY, 64 hex characters).
 # - existingSecret: a Secret with those keys.
 # - externalSecrets.internal: make it from a secret store.
 # - neither: `helm install` generates them once and keeps them (lookup). Do NOT use this under
@@ -129,3 +145,13 @@ externalSecrets:
     # A store entry with the pool's app token under remoteProperty.
     remoteKey: ""
     remoteProperty: TONOMAN_POOL_TOKEN
+  # The Anthropic API key (inference.mode anthropic): makes <release>-anthropic, and the chart reads it from there.
+  anthropic:
+    enabled: false
+    remoteKey: ""
+    remoteProperty: ""        # empty = the entry's whole value is the key
+  # The enrolment token of each pool that sets cloudEnrolRemoteKey (or this default): makes <release>-enrol-<pool>.
+  cloudEnrol:
+    enabled: false
+    remoteKey: ""
+    remoteProperty: ""        # empty = the entry's whole value is the token

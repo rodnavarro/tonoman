@@ -30,3 +30,14 @@ app.kubernetes.io/version: {{ .Values.image.tag | trunc 63 | trimSuffix "-" | qu
 {{- define "tr.caConfigMap" -}}
 {{- if .Values.database.caBundle.configMap -}}{{ .Values.database.caBundle.configMap }}{{- else if .Values.database.caBundle.pem -}}{{ include "tr.name" . }}-db-ca{{- end -}}
 {{- end -}}
+
+{{- define "tr.anthropicSecret" -}}
+{{- if .Values.externalSecrets.anthropic.enabled -}}{{ include "tr.name" . }}-anthropic{{- else -}}{{ required "inference.anthropic.apiKeySecret is required" .Values.inference.anthropic.apiKeySecret }}{{- end -}}
+{{- end -}}
+{{- /* The Secret of a pool's enrolment token, or "" when the pool has none: call with (list $root $pool). */ -}}
+{{- define "tr.enrolSecret" -}}
+{{- $root := index . 0 -}}{{- $pool := index . 1 -}}
+{{- if $root.Values.cloud.url -}}
+{{- if $pool.cloudEnrolSecret -}}{{ $pool.cloudEnrolSecret }}{{- else if $root.Values.externalSecrets.cloudEnrol.enabled -}}{{ include "tr.name" $root }}-enrol-{{ $pool.name }}{{- end -}}
+{{- end -}}
+{{- end -}}
