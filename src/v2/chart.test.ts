@@ -183,3 +183,17 @@ describe.skipIf(!hasHelm)("runtime chart: workers on a Claude login", () => {
     expect(out).toContain('{ name: TONOMAN_INFERENCE, value: "anthropic" }');
   });
 });
+
+describe.skipIf(!hasHelm)("runtime chart: the gateway serves the logins", () => {
+  it("is off by default", () => {
+    expect(render(["--set", "image.tag=t"])).not.toContain("TONOMAN_GATEWAY_SERVES_LOGINS");
+  });
+
+  it("sets TONOMAN_GATEWAY_SERVES_LOGINS=1 on the workers only when asked", () => {
+    const out = render(["--set", "image.tag=t", "--set", "worker.gatewayServesLogins=true"]);
+    const worker = out.split("---").find((d) => /kind: Deployment/.test(d) && /component: worker/.test(d)) ?? "";
+    const api = out.split("---").find((d) => /kind: Deployment/.test(d) && /component: api/.test(d)) ?? "";
+    expect(worker).toContain('- { name: TONOMAN_GATEWAY_SERVES_LOGINS, value: "1" }');
+    expect(api).not.toContain("TONOMAN_GATEWAY_SERVES_LOGINS");
+  });
+});

@@ -89,6 +89,9 @@ worker:
   # The workers' inference: "" follows inference.mode. "subscription" runs the Claude login kept in the worker's home (the logins of the agents of
   # a Cloud-linked runtime). Then the gateway needs no Anthropic key: with mode anthropic and no apiKeySecret, runtime-api gets no key.
   inference: ""
+  # true: TONOMAN_GATEWAY_SERVES_LOGINS=1. The gateway's credential (Bedrock, or the Anthropic key) also stands in for the login
+  # gate, so a Cloud agent with no Claude login of its own answers. It bills the runtime's credential: the operator's decision, off by default.
+  gatewayServesLogins: false
   replicas: 1
   slots: 2
   # Optional v1 turn users (setpriv). Empty = the harness runs as the worker's own user, which
