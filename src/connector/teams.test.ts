@@ -8,7 +8,7 @@ import { promises as fs } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
-import { TeamsConnector, createBotFrameworkJwtValidator, stripMentions, slashToBang, resolveAttachment, sniffExtension, TeamsWebhook, type TeamsActivity } from "./teams";
+import { TeamsConnector, closingText, createBotFrameworkJwtValidator, stripMentions, slashToBang, resolveAttachment, sniffExtension, TeamsWebhook, type TeamsActivity } from "./teams";
 import { parseRoster } from "../identity";
 
 /** A recording fake fetch driven by a route table (matched by URL substring). */
@@ -977,5 +977,67 @@ describe("slashToBang", () => {
     expect(slashToBang("/etc/hosts is wrong", known)).toBe("/etc/hosts is wrong");
     expect(slashToBang("new chat please", known)).toBe("new chat please");
     expect(slashToBang("/new", undefined)).toBe("/new");
+  });
+});
+
+describe("TeamsConnector — the stream close contains what was streamed (teams-stream-after-tool)", () => {
+  // A fake Teams with the real rule: a streaminfo-`final` whose text does not start with the last streamed text is refused (403 ContentStreamNotAllowed).
+  function strictTeams() {
+    const posts: Record<string, unknown>[] = [];
+    let lastStreamed = "";
+    const f = (async (url: unknown, init?: RequestInit) => {
+      if (String(url).includes("/token")) return new Response(JSON.stringify({ access_token: "bot-tok", expires_in: 3600 }));
+      const body = JSON.parse(init!.body as string);
+      posts.push(body);
+      const kind = (body.entities ?? []).find((e: { type?: string }) => e.type === "streaminfo")?.streamType;
+      if (kind === "streaming") lastStreamed = body.text ?? "";
+      if (kind === "final" && !String(body.text ?? "").startsWith(lastStreamed)) {
+        return new Response(JSON.stringify({ error: { code: "ContentStreamNotAllowed", message: "Request streamed content should contain the previously streamed content" } }), { status: 403 });
+      }
+      return new Response(JSON.stringify({ id: "act-123" }));
+    }) as unknown as typeof fetch;
+    return { f, posts };
+  }
+
+  it("a turn that spoke before a tool, then answered: the close is accepted, one message holds both, and no plain fallback is posted", async () => {
+    const { f, posts } = strictTeams();
+    const c = conn({}, f);
+    await c.normalize(personalActivity());
+    const reply = c.reply("a:1conv");
+    const id = await reply.send("Let me load the books tool.");
+    await reply.update(id, "Let me load the books tool.Here's the 2026 summary");
+    // The turn's final answer is only the last message (after the tool), plus the footer.
+    await reply.finalize(id, "Here's the 2026 summary, by month.\n\n---\n\n_sonnet · 3 loops_");
+    const finals = posts.filter((p) => (p.entities as { streamType?: string }[] | undefined)?.some((e) => e.streamType === "final"));
+    expect(finals).toHaveLength(1);
+    expect(String(finals[0].text)).toBe("Let me load the books tool.Here's the 2026 summary, by month.\n\n---\n\n_sonnet · 3 loops_");
+    expect(posts.some((p) => p.type === "message" && !p.entities)).toBe(false); // no plain-message fallback
+  });
+
+  it("an answer that already starts with what was streamed closes with the answer itself", async () => {
+    const { f, posts } = strictTeams();
+    const c = conn({}, f);
+    await c.normalize(personalActivity());
+    const reply = c.reply("a:1conv");
+    const id = await reply.send("3 drafts");
+    await reply.finalize(id, "3 drafts ready");
+    const final = posts.find((p) => (p.entities as { streamType?: string }[] | undefined)?.some((e) => e.streamType === "final"));
+    expect(final?.text).toBe("3 drafts ready");
+  });
+});
+
+describe("closingText (PURE)", () => {
+  it("keeps the answer when it already starts with the streamed text, or nothing was streamed", () => {
+    expect(closingText("", "answer")).toBe("answer");
+    expect(closingText("ans", "answer")).toBe("answer");
+  });
+  it("puts the words said before the tool in front of the answer, once", () => {
+    expect(closingText("Checking.Here is", "Here is the table.")).toBe("Checking.Here is the table.");
+  });
+  it("when the answer's opening was never streamed, adds it after what was streamed (never refused, nothing lost)", () => {
+    expect(closingText("Checking the vault.", "No data found.")).toBe("Checking the vault.\n\nNo data found.");
+    const out = closingText("abc", "xyz");
+    expect(out.startsWith("abc")).toBe(true);
+    expect(out.endsWith("xyz")).toBe(true);
   });
 });

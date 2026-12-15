@@ -541,6 +541,7 @@ class TeamsReply implements Reply {
   private finalized = false;
   private streamCapped = false; // past the age cap: STOP re-emitting streaming updates (stay under Teams' limit), switch to a plain typing bubble. No partial is posted — finalize delivers ONE message (teams-stream-keepalive).
   private lastText = ""; // last text streamed via send()/update() — used to close cleanly on reset()/cap
+  private streamed = ""; // the text Teams last RECEIVED in a streaming activity (the cap stops posting; lastText keeps growing) — the close must start with it
   private seq = 0; // monotonic across informative + streaming activities (Teams requires increasing streamSequence)
   private streamStart = 0; // set at the first TEXT chunk — the age cap measures streaming, not the working cue
   private lastStreamAt = 0; // clock of the last streaming/keepalive post — the heartbeat keepalive throttles on it
@@ -605,6 +606,7 @@ class TeamsReply implements Reply {
       text,
       entities: [streamInfo("streaming", this.streamId || undefined, this.seq)],
     });
+    this.streamed = text;
     if (!this.streamId) this.streamId = id || "";
     return this.streamId || "stream";
   }
@@ -628,6 +630,7 @@ class TeamsReply implements Reply {
       text,
       entities: [streamInfo("streaming", this.streamId || undefined, this.seq)],
     });
+    this.streamed = text;
   }
 
   /** The universal closer: always delivers a final `message` (so the answer ALWAYS lands).
@@ -640,13 +643,14 @@ class TeamsReply implements Reply {
     try {
       if (this.streamStarted) {
         try {
+          const closing = closingText(this.streamed, text);
           await this.c.postActivity(this.ref, {
             type: "message",
-            text,
+            text: closing,
             textFormat: "markdown",
             entities: [streamInfo("final", this.streamId || undefined)],
           });
-          console.log(`teams: stream finalized — ${text.length} chars (streamId ${this.streamId || "none"})`);
+          console.log(`teams: stream finalized — ${closing.length} chars (streamId ${this.streamId || "none"})`);
           return;
         } catch {
           /* streaminfo close failed → fall through to a plain message so the answer still lands */
@@ -687,6 +691,7 @@ class TeamsReply implements Reply {
     this.seq = 0;
     this.streamStart = 0;
     this.lastText = "";
+    this.streamed = "";
   }
 
   /** Post / edit / remove a STANDALONE plain message (a status notice like the queue footer),
@@ -799,6 +804,7 @@ class TeamsReply implements Reply {
             text: this.lastText,
             entities: [streamInfo("streaming", this.streamId || undefined, this.seq)],
           });
+          this.streamed = this.lastText;
         } catch {
           /* keepalive best-effort */
         }
@@ -908,6 +914,20 @@ function statusActivity(text: string): Record<string, unknown> {
       },
     ],
   };
+}
+
+/** PURE: the text that closes a stream. Teams refuses a `final` that does not contain what was streamed (403 ContentStreamNotAllowed).
+ * A turn streams everything it says, the words before a tool included ("Let me look that up"), but its final answer is only the last
+ * message, after the tool. So the close keeps what was streamed up to where the answer begins, then the whole answer: one message,
+ * no 403. When the answer already starts with what was streamed, it is the answer itself. */
+export function closingText(streamed: string, answer: string): string {
+  if (!streamed || answer.startsWith(streamed)) return answer;
+  // The longest end of what was streamed that the answer starts with (the part of the answer Teams already shows): the answer goes on from
+  // there, so the close starts with exactly what was streamed. Three characters at least, so a stray "." is not taken for the answer's start.
+  for (let k = Math.min(streamed.length, answer.length, 4000); k >= 3; k--) {
+    if (streamed.endsWith(answer.slice(0, k))) return streamed + answer.slice(k);
+  }
+  return `${streamed}\n\n${answer}`;
 }
 
 /** A Bot Framework `streaminfo` entity — streamId only after the first chunk, streamSequence
