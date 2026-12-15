@@ -1,5 +1,33 @@
 {{- range .Values.pools }}
 {{- $env := include "tr.poolEnv" .name }}
+{{- $logins := $.Values.worker.claudeLogins.persist }}
+{{- $claimed := or $logins $.Values.worker.homes.existingClaim }}
+{{- if and $claimed (gt (int (.replicas | default $.Values.worker.replicas)) 1) }}
+{{- fail (printf "pool %s: a worker whose home or Claude logins are on a ReadWriteOnce claim runs as one replica" .name) }}
+{{- end }}
+{{- if $logins }}
+---
+# The agents' Claude logins of this pool's worker, on a volume of their own: a restart or a node move keeps them (second-brain#628).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "tr.worker" $ }}-{{ .name }}-claude-logins
+  labels: {{- include "tr.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: worker
+    tonoman.dev/pool: {{ .name }}
+  # The logins outlive a release that drops them, or a values slip: deleting this claim signs every agent of the pool out.
+  annotations:
+    helm.sh/resource-policy: keep
+    {{- with $.Values.worker.claudeLogins.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: {{ $.Values.worker.claudeLogins.size | quote }} } }
+  {{- with $.Values.worker.claudeLogins.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -10,6 +38,10 @@ metadata:
     tonoman.dev/pool: {{ .name }}
 spec:
   replicas: {{ .replicas | default $.Values.worker.replicas }}
+  {{- if $claimed }}
+  # A ReadWriteOnce volume is attached to one node: a rolling update would start the new pod before the old one lets go (Multi-Attach). Stop, then start.
+  strategy: { type: Recreate }
+  {{- end }}
   selector:
     matchLabels: { app.kubernetes.io/instance: {{ $.Release.Name }}, app.kubernetes.io/component: worker, tonoman.dev/pool: {{ .name }} }
   template:
@@ -47,6 +79,9 @@ spec:
             - { name: HOME, value: /home/tonoman }
             - { name: TONOMAN_ALIVE_FILE, value: /tmp/tonoman-alive }
             - { name: TONOMAN_HOMES_ROOT, value: /home/tonoman/homes }
+            {{- if $logins }}
+            - { name: CLAUDE_CONFIG_ROOT, value: /var/lib/tonoman/claude-logins }
+            {{- end }}
             {{- if $.Values.worker.secretMounts.names }}
             - { name: TONOMAN_SECRETS_DIR, value: {{ $.Values.worker.secretMounts.mountPath | quote }} }
             {{- end }}
@@ -62,6 +97,9 @@ spec:
           volumeMounts:
             - { name: homes, mountPath: /home/tonoman }
             - { name: tmp, mountPath: /tmp }
+            {{- if $logins }}
+            - { name: claude-logins, mountPath: /var/lib/tonoman/claude-logins }
+            {{- end }}
             {{- range $i, $n := $.Values.worker.secretMounts.names }}
             - { name: secret-{{ $i }}, mountPath: {{ printf "%s/%s" $.Values.worker.secretMounts.mountPath $n | quote }}, readOnly: true }
             {{- end }}
@@ -75,6 +113,10 @@ spec:
           {{- end }}
         - name: tmp
           emptyDir: {}
+        {{- if $logins }}
+        - name: claude-logins
+          persistentVolumeClaim: { claimName: {{ include "tr.worker" $ }}-{{ .name }}-claude-logins }
+        {{- end }}
         {{- range $i, $n := $.Values.worker.secretMounts.names }}
         - name: secret-{{ $i }}
           secret: { secretName: {{ $n | quote }} }
