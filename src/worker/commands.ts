@@ -175,6 +175,9 @@ export interface ConnectionLine {
 }
 
 export interface CommandDeps {
+  /** The connectors THIS agent may connect (connectkinds.ts): `!connect`, `!disconnect`, `!help` and `!connections` offer only these, and refuse
+   *  the rest without listing them. Absent: every connector, as before. */
+  connectKinds?(agent: string): readonly string[];
   /** What this agent is connected to. Absent on a deployment with no registry behind it. */
   connections?(agent: string): Promise<ConnectionLine[]>;
   /** Run a Skill on ONE item now, out of band from its schedule — the on-demand, tool-like trigger.
@@ -259,25 +262,31 @@ export interface CommandDeps {
   plaudConnected?(agent: string, user?: string): Promise<boolean>;
 }
 
-const HELP = [
-  "*Commands* — type these as an ordinary message.",
-  "• `!status` — token use for the last turn and how much of your Claude plan is left",
-  `• \`!statusline ${STATUS_MODES.join("|")}\` — whether that shows under every answer`,
-  "• `!model` — which model this conversation runs; `!model <name>` to change it here only",
-  "• `!connect plaud` — connect your Plaud account, so I can pick up your recordings",
-  "• `!connect google` / `!connect outlook` — add a calendar, so I know which meeting a recording was",
-  "• `!connect ics` — add a calendar by its published address, when the account itself is blocked",
-  "•  …add a name to keep more than one: `!connect google work`",
-  "• `!connect claude` / `!connect codex` — sign in to the subscription I answer on",
-  "• `!connect lorealistar` — connect your own LOREALISTAR login, so I can watch for new drops for you",
-  "• `!disconnect plaud` / `!disconnect lorealistar` — forget it again",
-  "• `!disconnect claude` / `!disconnect codex` — sign out of the subscription I answer on",
-  "• `!credentials` — the logins this agent uses (`!connections` also works)",
-  "• `!skill <name> <id> [again]` — run a skill on one item now, instead of waiting for its schedule (`again` re-runs an already-filed item)",
-  "• `!skill agenda-brief now` — review today's calendar now: what's left, what overlaps, where the free time is",
-  "• `!new` — forget this thread and start over",
-  "• `!help` — this",
-].join("\n");
+/** PURE: the command list, with the connector lines of THIS agent's connectors only (all of them when the deployment gives no list). */
+export function helpFor(kinds: readonly string[] = CONNECT_KINDS): string {
+  const has = (k: string) => kinds.includes(k);
+  const signIn = INFERENCE_KINDS.filter(has);
+  const forget = ["plaud", "lorealistar"].filter(has);
+  return [
+    "*Commands* — type these as an ordinary message.",
+    "• `!status` — token use for the last turn and how much of your Claude plan is left",
+    `• \`!statusline ${STATUS_MODES.join("|")}\` — whether that shows under every answer`,
+    "• `!model` — which model this conversation runs; `!model <name>` to change it here only",
+    ...(has("plaud") ? ["• `!connect plaud` — connect your Plaud account, so I can pick up your recordings"] : []),
+    ...(has("google") || has("outlook") ? ["• `!connect google` / `!connect outlook` — add a calendar, so I know which meeting a recording was"] : []),
+    ...(has("ics") ? ["• `!connect ics` — add a calendar by its published address, when the account itself is blocked"] : []),
+    ...(has("google") || has("outlook") ? ["•  …add a name to keep more than one: `!connect google work`"] : []),
+    ...(signIn.length ? [`• ${signIn.map((k) => `\`!connect ${k}\``).join(" / ")} — sign in to the subscription I answer on`] : []),
+    ...(has("lorealistar") ? ["• `!connect lorealistar` — connect your own LOREALISTAR login, so I can watch for new drops for you"] : []),
+    ...(forget.length ? [`• ${forget.map((k) => `\`!disconnect ${k}\``).join(" / ")} — forget it again`] : []),
+    ...(signIn.length ? [`• ${signIn.map((k) => `\`!disconnect ${k}\``).join(" / ")} — sign out of the subscription I answer on`] : []),
+    "• `!credentials` — the logins this agent uses (`!connections` also works)",
+    "• `!skill <name> <id> [again]` — run a skill on one item now, instead of waiting for its schedule (`again` re-runs an already-filed item)",
+    "• `!skill agenda-brief now` — review today's calendar now: what's left, what overlaps, where the free time is",
+    "• `!new` — forget this thread and start over",
+    "• `!help` — this",
+  ].join("\n");
+}
 
 /** `!new`, when there IS something to clear.
  *
@@ -372,6 +381,11 @@ export const HUB_CONNECT_TEXT = "Connections are made in the Hub: open the agent
 
 /** The refusal names what is available HERE - `!code` takes only plaud, `!disconnect` takes two -
  *  rather than reciting one global list in a context where most of it is wrong. */
+/** A connector this agent does not use, refused in words. The others are not listed: they are this agent's business only when it uses them. */
+function notUsed(which: string): string {
+  return `This agent does not use ${which.replace(/[^a-z0-9._-]/g, "").slice(0, 40) || "that"}.`;
+}
+
 function unknownConnector(which: string, allowed: readonly string[]): string {
   const q = allowed.map((c) => `\`${c}\``);
   const list = q.length > 1 ? `${q.slice(0, -1).join(", ")} or ${q[q.length - 1]}` : (q[0] ?? "none");
@@ -390,10 +404,14 @@ export async function run(
   user?: string,
   now: number = Date.now(),
 ): Promise<string | null> {
+  // The connectors this agent may connect (connectkinds.ts); every one when the deployment does not say.
+  const kinds: readonly string[] = deps.connectKinds?.(agent) ?? CONNECT_KINDS;
+  /** Whether a word names a connector this agent uses, or a copy of one (`plaud-2`). */
+  const usesKind = (which: string): boolean => kinds.includes(which) || kinds.includes(deps.toolCopyKind?.(agent, which) ?? "");
   switch (cmd.name) {
     case "help":
     case "commands":
-      return HELP;
+      return helpFor(kinds);
 
     // Both connection commands name the connector: `!connect plaud`, `!code plaud <address>`.
     //
@@ -414,7 +432,12 @@ export async function run(
     case "disconnect":
     case "logout": {
       const { which } = splitConnector(cmd.arg);
-      if (!which) return "Which one? `!disconnect plaud` or `!disconnect claude`.";
+      const forget = ["plaud", "lorealistar", ...INFERENCE_KINDS].filter((k) => kinds.includes(k));
+      if (!which) {
+        if (!deps.connectKinds) return "Which one? `!disconnect plaud` or `!disconnect claude`.";
+        return forget.length ? `Which one? ${forget.map((k) => `\`!disconnect ${k}\``).join(", ")}.` : "There is nothing to disconnect for this agent.";
+      }
+      if (deps.connectKinds && !usesKind(which)) return notUsed(which);
       if (deps.connectInHub && !(INFERENCE_KINDS as readonly string[]).includes(which)) return deps.connectInHub;
       // A copy of a tool forgets the person's login for that copy only (D-TOOL-COPIES).
       const copyKind = deps.toolCopyKind?.(agent, which);
@@ -438,7 +461,9 @@ export async function run(
 
     case "connect": {
       const { which, rest } = splitConnector(cmd.arg);
-      if (!which) return `Which one? ${CONNECT_KINDS.map((c) => `\`!connect ${c}\``).join(", ")}.`;
+      if (!which) return kinds.length ? `Which one? ${kinds.map((c) => `\`!connect ${c}\``).join(", ")}.` : "There is nothing to connect for this agent.";
+      // Only this agent's connectors: another is refused in words, and the rest are not listed.
+      if (deps.connectKinds && !usesKind(which)) return notUsed(which);
       // A v2 worker keeps no login: every one except the agent's own model's is made in the Hub (a name that is no connector is still said to be none, below).
       if (deps.connectInHub && !(INFERENCE_KINDS as readonly string[]).includes(which) && ((CONNECT_KINDS as readonly string[]).includes(which) || deps.toolCopyKind?.(agent, which))) return deps.connectInHub;
       // A copy of a tool (`plaud-2`, D-TOOL-COPIES in Tonoman Cloud): the person's own login for that
@@ -572,7 +597,7 @@ export async function run(
       if (list.length === 0) {
         // Not an error, and worth saying in words. An empty list and a broken lookup look identical
         // if the answer is a blank line.
-        return `Nothing is connected yet. Try ${CONNECT_KINDS.map((c) => `\`!connect ${c}\``).join(", ")}.`;
+        return kinds.length ? `Nothing is connected yet. Try ${kinds.map((c) => `\`!connect ${c}\``).join(", ")}.` : "Nothing is connected yet.";
       }
       const lines = list.map((c) => {
         // The NAME first, because that is what a person gave it and what they will use to refer to
@@ -620,7 +645,7 @@ export async function run(
       return (
         `I don't know \`!${cmd.name}\`.` +
         (guess ? ` Did you mean \`!${guess}\`?` : "") +
-        `\n\n${HELP}`
+        `\n\n${helpFor(kinds)}`
       );
     }
   }
