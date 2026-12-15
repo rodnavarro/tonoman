@@ -1102,6 +1102,13 @@ const lastSaid = new Map<string, number>();
 
 export type Activities = ReturnType<typeof makeActivities>;
 
+/** PURE: the answer with new words added. Words after a tool start a new block: a blank line between, so "Let me look." and "Here is…" are not
+ *  glued into "Let me look.Here is…" (the streamed text and the close that must contain it read the same). */
+export function appendSaid(answer: string, text: string, afterTool: boolean): string {
+  if (!afterTool || !answer || /\s$/.test(answer) || /^\s/.test(text)) return answer + text;
+  return `${answer}\n\n${text}`;
+}
+
 
 /** One turn, start to finish. Split out of the activity so the serializer above owns exactly
  *  one thing — when a turn may run — and this owns what a turn IS. */
@@ -1215,6 +1222,8 @@ async function oneTurn(deps: TurnDeps, input: TurnInput, sink?: CaptureSink): Pr
 
     const started = Date.now();
     let answer = "";
+    /** A tool ran since the last words: the next words start a new block (appendSaid). */
+    let afterTool = false;
     let usage: TurnUsage | undefined;
     let lastEdit = 0;
     let done = false;
@@ -1516,7 +1525,8 @@ async function oneTurn(deps: TurnDeps, input: TurnInput, sink?: CaptureSink): Pr
         if (ctx.cancellationSignal.aborted) return;
         if (ev.kind === "text" && ev.text) {
           await noteBeforeWords();
-          answer += ev.text;
+          answer = appendSaid(answer, ev.text, afterTool);
+          afterTool = false;
           lastWordAt = Date.now();
           const now = Date.now();
           if (!held && now - lastEdit >= EDIT_INTERVAL_MS && answer.trim()) {
@@ -1528,6 +1538,7 @@ async function oneTurn(deps: TurnDeps, input: TurnInput, sink?: CaptureSink): Pr
           // cue changes the moment a tool starts rather than on the next tick.
           current = { tool: ev.tool ?? "working", detail: held ? undefined : ev.text };
           calls.push(current);
+          afterTool = true;
           if (!answer) await runTick();
         } else if (ev.kind === "done") {
           // The authoritative text. A harness that streams deltas AND sends a final would
