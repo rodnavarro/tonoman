@@ -5,7 +5,7 @@ export interface SyncAnswer {
   version: string;
   /** The roster as Cloud serves a worker; null when `since` is the current version. */
   roster: { agents: Array<{ guid: string } & Record<string, unknown>> } | null;
-  items: Array<{ id: string; kind: "chat" | "teams" | "skill_run" | "trace_request" | "schedules_request" | "vault_changed" | "history_request"; agentId: string | null; payload: Record<string, any>; createdAt: string }>;
+  items: Array<{ id: string; kind: "chat" | "teams" | "skill_run" | "trace_request" | "schedules_request" | "vault_changed" | "history_request" | "signin_request"; agentId: string | null; payload: Record<string, any>; createdAt: string }>;
 }
 
 /** A call Cloud refused or could not answer. `status` tells a refusal that will not change (404) from a fault that may pass (5xx). */
@@ -48,6 +48,10 @@ export class CloudClient {
   /** The answer to a `history_request` (the history of a Hub chat): once, and Cloud keeps no copy. */
   history(requestId: string, answer: unknown): Promise<unknown> {
     return this.call("POST", `/v1/runtime/history/${encodeURIComponent(requestId)}`, answer);
+  }
+  /** The answer to a `signin_request` (a sign-in from the Hub's page): once, and Cloud keeps no copy. */
+  signIn(requestId: string, answer: unknown): Promise<unknown> {
+    return this.call("POST", `/v1/runtime/signin/${encodeURIComponent(requestId)}`, answer);
   }
   /** A turn or a skill run has ended: Cloud refuses its turn token from now on. */
   endTurn(workId: string): Promise<unknown> {

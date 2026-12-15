@@ -99,11 +99,13 @@ export async function claimWork(db: Pool, o: { poolId: string; workerId: string;
       }
     }
     const r = await c.query(
-      `UPDATE work SET state = 'running', started_at = COALESCE(started_at, now()), lease_owner = $2, lease_until = now() + make_interval(secs => $3), attempts = attempts + 1
+      `UPDATE work SET state = 'running', started_at = COALESCE(started_at, now()), lease_owner = $2, lease_until = now() + make_interval(secs => $3), attempts = attempts + 1,
+         payload = CASE WHEN kind = 'auth_start' THEN payload || jsonb_build_object('worker', $2::text) ELSE payload END -- the worker that holds the pending login (cloud/signin.ts)
        WHERE id = (
          SELECT id FROM work
          WHERE pool_id = $1 AND attempts < $4 AND cancel_requested = false
            AND ($5::text[] IS NULL OR kind = ANY($5))
+           AND (payload->>'pinWorker' IS NULL OR payload->>'pinWorker' = $2 OR created_at < now() - interval '30 seconds') -- an auth_code goes to the worker that holds the pending login (cloud/signin.ts)
            AND (state = 'queued' OR (state = 'running' AND lease_until < now()))
            AND (kind <> 'skill_run' OR payload->>'body' IS DISTINCT FROM 'run-skill' OR (
              SELECT count(*) FROM work r WHERE r.pool_id = $1 AND r.kind = 'skill_run' AND r.payload->>'body' = 'run-skill' AND r.state = 'running' AND r.lease_until >= now()) < $6)
