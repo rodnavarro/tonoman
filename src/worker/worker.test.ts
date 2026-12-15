@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { __testing, agentsAllowed } from "./worker";
+import { Runner } from "../harness/claudecode";
 
 const { disallowedTools, DEFAULT_DISALLOWED } = __testing;
 
@@ -102,6 +103,24 @@ describe("the path every real turn takes (Tonoman Cloud docs/definition/objects/
 
   it("CLI-CLOSED-WHATEVER-FAILS a turn that was given no tonoman still reaches the harness with the shell closed", async () => {
     expect((await ran({}, {})).shell).toBe("tonoman");
+  });
+
+  it("TURN-MCP the operator's MCP servers of a turn reach the harness: Claude Code starts with --mcp-config and their tools allowed", async () => {
+    const got = await ran({}, { cli, mcpConfigFile: "/tmp/turn/mcp.json", mcpServerNames: ["tools"] });
+    expect(got.mcpConfigFile).toBe("/tmp/turn/mcp.json");
+    expect(got.mcpServerNames).toEqual(["tools"]);
+    // The flags the agent's turn really gets, built by the real Runner from what the closure passed on.
+    const args = new Runner({ container: "c", disallowedTools: ["Bash"] }).podmanArgs(got as never);
+    const at = (f: string) => args[args.indexOf(f) + 1];
+    expect(at("--mcp-config")).toBe("/tmp/turn/mcp.json");
+    expect(args).toContain("--strict-mcp-config");
+    expect(at("--allowedTools").split(",")).toContain("mcp__tools");
+  });
+
+  it("TURN-MCP a lean run is never given them", async () => {
+    const got = await ran({}, { lean: true, mcpConfigFile: "/tmp/turn/mcp.json", mcpServerNames: ["tools"] });
+    expect(got.mcpConfigFile).toBeUndefined();
+    expect(got.mcpServerNames).toBeUndefined();
   });
 });
 
