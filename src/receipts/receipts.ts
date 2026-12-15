@@ -250,6 +250,16 @@ export function totals(ledgerText: string): { count: number; total: number; unre
   return { count, total: total / 100, unreadable, byCategory };
 }
 
+/** PURE: what `tonoman receipts totals` prints for a year's ledger: the count and total, each category (largest first), and a line for rows whose amount is not money. The v1 broker and the v2 worker both use it. */
+export function totalsText(year: string, ledgerText: string): string {
+  const tt = totals(ledgerText);
+  const lines = Object.entries(tt.byCategory)
+    .sort((x, y) => y[1].amount - x[1].amount)
+    .map(([c, v]) => `${c} — ${v.count} — $${v.amount.toFixed(2)}`);
+  const unread = tt.unreadable ? `\n${tt.unreadable} row${tt.unreadable === 1 ? " has" : "s have"} an amount that is not money; counted, not added. Say so.` : "";
+  return `${year}: ${tt.count} entries, $${tt.total.toFixed(2)}\n${lines.join("\n")}${unread}`;
+}
+
 /** PURE: why a new row cannot safely be added to this ledger, or null. Only what would swallow the
  *  row is refused — a quote never closed, or another file's header. An old row with a comma nobody
  *  quoted is left alone: the real ledger has one, and filing must go on. */

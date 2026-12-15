@@ -22,7 +22,7 @@ const H = { authorization: `Bearer ${WORKER}`, "content-type": "application/json
 
 beforeAll(async () => {
   t = await makeTestDb("turns");
-  srv = createApi({ db: t.pool, extraRoutes: [createRunRoutes(t.pool)] });
+  srv = createApi({ db: t.pool, turnKey: "aa".repeat(32), cloudApiUrl: "http://cloud.test", extraRoutes: [createRunRoutes(t.pool)] });
   await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
   base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
 });
@@ -118,6 +118,17 @@ describe("a turn on the worker", () => {
     await stop();
   });
 
+  it("gives the gates the way to ask Cloud's policy gate, from the turn's own token (#401)", async () => {
+    const seen: unknown[] = [];
+    const { rt } = runtime({ admit: async (_a, _e, cloud) => (seen.push(cloud), { admitted: true }) });
+    const stop = startWorker(rt);
+    await send({});
+    await ready();
+    await until(async () => (await turnState())?.state === "done");
+    expect(seen).toEqual([{ apiUrl: "http://cloud.test", token: expect.stringMatching(/^tt1\./) }]);
+    await stop();
+  });
+
   it("an agent that is not in the roster fails the turn", async () => {
     const { rt } = runtime({ admit: async () => null });
     const stop = startWorker(rt);
@@ -141,6 +152,9 @@ describe("a turn on the worker", () => {
     await until(async () => (await turnState())?.state === "failed");
     expect(calls.notices[0]).toMatchObject({ agent: "bot", conversation: "C1", channel: "slack" });
     expect(String(calls.notices[0].text)).toContain("model said no");
+    // The turn's own failure is an `error` event of the work item (the chat pushes it); it is not the error of one attempt.
+    const errors = (await t.pool.query("SELECT body FROM run_event WHERE kind = 'error'")).rows.map((r) => r.body);
+    expect(errors).toEqual([{ message: "model said no" }]);
     boom = new Error("Not logged in · Please run /login");
     await send({ text: "again" });
     await ready();

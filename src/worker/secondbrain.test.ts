@@ -96,3 +96,38 @@ describe("contextNote — the agent's current name is live, not baked in the pro
     expect(contextNote(ready, "", [])).not.toContain("Your name is");
   });
 });
+
+describe("contextNote — accounts that could not be read, and a zone that is the tenant's (v2)", () => {
+  const ready = [{ dir: "/brain/team-wiki", label: "Rod team-wiki" }];
+  it("an empty list says none are connected; an UNKNOWN list (null) never does", () => {
+    expect(contextNote(ready, "", [])).toMatch(/no outside accounts connected/);
+    const unknown = contextNote(ready, "", null);
+    expect(unknown).not.toMatch(/no outside accounts connected/);
+    expect(unknown).toMatch(/could not be read for this turn/);
+    expect(unknown).toMatch(/Do not say that none are connected/);
+  });
+  it("some kinds unreadable: the readable ones are listed, the others are named as unknown, and the list is not called the only accounts", () => {
+    const note = contextNote(ready, "", [{ kind: "plaud", alias: "mine", label: "Mine", status: "connected" }], "", false, { unreadable: ["google"] });
+    expect(note).toContain("plaud/mine (Mine)");
+    expect(note).toMatch(/google.*could not be read/s);
+    expect(note).not.toMatch(/These are the only accounts that are theirs/);
+    expect(note).not.toMatch(/no outside accounts connected/);
+  });
+  it("some kinds unreadable and nothing readable is still not 'none connected'", () => {
+    const note = contextNote(ready, "", [], "", false, { unreadable: ["plaud", "ics"] });
+    expect(note).not.toMatch(/no outside accounts connected/);
+    expect(note).toMatch(/plaud, ics.*could not be read/s);
+  });
+  it("v1 (no options) is unchanged: the person's zone wording and the 'only accounts' sentence", () => {
+    const note = contextNote(ready, "America/New_York", [{ kind: "google", alias: "work", status: "connected" }]);
+    expect(note).toContain("This person is in America/New_York.");
+    expect(note).toContain("These are the only accounts that are theirs.");
+  });
+  it("with the tenant's zone (v2) the note does not claim the person is there", () => {
+    const note = contextNote(ready, "America/New_York", [], "", false, { zoneOf: "tenant" });
+    expect(note).toContain("The organization's time zone is America/New_York.");
+    expect(note).not.toContain("This person is in");
+    expect(note).toContain("local_time");
+    expect(note).toMatch(/if the person says they are elsewhere/i);
+  });
+});

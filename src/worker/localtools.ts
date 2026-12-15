@@ -7,6 +7,9 @@
 // What is here is the deciding — which logins and calendars a person may use, which one a label
 // means, whether a recap may be filed. The reading and filing themselves are the worker's (deps).
 
+import { scrubbedText } from "../safereason";
+import { cleanText } from "../cleantext";
+import { classOf, FAILURE_SENTENCE } from "../toolfailure";
 import type { AgentConfig } from "../config.js";
 import type * as recap from "./recap.js";
 import type * as calendar from "./calendar.js";
@@ -30,18 +33,21 @@ export function localToolsOf(cfg: Pick<AgentConfig, "skills">): string[] {
  *  which logins and calendars its tools use, by label (D-JOBS-ARE-PROMPTS). Empty for no skills. */
 export function skillsNote(cfg: Pick<AgentConfig, "skills">, describe: (skill: string) => string | undefined): string {
   const lines: string[] = [];
-  for (const t of cfg.skills ?? []) {
+  // Names, copy keywords and credential labels are text that tenants edit (the roster is theirs): one line, no control or bidi characters, no backtick, cut. Plain words (every v1 value) come out the same.
+  const plain = (s: string): string => cleanText(s, 80).replace(/`/g, "'");
+  for (const sk of cfg.skills ?? []) {
+    const t = { ...sk, name: plain(sk.name), instance: sk.instance === undefined ? undefined : plain(sk.instance) };
     const word = t.instance ?? t.name;
     const uses: string[] = [];
     for (const [tool, b] of Object.entries(t.bindings ?? {})) {
-      const shared = b.credentials.filter((c) => c.scope !== "per_person").map((c) => `"${c.label || c.alias}"`);
+      const shared = b.credentials.filter((c) => c.scope !== "per_person").map((c) => `"${plain(c.label || c.alias)}"`);
       const own = b.mode === "each_person" || b.credentials.some((c) => c.scope === "per_person");
       // A numbered copy of the tool (D-TOOL-COPIES) is named by its keyword: `--login plaud-2`.
-      const copy = b.copy && b.copy !== tool ? b.copy : undefined;
+      const copy = b.copy && b.copy !== tool ? plain(b.copy) : undefined;
       const what = [...(own ? [copy ? `each person's own login for ${copy} (--login "${copy}")` : "each person's own (\"mine\")"] : []), ...shared];
-      if (what.length) uses.push(`${copy ?? tool}: ${what.join(", ")}`);
+      if (what.length) uses.push(`${copy ?? plain(tool)}: ${what.join(", ")}`);
     }
-    const about = describe(t.name);
+    const about = describe(sk.name); // the registry knows the name as it was written
     lines.push(`- \`${word}\`${word !== t.name ? ` (a copy of ${t.name})` : ""}${about ? ` — ${about}` : ""}${uses.length ? ` Uses ${uses.join("; ")}.` : ""}`);
   }
   if (!lines.length) return "";
@@ -139,6 +145,19 @@ export interface CalendarChoice {
   kind: string;
   alias: string;
   secretRef?: string;
+  /** The person's own calendar (v2: a connection of theirs in Tonoman Cloud). */
+  own?: boolean;
+}
+
+/** An event as the model reads it in a tool's answer: the summary and the attendees come from a feed (outside text), so each is one plain line (no control, bidi or newline character). The event inside is not changed: the
+ *  recap's match and its page need the name as the calendar has it. The location is not printed. */
+function readable(e: CalEvent): CalEvent {
+  return { ...e, summary: cleanText(e.summary, 160), attendees: e.attendees.map((a) => cleanText(a, 80)).filter(Boolean) };
+}
+
+/** A calendar's label is text that a person or a tenant edited and that the agent reads (the list, the "could not read" line, a miss): one plain line of at most 80 characters, with no control or bidi character; with nothing left, the kind and alias. */
+function calendarLabel(label: string | undefined | null, kind: string, alias: string): string {
+  return cleanText(label ?? "", 80) || cleanText(`${kind} ${alias}`, 80);
 }
 
 /** PURE: the calendars readable on this agent, by label — what any skill copy here is set to read, or,
@@ -149,7 +168,7 @@ export function calendarChoices(cfg: Pick<AgentConfig, "skills" | "credentials">
   const add = (c: { kind: string; alias: string; label?: string; secret_ref?: string; status?: string }) => {
     if (c.kind !== "ics" && c.kind !== "google") return;
     if (c.status && c.status !== "connected") return;
-    const label = c.label || `${c.kind} ${c.alias}`;
+    const label = calendarLabel(c.label, c.kind, c.alias);
     seen.set(`${c.kind}:${c.alias}`, { label, kind: c.kind, alias: c.alias, secretRef: c.secret_ref });
   };
   const copies = (cfg.skills ?? []).filter((t) => !copy || (t.instance ?? t.name) === copy);
@@ -157,6 +176,22 @@ export function calendarChoices(cfg: Pick<AgentConfig, "skills" | "credentials">
   const anyBinding = copies.some((t) => t.bindings?.calendar);
   for (const c of anyBinding ? bound : (cfg.credentials ?? [])) add(c);
   return [...seen.values()];
+}
+
+/** PURE: the calendars a person may read: their OWN first (v2: their google and ics connections in Tonoman Cloud), then the agent's shared ones (`calendarChoices`), by label. The binding decides the shared
+ *  ones only: `each_person` means own only, so a copy bound that way adds none (a copy bound to `credentials` next to it still does). A calendar that is both theirs and shared by alias shows once, as theirs. */
+export function calendarChoicesFor(cfg: Pick<AgentConfig, "skills" | "credentials">, own: { label: string; kind: string; alias: string }[], copy?: string): CalendarChoice[] {
+  const copies = (cfg.skills ?? []).filter((t) => !copy || (t.instance ?? t.name) === copy);
+  const sharedToo = !copies.some((t) => t.bindings?.calendar) || copies.some((t) => t.bindings?.calendar && t.bindings.calendar.mode !== "each_person");
+  const seen = new Set<string>();
+  const out: CalendarChoice[] = [];
+  for (const c of [...own.map((o) => ({ ...o, label: calendarLabel(o.label, o.kind, o.alias), own: true })), ...(sharedToo ? calendarChoices(cfg, copy) : [])]) {
+    const k = `${c.kind}:${c.alias}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(c);
+  }
+  return out;
 }
 
 /** PURE: the calendars `asked` (comma-separated labels) names; nothing asked is every one. */
@@ -313,13 +348,18 @@ export interface LocalToolDeps {
   voice(name: string): VoiceConfig | undefined;
   /** The Plaud credentials behind a login. */
   plaudCreds(name: string, login: PlaudLogin): Promise<recap.PlaudCreds | undefined>;
+  /** Which Plaud logins this person has. Absent: worked out from the agent's config (v1). A v2 worker asks Tonoman Cloud, which owns who may use which. */
+  plaudLogins?(name: string, cfg: AgentConfig, speaker: string): Promise<PlaudLogin[]>;
+  /** v2: the calendars of the speaker's own (from Tonoman Cloud), which are read first. Absent in v1. */
+  calendarOwn?(name: string, speaker: string): Promise<{ label: string; kind: string; alias: string }[]>;
   listRecordings(creds: recap.PlaudCreds, limit: number): Promise<recap.Recording[]>;
   transcribe(name: string, creds: recap.PlaudCreds, rec: recap.Recording, user: string | undefined): Promise<recap.TranscribeResult>;
   /** Calendar feeds for these choices, URLs resolved. */
   feeds(name: string, cfg: AgentConfig, choices: CalendarChoice[]): Promise<calendar.CalendarFeed[]>;
   /** Every entry in the window, and the calendars that could not be read: said, never taken for an
    *  empty day (CONN-READ-FAILURE-NOT-ABSENCE). */
-  gather(name: string, feeds: calendar.CalendarFeed[], from: number, to: number): Promise<{ events: CalEvent[]; unreadable: string[] }>;
+  /** `allDay`: the calendar tools also want the all-day entries (marked `allDay`); the recap's match does not. */
+  gather(name: string, feeds: calendar.CalendarFeed[], from: number, to: number, opts?: { allDay?: boolean }): Promise<{ events: CalEvent[]; unreadable: string[] }>;
   /** The day's facts, worded (the agenda brief's own arithmetic). */
   describeDay(events: CalEvent[], now: number, timeZone: string): string;
   /** File a recap; where it landed. */
@@ -329,13 +369,21 @@ export interface LocalToolDeps {
     p: { rec: recap.Recording; recap: RecapIn; transcript: string; candidates: CalEvent[]; by: string[] },
   ): Promise<{ published: boolean; path: string; route?: string }>;
   /** Close the run a job opened for this recording, as done (the post hook reads it). Best-effort. */
-  closeRun(name: string, instance: string, recordingId: string, summary: string): Promise<void>;
+  /** `person`: the speaker, when the login is the person's own (a per-person record is theirs). */
+  closeRun(name: string, instance: string, recordingId: string, summary: string, person?: string): Promise<void>;
   now?(): number;
 }
 
 type Answer = { status: number; text: string };
 
 /** The tools, answered: the agent by guid, the person speaking, the group and command, the arguments. */
+/** The date (YYYY-MM-DD) of an instant that stands for a calendar date: an all-day entry is stored as a UTC midnight. */
+const ymdOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+/** The date in a time zone at an instant. */
+function localYmd(ms: number, timeZone: string): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms));
+}
+
 export function localTools(deps: LocalToolDeps) {
   // A transcript just made is what the filing a moment later reads, not a second transcription.
   const made = new Map<string, { rec: recap.Recording; text: string; by: string[] }>();
@@ -345,6 +393,13 @@ export function localTools(deps: LocalToolDeps) {
   };
   const now = () => (deps.now ? deps.now() : Date.now());
   const iso = (ms: number) => new Date(ms).toISOString();
+  /** How an entry reads in a list: the hours of a meeting, or the date (or the first and the last date) of an all-day entry, marked. */
+  const when = (e: CalEvent): string => {
+    if (!e.allDay) return `${iso(e.start)} → ${iso(e.end)}`;
+    const first = ymdOf(e.start);
+    const last = ymdOf(e.end - 24 * 60 * 60 * 1000); // the end date is the day after the last one
+    return `${first === last || last < first ? first : `${first} to ${last}`} (all day)`;
+  };
   const minutes = (ms: number) => Math.max(1, Math.round(ms / 60000));
 
   return async function call(agentGuid: string, speaker: string, group: string, command: string, body: Record<string, unknown>): Promise<Answer> {
@@ -354,7 +409,7 @@ export function localTools(deps: LocalToolDeps) {
     const v = deps.voice(name);
 
     if (group === "plaud" || (group === "meeting-recap" && (command === "file" || command === "skip"))) {
-      const logins = plaudLogins(cfg, v, speaker);
+      const logins = deps.plaudLogins ? await deps.plaudLogins(name, cfg, speaker) : plaudLogins(cfg, v, speaker);
       if (group === "plaud" && command === "logins") {
         return { status: 200, text: logins.length ? logins.map((l) => `${l.label}${l.user || l.own ? " (your own)" : " (shared)"}`).join("\n") : "No Plaud login you may use here. Connect yours with !connect plaud in a DM." };
       }
@@ -371,7 +426,9 @@ export function localTools(deps: LocalToolDeps) {
 
       const id = String(body.id ?? "").trim();
       if (!id) return { status: 400, text: "Which recording? --id <id>, from tonoman plaud list." };
-      const key = `${name}:${login.label}:${id}`;
+      // The person is in the key: two people each have a login called "mine", and a transcript is never another person's.
+      const person = login.user ? speaker : undefined;
+      const key = `${name}:${person ?? ""}:${login.label}:${id}`;
       let got = made.get(key);
       if (!got) {
         const rec = (await deps.listRecordings(creds, 50)).find((r) => r.id === id);
@@ -398,7 +455,7 @@ export function localTools(deps: LocalToolDeps) {
         const reason = String(body.reason ?? "").trim();
         if (!reason) return { status: 400, text: "Why is it not filed? --reason <why>, for example \"no speech\" or \"a test press, two words\"." };
         const summary = `Not filed: “${got.rec.title}”, ${reason.slice(0, 300)}`;
-        await deps.closeRun(name, copy, id, summary);
+        await deps.closeRun(name, copy, id, summary, person);
         return { status: 200, text: `${summary}. It is closed and will not be asked about again. Tell them in one line.` };
       }
 
@@ -415,16 +472,24 @@ export function localTools(deps: LocalToolDeps) {
         mission: !!v?.mission,
       });
       if ("problems" in checked) return { status: 400, text: `Not filed. Fix and send it again:\n- ${checked.problems.join("\n- ")}` };
-      const filed = await deps.publish(name, login.user, { rec: got.rec, recap: checked.recap, transcript: got.text, candidates, by: got.by });
+      let filed: Awaited<ReturnType<typeof deps.publish>>;
+      try {
+        filed = await deps.publish(name, login.user, { rec: got.rec, recap: checked.recap, transcript: got.text, candidates, by: got.by });
+      } catch (e) {
+        // The agent hears a fixed sentence for the CLASS of the failure, never the error's text. The worker's log has the class and the name; the scrubbed text is marked as sensitive-local.
+        const cls = classOf(e);
+        console.log(`worker: ${name} meeting-recap file failed: class=${cls} name=${e instanceof Error ? e.name : "?"} [sensitive-local] ${scrubbedText(e)}`);
+        return { status: 502, text: `Nothing was filed. ${FAILURE_SENTENCE[cls]}` };
+      }
       if (!filed.published) return { status: 200, text: `Already filed at ${filed.path}; nothing changed.` };
-      await deps.closeRun(name, copy, id, `Filed “${got.rec.title}” at ${filed.path}${filed.route ? ` (route ${filed.route})` : ""}.`).catch(() => {});
+      await deps.closeRun(name, copy, id, `Filed “${got.rec.title}” at ${filed.path}${filed.route ? ` (route ${filed.route})` : ""}.`, person).catch(() => {});
       return { status: 200, text: `Filed “${got.rec.title}” at ${filed.path}${filed.route ? ` (route ${filed.route})` : ""}.` };
     }
 
     if (group === "calendar") {
-      const choices = calendarChoices(cfg);
+      const choices = calendarChoicesFor(cfg, deps.calendarOwn ? await deps.calendarOwn(name, speaker) : []);
       if (command === "list") {
-        return { status: 200, text: choices.length ? choices.map((c) => `${c.label}  (${c.kind})`).join("\n") : "No calendar is connected here." };
+        return { status: 200, text: choices.length ? choices.map((c) => `${c.label}  (${c.kind}${c.own ? ", yours" : ""})`).join("\n") : "No calendar is connected here." };
       }
       const picked = pickCalendars(choices, typeof body.calendars === "string" ? body.calendars : undefined);
       if ("error" in picked) return { status: 400, text: picked.error };
@@ -440,20 +505,30 @@ export function localTools(deps: LocalToolDeps) {
         const tz = cfg.timezone || "UTC";
         const t = now();
         const day = 24 * 60 * 60 * 1000;
-        const { events, unreadable } = await deps.gather(name, feeds, t - day, t + day);
-        return { status: 200, text: deps.describeDay(events, t, tz) + unread(unreadable) };
+        const { events, unreadable } = await deps.gather(name, feeds, t - day, t + day, { allDay: true });
+        // The all-day entries (holidays, birthdays, out of office) are listed on a line of their own: they are not meetings, so they stay out of the overlaps and the free time.
+        const today = localYmd(t, tz);
+        const allDay = events.filter((e) => e.allDay && ymdOf(e.start) <= today && today < ymdOf(e.end)).map(readable);
+        const timed = events.filter((e) => !e.allDay).map(readable);
+        const line = allDay.length ? `
+All day today: ${allDay.map((e) => e.summary).join("; ")}` : "";
+        return { status: 200, text: deps.describeDay(timed, t, tz) + line + unread(unreadable) };
       }
       if (command === "find") {
         const from = Date.parse(String(body.from ?? ""));
         const to = Date.parse(String(body.to ?? ""));
         if (!Number.isFinite(from) || !Number.isFinite(to) || to < from) return { status: 400, text: "--from and --to are ISO times, the first before the second." };
         const pad = (v?.calendarPadMinutes ?? 30) * 60000;
-        const { events, unreadable } = await deps.gather(name, feeds, from - pad, to + pad);
+        const { events: found, unreadable } = await deps.gather(name, feeds, from - pad, to + pad, { allDay: true });
+        // An all-day entry is a date, not an hour: it is shown when its days touch the days asked for (in the tenant's zone).
+        const tz = cfg.timezone || "UTC";
+        const [firstDay, lastDay] = [localYmd(from, tz), localYmd(to, tz)];
+        const events = found.filter((e) => !e.allDay || (ymdOf(e.start) <= lastDay && firstDay < ymdOf(e.end))).map(readable);
         if (!events.length) return { status: 200, text: `Nothing on those calendars then.${unread(unreadable)}` };
         return {
           status: 200,
           text: events
-            .map((e) => `"${e.summary}"  ${iso(e.start)} → ${iso(e.end)}  ${labelOf(e.source)}${e.attendees.length ? `  with ${e.attendees.slice(0, 8).join(", ")}` : ""}`)
+            .map((e) => `"${e.summary}"  ${when(e)}  ${labelOf(e.source)}${e.attendees.length ? `  with ${e.attendees.slice(0, 8).join(", ")}` : ""}`)
             .join("\n") + unread(unreadable),
         };
       }

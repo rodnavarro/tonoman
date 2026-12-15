@@ -10,6 +10,7 @@
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
+import { DEFAULT_PRICES, priceFor } from "./v2/gateway/prices";
 
 /** One turn as a harness-neutral trace (obs-trace-neutral) — the SAME shape across runtimes, so one
  * dashboard answers cost/skill/model/bloat/abuse questions regardless of Claude Code / Codex / OpenCode. */
@@ -108,35 +109,25 @@ export function decodeClaudeTranscript(entries: unknown[], extra: Partial<Neutra
 }
 
 // --- cost (obs-trace-neutral: cost per turn) -------------------------------------------------------
-// Per-model token prices in USD/token, WITH cache tiers. We compute cost in the hook rather than rely
-// on the sink's price catalog because self-hosted Langfuse v2 doesn't know newer models and can't price
-// cache tiers (which dominate our token counts). List prices — update when they change; on Langfuse v3
-// this can move to the sink's native cache-aware model pricing. Matches both plain and Bedrock ids.
-interface Price {
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-}
-const PRICES: { match: RegExp; price: Price }[] = [
-  // USD/token. cacheRead ≈ 0.1× input (10× cheaper reuse); cacheWrite ≈ 1.25× input (premium to store).
-  { match: /claude-opus-4/i, price: { input: 15e-6, output: 75e-6, cacheRead: 1.5e-6, cacheWrite: 18.75e-6 } },
-  { match: /claude-sonnet-4/i, price: { input: 3e-6, output: 15e-6, cacheRead: 0.3e-6, cacheWrite: 3.75e-6 } },
-  { match: /claude-haiku-4/i, price: { input: 1e-6, output: 5e-6, cacheRead: 0.1e-6, cacheWrite: 1.25e-6 } },
-];
-
+// USD cost WITH cache tiers. We compute cost in the hook rather than rely on the sink's price catalog because
+// self-hosted Langfuse v2 doesn't know newer models and can't price cache tiers (which dominate our token counts).
+// The prices are the gateway's table (src/v2/gateway/prices.ts), the ONE table of prices: this file keeps no table of its own.
+// Matches both plain and Bedrock ids (a regional profile id costs 10 percent more there, as at the gateway).
 /** Cache-aware USD cost for a turn, broken out PER TIER (obs cost visibility) so "how much is just
  * re-caching the system prompt" is one glance. {} when the model is unpriced. */
 export function costOf(
   model: string | undefined,
   t: NeutralTrace["tokens"],
 ): { input?: number; output?: number; cacheWrite?: number; cacheRead?: number; total?: number } {
-  const p = model ? PRICES.find((x) => x.match.test(model))?.price : undefined;
-  if (!p) return {};
-  const input = (t.input || 0) * p.input;
-  const output = (t.output || 0) * p.output;
-  const cacheWrite = (t.cacheCreation || 0) * p.cacheWrite;
-  const cacheRead = (t.cacheRead || 0) * p.cacheRead;
+  const per = priceFor(DEFAULT_PRICES, model); // dollars for a million tokens
+  if (!per) return {};
+  // A long prompt (Haiku 5.5): all the input of the call is over the limit, so the whole call is at the higher price.
+  const prompt = (t.input || 0) + (t.cacheRead || 0) + (t.cacheCreation || 0);
+  const q = per.longPrompt && prompt > per.longPrompt.above ? per.longPrompt : per;
+  const input = ((t.input || 0) * q.input) / 1e6;
+  const output = ((t.output || 0) * q.output) / 1e6;
+  const cacheWrite = ((t.cacheCreation || 0) * q.cacheWrite) / 1e6;
+  const cacheRead = ((t.cacheRead || 0) * q.cacheRead) / 1e6;
   return { input, output, cacheWrite, cacheRead, total: input + output + cacheWrite + cacheRead };
 }
 

@@ -15,6 +15,19 @@ export interface HarnessEnvInput {
   oauthToken?: string;
 }
 
+/**
+ * PURE: the two variables that let a turn, or a skill run, call Tonoman Cloud's API as itself (docs/v2/contract.md, "The turn token"): the API's
+ * address and the token that runtime-api made for this one work item. Empty when the work item has no token or no valid address. The turn KEY is
+ * never here: only runtime-api has it.
+ */
+export function turnTokenEnv(p: { turnToken?: unknown; cloudApiUrl?: unknown }): Record<string, string> {
+  const token = p.turnToken;
+  const url = p.cloudApiUrl;
+  if (typeof token !== "string" || !/^tt1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) return {};
+  if (typeof url !== "string" || !/^https?:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?(\/[A-Za-z0-9._~/-]*)?$/.test(url)) return {};
+  return { TONOMAN_API_URL: url.replace(/\/+$/, ""), TONOMAN_TOKEN: token };
+}
+
 /** PURE: the settings the harness is given on top of the worker's allowlisted environment. */
 export function harnessEnvFor(i: HarnessEnvInput): Record<string, string> {
   const api = i.apiUrl.replace(/\/+$/, "");
@@ -35,12 +48,14 @@ export function harnessEnvFor(i: HarnessEnvInput): Record<string, string> {
   return { ...common, ANTHROPIC_BASE_URL: `${api}/v1/llm/anthropic`, ANTHROPIC_API_KEY: "unused" };
 }
 
-/** The AWS settings that hold a credential. The worker removes them from its own environment at start. */
-const AWS_SECRET_NAMES = /^(AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK|AWS_PROFILE|AWS_WEB_IDENTITY_TOKEN_FILE|AWS_ROLE_ARN|AWS_CONTAINER_CREDENTIALS_.*|AWS_SHARED_CREDENTIALS_FILE)$/;
-
-/** Removes AWS credentials from `env`. Returns the names it removed. */
-export function dropAwsCredentials(env: NodeJS.ProcessEnv): string[] {
-  const gone = Object.keys(env).filter((k) => AWS_SECRET_NAMES.test(k));
-  for (const k of gone) delete env[k];
-  return gone;
+/**
+ * Whether the gateway also stands in for the login gate: with `TONOMAN_INFERENCE` on a gateway AND `TONOMAN_GATEWAY_SERVES_LOGINS=1`,
+ * the agents the registry marks per-user (or not signed in) run without asking anyone to log in. It is OFF by default, because it is a
+ * billing decision for the operator: those agents then use the platform's gateway credential, not the person's own login.
+ */
+export function gatewayServesLogins(inference: Inference, env: NodeJS.ProcessEnv): boolean {
+  return inference !== "subscription" && env.TONOMAN_GATEWAY_SERVES_LOGINS === "1";
 }
+
+// The function is shared with the Runner (harness/turnharnessenv.ts), which also uses it on every run that goes through the gateway.
+export { dropAwsCredentials } from "../../harness/turnharnessenv";

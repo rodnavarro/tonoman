@@ -17,6 +17,19 @@ const write = async (o: unknown) => {
   return f;
 };
 
+describe("config: slots of a pool", () => {
+  it("is a whole number of 1 or more, or the pool has none (the default is used); anything else stops the start and names the pool", async () => {
+    for (const ok of [undefined, 1, 4, 50]) await expect(readConfig(await write({ pools: [{ name: "p", slots: ok }], agents: [] }))).resolves.toBeDefined();
+    for (const bad of [0, -1, 1.5, "3", "", null, true, [2], { n: 2 }, 1e21, 100001]) {
+      const f = await write({ pools: [{ name: "alpha" }, { name: "beta-pool", slots: bad }], agents: [] });
+      await expect(readConfig(f), JSON.stringify(bad)).rejects.toThrow(/beta-pool.*slots/);
+    }
+    // NaN and Infinity cannot be written as JSON, but they come as null: also refused
+    await expect(readConfig(await write({ pools: [{ name: "p", slots: Number.NaN }], agents: [] }))).rejects.toThrow(/slots/);
+    await expect(readConfig(await write({ pools: [{ name: "p", slots: Infinity }], agents: [] }))).rejects.toThrow(/slots/);
+  });
+});
+
 describe("config", () => {
   it("stores the hash of the tokens the file names, and the agents", async () => {
     const f = await write({
@@ -65,5 +78,39 @@ describe("config", () => {
     cfg.agents = [cfg.agents[0]];
     await applyConfig(t.pool, await readConfig(await write(cfg)), env, "m");
     expect((await t.pool.query("SELECT id FROM schedule ORDER BY id")).rows.map((r) => r.id)).toEqual(["s-a"]);
+  });
+});
+
+describe("budget in the config", () => {
+  const pools = [{ name: "default" }];
+  it("is stored with the agent, and read back for the gateway", async () => {
+    const f = await write({ pools, agents: [{ id: "bud", pool: "default", instructions: "x", budget: { perAgent: { day: 5 }, perUser: { month: 20 } } }] });
+    await applyConfig(t.pool, await readConfig(f), {}, "m");
+    expect((await t.pool.query("SELECT config FROM agent WHERE id='bud'")).rows[0].config.budget).toEqual({ unit: "usd", perAgent: { day: 5 }, perUser: { month: 20 } });
+    const { budgetOfAgent } = await import("../gateway/calls");
+    expect(await budgetOfAgent(t.pool)("bud")).toEqual({ unit: "usd", perAgent: { day: 5 }, perUser: { month: 20 } });
+    expect(await budgetOfAgent(t.pool)("cat")).toBeUndefined(); // no budget
+    expect(await budgetOfAgent(t.pool)("nobody")).toBeUndefined();
+  });
+  it("a bad budget stops the start, and the message names the agent", async () => {
+    for (const budget of [{ perAgent: { day: -1 } }, { unit: "euros" }, { perAgent: { day: "5" } }, "much"]) {
+      await expect(readConfig(await write({ pools, agents: [{ id: "bad", pool: "default", instructions: "x", budget }] })), JSON.stringify(budget)).rejects.toThrow(/agent "bad".*budget|budget/);
+    }
+  });
+  it("an agent with no budget has none in its config", async () => {
+    const f = await write({ pools, agents: [{ id: "plain", pool: "default", instructions: "x" }] });
+    await applyConfig(t.pool, await readConfig(f), {}, "m");
+    expect((await t.pool.query("SELECT config FROM agent WHERE id='plain'")).rows[0].config.budget).toBeUndefined();
+  });
+});
+
+describe("config: a pool of one slot is said to be unable to finish a recap", () => {
+  it("applyConfig logs it for slots 1 and not for 2", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await applyConfig(t.pool, await readConfig(await write({ pools: [{ name: "one-slot", slots: 1 }, { name: "two-slots", slots: 2 }], agents: [] })), {}, "m");
+    const said = log.mock.calls.map((c) => String(c[0])).filter((s) => /cannot finish/.test(s));
+    log.mockRestore();
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatch(/one-slot/);
   });
 });

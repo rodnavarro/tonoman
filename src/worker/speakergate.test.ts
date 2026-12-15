@@ -66,3 +66,19 @@ describe("principalOf: the one answer to who is speaking", () => {
     expect(principalOf(principals, "U0NOBODY")).toBeUndefined();
   });
 });
+
+describe("a speaker who is an account (the Hub chat)", () => {
+  const ACCT = "11111111-2222-4333-8444-555555555555";
+  const WITH = [...PEOPLE, { kind: "account", value: ACCT, label: "Priya Raman" }];
+  it("HUB-SPEAKER-IS-AN-ACCOUNT a granted account is known, with the label the turn uses; an ungranted one is not", () => {
+    expect(knowsSpeaker(WITH, ACCT)).toBe(true);
+    expect(principalOf(WITH, ACCT)?.label).toBe("Priya Raman");
+    expect(knowsSpeaker(PEOPLE, ACCT)).toBe(false);
+    expect(knowsSpeaker(WITH, "99999999-2222-4333-8444-555555555555")).toBe(false);
+  });
+  it("an account principal never matches a Slack or Teams id, and Slack and Teams still match", () => {
+    expect(knowsSpeaker([{ kind: "account", value: ACCT, label: "x" }], "U0AAAAAAA1")).toBe(false);
+    expect(knowsSpeaker(WITH, "U0AAAAAAA1")).toBe(true);
+    expect(knowsSpeaker([{ kind: "teams_user", value: "aad-ben", label: "Ben" }], "aad-ben")).toBe(true);
+  });
+});

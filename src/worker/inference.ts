@@ -19,6 +19,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { ApplicationFailure } from "@temporalio/common";
+import { currentGateway } from "./gatewayctx";
 
 /** One place that can answer. `baseUrl` is the OpenAI-compatible root — the bit before
  *  `/audio/transcriptions` — because every provider worth having speaks that shape. */
@@ -170,6 +171,17 @@ function authHeaders(p: Provider): Record<string, string> {
   return p.apiKey ? { Authorization: `Bearer ${p.apiKey}` } : {};
 }
 
+/** Where a call goes and with what credential. An ordinary provider: its own address and key. A provider whose address is `gateway:<name>` (a v2 worker; contract, "Model servers through the gateway"):
+ *  the runtime's gateway route for that upstream, and the gateway token of the work item that is running. The worker holds no key for it. Throws when there is no work item or the name is not a plain name. */
+function endpoint(p: Provider): { base: string; headers: Record<string, string> } {
+  if (!p.baseUrl.startsWith("gateway:")) return { base: p.baseUrl, headers: authHeaders(p) };
+  const name = /^gateway:([A-Za-z0-9_-]{1,40})$/.exec(p.baseUrl)?.[1];
+  if (!name) throw new Error(`${p.name}: the gateway name is not a plain name`);
+  const g = currentGateway();
+  if (!g) throw new Error(`${p.name}: this provider goes through the gateway of a work item, and no work item is running`);
+  return { base: `${g.api.replace(/\/+$/, "")}/v1/llm/openai/${name}`, headers: { "x-tonoman-gateway-token": g.token } };
+}
+
 const DEFAULT_TRANSCRIBE_MS = 15 * 60_000;
 const DEFAULT_CHAT_MS = 5 * 60_000;
 
@@ -214,9 +226,10 @@ export async function transcribeWith(
     if (vocab) form.append("prompt", vocab);
 
     try {
-      const r = await fetch(`${p.baseUrl}/audio/transcriptions`, {
+      const ep = endpoint(p);
+      const r = await fetch(`${ep.base}/audio/transcriptions`, {
         method: "POST",
-        headers: authHeaders(p),
+        headers: ep.headers,
         body: form,
         // A provider that ACCEPTS and then hangs is worse than one that refuses: without this the
         // activity parks for its whole start-to-close timeout and never reaches the next provider.
@@ -274,9 +287,10 @@ export async function chatWith(
   for (const [i, p] of providers.entries()) {
     const wait = p.timeoutMs ?? DEFAULT_CHAT_MS;
     try {
-      const r = await fetch(`${p.baseUrl}/chat/completions`, {
+      const ep = endpoint(p);
+      const r = await fetch(`${ep.base}/chat/completions`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders(p) },
+        headers: { "Content-Type": "application/json", ...ep.headers },
         body: JSON.stringify({ ...body, model: p.model }),
         signal: AbortSignal.timeout(wait),
       });

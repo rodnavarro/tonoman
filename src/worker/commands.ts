@@ -228,6 +228,8 @@ export interface CommandDeps {
   /** Connect this agent's Plaud account. Returns the text to post — a login link the person
    *  opens themselves, because the account being connected is theirs and not ours. `user` connects
    *  the SPEAKER's own account on a per-person agent; ignored on a shared one. */
+  /** Set on a v2 worker: a login is made in the Hub, so these commands say `HUB_CONNECT_TEXT` and keep nothing. The sign-in of the agent's own model (claude, codex) is not one. */
+  connectInHub?: string;
   connectPlaud?(agent: string, conversation: string, user?: string): Promise<string>;
   /** Forget this agent's Plaud account and revoke it upstream — the speaker's own on a per-person
    *  agent, so one teammate signing out never touches another's. */
@@ -365,6 +367,9 @@ export const CONNECT_KINDS = ["claude", "codex", "plaud", "google", "outlook", "
  *  agent starts a Claude login rather than refusing over a word. */
 export const INFERENCE_KINDS = ["claude", "codex"] as const;
 
+/** What a v2 worker says to `!connect <login>`, `!code` and `!disconnect <login>`: a connection of Tonoman Cloud is made in the Hub, where Cloud keeps it. One text, so the chat never saves a login where Cloud cannot read it. */
+export const HUB_CONNECT_TEXT = "Connections are made in the Hub: open the agent there and use Connections to connect or disconnect an account. Nothing was saved from this chat.";
+
 /** The refusal names what is available HERE - `!code` takes only plaud, `!disconnect` takes two -
  *  rather than reciting one global list in a context where most of it is wrong. */
 function unknownConnector(which: string, allowed: readonly string[]): string {
@@ -398,6 +403,7 @@ export async function run(
     // person who learned the short form, is wrong. Cheaper to be explicit while there is one.
     case "code":
     case "callback": {
+      if (deps.connectInHub) return deps.connectInHub;
       if (!deps.finishPlaud) return "There is no connection waiting for a code here.";
       const { which, rest } = splitConnector(cmd.arg);
       if (which && which !== "plaud") return unknownConnector(which, ["plaud"]);
@@ -409,6 +415,7 @@ export async function run(
     case "logout": {
       const { which } = splitConnector(cmd.arg);
       if (!which) return "Which one? `!disconnect plaud` or `!disconnect claude`.";
+      if (deps.connectInHub && !(INFERENCE_KINDS as readonly string[]).includes(which)) return deps.connectInHub;
       // A copy of a tool forgets the person's login for that copy only (D-TOOL-COPIES).
       const copyKind = deps.toolCopyKind?.(agent, which);
       if (copyKind && user) {
@@ -432,6 +439,8 @@ export async function run(
     case "connect": {
       const { which, rest } = splitConnector(cmd.arg);
       if (!which) return `Which one? ${CONNECT_KINDS.map((c) => `\`!connect ${c}\``).join(", ")}.`;
+      // A v2 worker keeps no login: every one except the agent's own model's is made in the Hub (a name that is no connector is still said to be none, below).
+      if (deps.connectInHub && !(INFERENCE_KINDS as readonly string[]).includes(which) && ((CONNECT_KINDS as readonly string[]).includes(which) || deps.toolCopyKind?.(agent, which))) return deps.connectInHub;
       // A copy of a tool (`plaud-2`, D-TOOL-COPIES in Tonoman Cloud): the person's own login for that
       // copy, kept apart from the one they connected for the first — the same account, or another.
       const copyKind = deps.toolCopyKind?.(agent, which);

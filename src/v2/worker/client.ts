@@ -1,4 +1,5 @@
 // The worker's side of hop 1 (docs/v2/contract.md): plain HTTP calls to runtime-api.
+import type { RosterRow } from "./rosterrow";
 export interface WorkItem {
   id: string;
   kind: string;
@@ -24,6 +25,14 @@ export class LeaseLost extends Error {
 export class AlreadyStarted extends Error {
   constructor() {
     super("already started");
+  }
+}
+
+/** runtime-api refused to start a run: a guard (`too_deep`, `too_many`, `bad_parent`). The status is 422 or 429. */
+export class SkillRunRefusedError extends Error {
+  constructor(readonly status: number, readonly code: string, message = "refused") {
+    super(message);
+    this.name = "SkillRunRefusedError";
   }
 }
 
@@ -68,11 +77,13 @@ export class ApiClient {
   }
 
   /** The pool's agents. `null` when nothing changed since `since` (304). */
-  async roster(since?: number): Promise<{ version: number; agents: { id: string; source?: string; config: Record<string, unknown> }[] } | null> {
-    const r = await fetch(this.base.replace(/\/+$/, "") + "/v1/roster" + (since === undefined ? "" : `?since=${since}`), { headers: this.headers() });
+  async roster(since?: number, tag?: string): Promise<{ version: number; agents: RosterRow[] } | null> {
+    // `tag` is the fingerprint of the registry values the worker holds (rosterTag): a rotated token changes it, and the version stays.
+    const query = since === undefined ? "" : `?since=${since}${tag ? `&tag=${encodeURIComponent(tag)}` : ""}`;
+    const r = await fetch(this.base.replace(/\/+$/, "") + "/v1/roster" + query, { headers: this.headers() });
     if (r.status === 304) return null;
     if (!r.ok) throw new Error(`runtime-api GET /v1/roster: ${r.status} ${await r.text().catch(() => "")}`);
-    return (await r.json()) as { version: number; agents: { id: string; source?: string; config: Record<string, unknown> }[] };
+    return (await r.json()) as { version: number; agents: RosterRow[] };
   }
 
   /** Puts a message in the queue (the worker's own `ask`: a Skill's steer for a person). */
@@ -86,10 +97,39 @@ export class ApiClient {
   }
 
   /** Starts a run of a Skill as its own work item. Throws `AlreadyStarted` when that run is still open. */
-  async startSkillRun(workflowId: string, run: Record<string, unknown>): Promise<void> {
-    const r = await fetch(this.base.replace(/\/+$/, "") + "/v1/skill-runs", { method: "POST", headers: this.headers(), body: JSON.stringify({ workflowId, run }) });
+  async startSkillRun(workflowId: string, run: Record<string, unknown>, parent?: string): Promise<void> {
+    const r = await fetch(this.base.replace(/\/+$/, "") + "/v1/skill-runs", { method: "POST", headers: this.headers(), body: JSON.stringify({ workflowId, run, ...(parent ? { parent } : {}) }) });
     if (r.status === 409) throw new AlreadyStarted();
-    if (!r.ok) throw new Error(`runtime-api POST /v1/skill-runs: ${r.status} ${await r.text().catch(() => "")}`);
+    if (!r.ok) {
+      const text = await r.text().catch(() => "");
+      // A guard of the start (too_deep, too_many, bad_parent) has a code of its own; the caller can go on with the other runs.
+      let code = "";
+      try {
+        code = String((JSON.parse(text) as { error?: { code?: unknown } }).error?.code ?? "");
+      } catch {
+        code = "";
+      }
+      if (r.status === 422 || r.status === 429) throw new SkillRunRefusedError(r.status, code, `runtime-api POST /v1/skill-runs: ${r.status} ${text.slice(0, 200)}`);
+      throw new Error(`runtime-api POST /v1/skill-runs: ${r.status} ${text.slice(0, 200)}`);
+    }
+  }
+
+  /** The record of one item of one Skill. runtime-api keeps it, in the pool the token names. */
+  async openSkillRecord(r: { agent: string; skill: string; instance?: string; itemKey: string; version?: number; trigger?: string; requestedBy?: string; forUser?: string }): Promise<void> {
+    await this.call("POST", "/v1/skill-records", r);
+  }
+
+  async closeSkillRecord(r: { agent: string; skill: string; instance?: string; itemKey: string; status: "done" | "failed"; error?: string; result?: unknown }): Promise<void> {
+    await this.call("PATCH", "/v1/skill-records", r);
+  }
+
+  /** `undefined` when there is no record. */
+  async skillRecordStatus(q: { agent: string; skill: string; instance?: string; itemKey: string }): Promise<{ status: "running" | "done" | "failed"; attempts: number } | undefined> {
+    const qs = new URLSearchParams({ agent: q.agent, skill: q.skill, itemKey: q.itemKey, ...(q.instance ? { instance: q.instance } : {}) });
+    const r = await fetch(this.base.replace(/\/+$/, "") + "/v1/skill-records?" + qs, { headers: this.headers() });
+    if (r.status === 404) return undefined;
+    if (!r.ok) throw new Error(`runtime-api GET /v1/skill-records: ${r.status}`);
+    return (await r.json()) as { status: "running" | "done" | "failed"; attempts: number };
   }
 
   async result(id: string, r: WorkResult): Promise<void> {

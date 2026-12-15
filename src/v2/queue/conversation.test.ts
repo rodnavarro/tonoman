@@ -28,6 +28,13 @@ describe("enqueue", () => {
     expect(await turnWork("queued")).toHaveLength(1);
   });
 
+  it("a conversation keeps its channel: a steer that names the agent's own channel does not move a Hub chat to Slack", async () => {
+    await enqueueMessage(t.pool, msg({ conversationId: "hub:bot:u1", channel: "hub" }));
+    // A Skill's steer (`ask`) says the agent's own channel, because it does not know the conversation's.
+    await enqueueMessage(t.pool, msg({ conversationId: "hub:bot:u1", channel: "slack", fromSystem: true, text: "steer" }));
+    expect((await t.pool.query("SELECT channel FROM conversation WHERE id = 'hub:bot:u1'")).rows[0].channel).toBe("hub");
+  });
+
   it("a second message does not queue a second turn", async () => {
     await enqueueMessage(t.pool, msg());
     await enqueueMessage(t.pool, msg({ text: "more" }));

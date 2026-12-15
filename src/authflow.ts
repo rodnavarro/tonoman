@@ -22,7 +22,8 @@ const LOG = "/tmp/tonoman-auth.log";
 export function extractAuthUrl(raw: string): string | undefined {
   const t = stripControl(raw);
   const joined = t.replace(/\n/g, "");
-  const m = joined.match(/https:\/\/[a-z.]*claude\.com\/[A-Za-z0-9%._~:/?#[\]@!$&()*+,;=-]+/);
+  // claude.com in older Claude Code, claude.ai since 2.1.332 (the worker image, 2026-11-29).
+  const m = joined.match(/https:\/\/[a-z.]*claude\.(?:com|ai)\/[A-Za-z0-9%._~:/?#[\]@!$&()*+,;=-]+/);
   if (!m) return undefined;
   let url = m[0];
   const cut = url.indexOf("Paste"); // the prompt text can run onto the state param

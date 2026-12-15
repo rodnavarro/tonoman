@@ -50,6 +50,8 @@ export interface CalEvent {
    *  renaming or moving an occurrence changes nothing. Empty when the feed does not publish it. */
   uid: string;
   location: string;
+  /** An all-day entry (a holiday, a birthday, an out-of-office): `start` is the first date and `end` the day after the last (dates in UTC, no hour). Only the calendar tools ask for these; the recap's match never sees them. */
+  allDay?: boolean;
   /** Which connection this came from — kind and alias, so two Google calendars stay distinguishable
    *  in the candidate list a person reads. */
   source: { kind: string; alias: string };
@@ -156,6 +158,7 @@ function toEvent(
   endMs: number,
   uid: string,
   source: Source,
+  allDay = false,
 ): CalEvent | undefined {
   const summary = String(comp.getFirstPropertyValue("summary") ?? "").trim();
   if (!summary) return undefined;
@@ -165,7 +168,8 @@ function toEvent(
   return {
     summary,
     start: startMs,
-    end: endMs > startMs ? endMs : startMs + ASSUMED_MINUTES * 60_000,
+    end: endMs > startMs ? endMs : startMs + (allDay ? 24 * 60 * 60_000 : ASSUMED_MINUTES * 60_000),
+    ...(allDay ? { allDay: true } : {}),
     attendees: names,
     attendeeEmails: emails,
     uid,
@@ -185,7 +189,7 @@ function toEvent(
  * the recap still gets filed, just without a meeting name — and not take the recording down with
  * it. The caller logs; the pipeline continues.
  */
-export function eventsBetween(ics: string, from: number, to: number, source: Source): CalEvent[] {
+export function eventsBetween(ics: string, from: number, to: number, source: Source, opts: { allDay?: boolean } = {}): CalEvent[] {
   // Guarded rather than trusted. `ICAL.parse("")` does NOT throw — it yields a component with no
   // jCal behind it, and the failure surfaces later as a TypeError from inside the library. An
   // empty body is the ordinary result of a feed that 200s with nothing in it.
@@ -210,7 +214,7 @@ export function eventsBetween(ics: string, from: number, to: number, source: Sou
 
   for (const comp of masters) {
     try {
-      emitMaster(comp, overrides, claimed, from, to, source, out);
+      emitMaster(comp, overrides, claimed, from, to, source, out, opts.allDay === true);
     } catch {
       // ONE unreadable event must not cost the whole calendar. Constructing the Event is not the
       // only thing that throws: `ev.startDate` parses lazily, so a single malformed DTSTART raises
@@ -223,11 +227,11 @@ export function eventsBetween(ics: string, from: number, to: number, source: Sou
     if (claimed.has(o)) continue;
     try {
       const ev = new ICAL.Event(o);
-      if (!ev.startDate || ev.startDate.isDate) continue;
+      if (!ev.startDate || (ev.startDate.isDate && opts.allDay !== true)) continue;
       const s = ev.startDate.toJSDate().getTime();
       const e = ev.endDate ? ev.endDate.toJSDate().getTime() : s;
       if (!overlaps({ start: s, end: e }, from, to)) continue;
-      const made = toEvent(o, s, e, ev.uid ?? "", source);
+      const made = toEvent(o, s, e, ev.uid ?? "", source, ev.startDate.isDate);
       if (made) out.push(made);
     } catch {
       continue;
@@ -247,17 +251,20 @@ function emitMaster(
   to: number,
   source: Source,
   out: CalEvent[],
+  allDay = false,
 ): void {
   const ev = new ICAL.Event(comp);
   // All-day entries are holidays, birthdays and out-of-office markers. Nobody records one, and
-  // keeping them means every recording on a public holiday matches "Labor Day".
-  if (!ev.startDate || ev.startDate.isDate) return;
+  // keeping them means every recording on a public holiday matches "Labor Day". So the recap's match
+  // never sees them; only the calendar tools ask for them (`allDay`), and they are marked.
+  if (!ev.startDate || (ev.startDate.isDate && !allDay)) return;
+  const dated = ev.startDate.isDate;
 
   if (!ev.isRecurring()) {
     const s = ev.startDate.toJSDate().getTime();
     const e = ev.endDate ? ev.endDate.toJSDate().getTime() : s;
     if (!overlaps({ start: s, end: e }, from, to)) return;
-    const made = toEvent(comp, s, e, ev.uid ?? "", source);
+    const made = toEvent(comp, s, e, ev.uid ?? "", source, dated);
     if (made) out.push(made);
     return;
   }
@@ -290,7 +297,7 @@ function emitMaster(
     if (!overlaps({ start: ds, end: de }, from, to)) continue;
     // `d.item` is the OVERRIDE where one applies, so an occurrence that was renamed or moved
     // reports its own summary and attendees rather than the series'.
-    const made = toEvent(d.item.component, ds, de, ev.uid ?? "", source);
+    const made = toEvent(d.item.component, ds, de, ev.uid ?? "", source, dated);
     if (made) out.push(made);
   }
 }
@@ -388,7 +395,9 @@ export async function gather(
     exclude?: string[];
     fetcher?: (url: string) => Promise<string>;
     /** Reads a Google calendar's events for a window. Absent means Google feeds are skipped. */
-    google?: (feed: CalendarFeed, from: number, to: number) => Promise<CalEvent[]>;
+    google?: (feed: CalendarFeed, from: number, to: number, allDay?: boolean) => Promise<CalEvent[]>;
+    /** The calendar tools ask for the all-day entries too (marked `allDay`); the recap's match does not (the default). */
+    allDay?: boolean;
     log?: (message: string) => void;
   } = {},
 ): Promise<CalEvent[]> {
@@ -401,11 +410,11 @@ export async function gather(
     try {
       if (f.kind === "google") {
         if (!opts.google) continue;
-        out.push(...(await opts.google(f, from, to)));
+        out.push(...(await opts.google(f, from, to, opts.allDay === true)).filter((e) => !e.allDay || opts.allDay === true));
         continue;
       }
       const body = await fetcher(f.url);
-      const events = eventsBetween(body, from, to, { kind: f.kind, alias: f.alias });
+      const events = eventsBetween(body, from, to, { kind: f.kind, alias: f.alias }, { allDay: opts.allDay === true });
       out.push(...events);
     } catch (e) {
       // The alias, never the URL. A published feed's link IS its credential.

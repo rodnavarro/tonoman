@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { failureReason, isNotLoggedInError, notLoggedInNotice } from "./turnfailure";
+import { failureReason, isNotLoggedInError, notLoggedInNotice, budgetNotice } from "./turnfailure";
 
 describe("turnfailure — safe to import from a Temporal workflow", () => {
   it("imports NOTHING, which is the entire reason this file exists", () => {
@@ -79,5 +79,40 @@ describe("failureReason - the reason, not Temporal's wrapper", () => {
     const a: { message: string; cause?: unknown } = { message: "Activity task failed" };
     a.cause = a;
     expect(failureReason(a)).toBe("Activity task failed");
+  });
+});
+
+describe("budgetNotice: what a person is told when the gateway refuses a turn for its budget", () => {
+  const day = "This agent has used its budget for today. It can be used again at 00:00 UTC.";
+  const month = "This agent has used its budget for this month. It can be used again on 1 January, 00:00 UTC.";
+  const person = "You have used your budget for this month with this agent. It can be used again on 1 January, 00:00 UTC.";
+  const body = (m: string) => JSON.stringify({ type: "error", error: { type: "budget_exceeded", message: m } });
+
+  it("the gateway's own sentence, with a warning sign in front: from the error body", () => {
+    expect(budgetNotice(body(day))).toBe(`⚠️ ${day}`);
+    expect(budgetNotice(body(person))).toBe(`⚠️ ${person}`);
+  });
+  it("the text Claude Code prints for it (from a real refused job: `API Error: 402 <message>`), with or without the JSON body behind it", () => {
+    expect(budgetNotice(`API Error: 402 ${day}`)).toBe(`⚠️ ${day}`);
+    expect(budgetNotice(`API Error: 402 ${month}`)).toBe(`⚠️ ${month}`);
+    expect(budgetNotice(`API Error: 402 ${person}`)).toBe(`⚠️ ${person}`);
+    expect(budgetNotice(`API Error: 402 ${body(day)}`)).toBe(`⚠️ ${day}`);
+    expect(budgetNotice(`model_error: API Error: 402 ${day}`)).toBe(`⚠️ ${day}`);
+  });
+  it("a JSON message with escapes is read as JSON", () => {
+    expect(budgetNotice(body('It said "no". Back at 00:00 UTC.'))).toBe('⚠️ It said "no". Back at 00:00 UTC.');
+  });
+  it("anything else is not a budget refusal: other 402s, other errors, a word in a longer text, empty", () => {
+    for (const s of ["", "API Error: 402 payment required", "API Error: 429 rate limited", "budget_exceeded", "the budget_exceeded rule is documented", "API Error: 500 This agent has used its budget for today", `{"type":"error","error":{"type":"overloaded","message":"${day}"}}`]) {
+      expect(budgetNotice(s), s).toBeUndefined();
+    }
+  });
+  it("the message is cut at 300 characters and has no control characters", () => {
+    const long = budgetNotice(body("x".repeat(1000)))!;
+    expect(long.length).toBeLessThanOrEqual(302 + 1);
+    expect(budgetNotice(body("one" + String.fromCharCode(7) + "two" + String.fromCharCode(10) + "three"))).toBe("⚠️ one two three");
+  });
+  it("it is a pure string function: it imports nothing (this file may run in a Temporal workflow)", () => {
+    expect(readFileSync(new URL("./turnfailure.ts", import.meta.url), "utf8")).not.toMatch(/^import /m);
   });
 });

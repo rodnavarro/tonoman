@@ -238,6 +238,11 @@ export async function publishRecap(
     if (!filed.result.ok) return { ok: false, status: 502, error: `Nothing was filed in ${target.name}: ${filed.result.detail}.` };
     return { ok: true, published: filed.result.sha !== null, path: filed.page, route: filed.route, brain: target.name, brainId: target.id };
   }
+  if (deps.publishToVault) {
+    // v2: Tonoman Cloud serves the vault; no git runs on the worker.
+    const v = await deps.publishToVault(agent, { rec: p.rec, recap: p.recap, transcript: p.transcript, journal: voice.journal, candidates: p.candidates, by: p.by, timezone: voice.timezone, owner: user });
+    return { ok: true, published: v.published, path: v.path, route: v.route };
+  }
   const published = await recap.publish(
     voice.brainDir,
     p.rec,

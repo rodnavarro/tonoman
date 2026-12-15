@@ -95,6 +95,35 @@ describe("capability plane /cap/publish — where a Skill files", () => {
   });
 });
 
+describe("capability plane /cap/publish on a v2 worker — the vault, no git", () => {
+  let plane: CapabilityPlane | undefined;
+  afterEach(async () => {
+    await plane?.close();
+    plane = undefined;
+  });
+  it("files through the vault when the worker has one: the page is the vault's answer, and the checkout (which does not exist) is never touched", async () => {
+    const filings: { agent: string; owner?: string; transcript: string }[] = [];
+    const deps = {
+      agent: () => undefined,
+      voice: () => ({ timezone: "UTC", brainDir: "/no/such/checkout", pushUrl: "" }) as VoiceConfig,
+      publishToVault: async (agent: string, f: { owner?: string; transcript: string }) => {
+        filings.push({ agent, owner: f.owner, transcript: f.transcript });
+        return { published: true, path: "Meetings/x.md", route: "unclassified" };
+      },
+    } as unknown as TurnDeps;
+    plane = await startCapabilityPlane(deps);
+    const rec = { id: "rec-1", title: "Offsite", startTime: Date.UTC(2026, 8, 18, 15), endTime: Date.UTC(2026, 8, 18, 15, 30), duration: 1800000, stamp: "2026-09-18T1500" };
+    const r = await fetch(`${plane.url}/cap/publish`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${plane.mint({ agent: "sapien", item: "rec-1", user: "UANA", skill: "meeting-recap" })}`, "content-type": "application/json" },
+      body: JSON.stringify({ rec, recap: { summary: "s", highlights: [], route: "unclassified" }, transcript: "t" }),
+    });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toMatchObject({ published: true, path: "Meetings/x.md" });
+    expect(filings).toEqual([{ agent: "sapien", owner: "UANA", transcript: "t" }]);
+  });
+});
+
 describe("capability plane — what needs no recording flow (skill.md, drop-watch.md in Tonoman Cloud)", () => {
   let plane: CapabilityPlane | undefined;
   afterEach(async () => {

@@ -38,6 +38,7 @@ export function publicAddress(ip: string): boolean {
     // `[::ffff:10.0.0.1]` in a URL as `::ffff:a00:1`, so the words are read, never the spelling.
     if (zero(5) && w[5] === 0xffff) return publicAddress(v4()); // mapped ::ffff:0:0/96
     if (zero(6)) return publicAddress(v4()); // compatible ::/96 (deprecated)
+    if (zero(4) && w[4] === 0xffff && w[5] === 0) return publicAddress(v4()); // SIIT ::ffff:0:0:0/96 (IPv4-translated): as public as the IPv4 address in it
     if (w[0] === 0x64 && w[1] === 0xff9b) return false; // NAT64 64:ff9b::/96 — reaches any IPv4
     if (w[0] === 0x2002) return false; // 6to4 2002::/16 — carries an IPv4
     if (w[0] === 0x2001 && w[1] === 0) return false; // Teredo 2001::/32 — carries an IPv4
@@ -212,5 +213,22 @@ export async function fetchPage(address: string, o: FetchOptions = {}): Promise<
     const isHtml = /html|xml/i.test(r.type) || /^\s*</.test(r.body);
     const page = isHtml ? readable(r.body) : { title: "", description: "", text: r.body };
     return { url: url.toString(), status: r.status, ...page };
+  }
+}
+
+/** What `tonoman web fetch` prints for one page, and its status (the same for the v1 broker and the v2 worker). `body` is what the command sent: `url`, and `from` (where in the text to start). The grant
+ *  of the agent is the caller's to check. */
+export async function webFetchAnswer(body: Record<string, unknown>, open: (url: string) => Promise<Page> = fetchPage): Promise<{ status: number; text: string }> {
+  const url = typeof body.url === "string" ? body.url : "";
+  if (!url) return { status: 400, text: "Say which page: --url https://…" };
+  const from = Math.max(0, Number(body.from ?? 0) || 0);
+  try {
+    const p = await open(url);
+    const LIMIT = 5000;
+    const part = p.text.slice(from, from + LIMIT);
+    const more = p.text.length > from + LIMIT ? `\n… ${p.text.length - from - LIMIT} more characters: --from ${from + LIMIT}` : "";
+    return { status: 200, text: [`${p.url} (HTTP ${p.status})`, p.title ? `title: ${p.title}` : "", p.description ? `description: ${p.description}` : "", "", part + more].filter((l, i) => l || i === 3).join("\n") };
+  } catch (e) {
+    return { status: 422, text: `Not opened: ${(e as Error).message}.` };
   }
 }

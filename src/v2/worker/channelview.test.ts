@@ -14,6 +14,8 @@ describe("the channel of a work item reaches the view", () => {
     expect(wired.get("a")!.conn).toBe(slack); // outside any scope
     expect(await cs.scope("hub", async () => wired.get("a")!.conn)).toBe(hub);
     expect(await cs.scope("slack", async () => wired.get("a")!.conn)).toBe(slack);
+    expect(await cs.scope("hub", async () => cs.channel())).toBe("hub");
+    expect(cs.channel()).toBeUndefined();
     expect(wired.get("a")!.conn).toBe(slack);
   });
   it("runs the item inside the work item's own scope", async () => {

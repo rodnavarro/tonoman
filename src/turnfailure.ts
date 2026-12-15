@@ -50,6 +50,26 @@ export function notLoggedInNotice(connect = "!connect claude"): string {
   );
 }
 
+/** PURE: the notice for a turn that the gateway refused because its budget is used up (`402 budget_exceeded`, docs/v2/contract.md, "Budgets"), or undefined when the failure is not that.
+ *  The gateway's sentence is already plain and has neither the limit nor the amount, so it is the whole answer. It is found in the error body (`"type":"budget_exceeded","message":"..."`) or in
+ *  the text Claude Code prints for it (`API Error: 402 <message>`, read from a real refused job). A 402 that is not a budget, or a word in a longer text, is not matched. */
+export function budgetNotice(why: string): string | undefined {
+  const s = why || "";
+  let message: string | undefined;
+  const body = /"type"\s*:\s*"budget_exceeded"\s*,\s*"message"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(s);
+  if (body) {
+    try {
+      message = String(JSON.parse(body[1]!));
+    } catch {
+      message = undefined;
+    }
+  } else {
+    message = /API Error: 402 ([^{\n]*?used (?:its|your) budget[^{\n]*)/.exec(s)?.[1];
+  }
+  message = (message ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/ {2,}/g, " ").trim().slice(0, 300);
+  return message ? `⚠️ ${message}` : undefined;
+}
+
 /** PURE: what a not-logged-in turn failure says about the credential's STATE, in the registry's own
  *  vocabulary. Only two of the four are reachable from a turn: a credential that worked and stopped
  *  is `expired`, anything else auth-shaped is `error`. `unconfigured` and `ok` are facts a login

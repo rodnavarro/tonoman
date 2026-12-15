@@ -1,7 +1,9 @@
 // The real TurnRuntime of the v2 worker: the roster from runtime-api, built the way v1 builds it.
 //   roster -> Config -> wire() -> buildTurnDeps() -> makeActivities()
 // `buildTurnDeps` is the same function v1's `run()` calls. Only the hooks that were Temporal's differ.
+import { createRecapVault } from "./recapvault";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { currentHarnessEnv } from "../../harness/turnharnessenv";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -18,9 +20,11 @@ import type { TurnUsage } from "../../core/contracts";
 import { EventRecorder } from "./events";
 import { ToolTracker, traced } from "./trace";
 import { admit } from "../../worker/admit";
+import { runtimeSkillRun } from "./skillrecord";
 import { scheduleSpecs, scheduleRows, factsFor } from "../../worker/schedulespec";
 import { dropWatch } from "../../worker/skills/drop-watch";
 import { queueConversation } from "../channels/keys";
+import { resolveCloudTokens } from "./secrets";
 import { makeChannelScope } from "./channelview";
 import { makeItemScope } from "./itemscope";
 import { HubConnector } from "../channels/hub";
@@ -29,6 +33,20 @@ import type { TurnRuntime } from "./turns";
 import type { SkillRuntime } from "./skills";
 import { WorkflowExecutionAlreadyStartedError } from "@temporalio/common";
 import { AlreadyStarted } from "./client";
+import { cliRun, createTurnCli } from "./turncli";
+import { createVaultNote } from "./vaultnote";
+import { createTurnNote } from "./turnnote";
+import { getSkill } from "../../worker/skills/registry";
+import { startLocalTools, currentTurnApi, currentTurnFiles, currentTurnToken, turnMedia, claimsOf, type LocalTools } from "./toolserver";
+import { createConnections } from "./connections";
+import { createTurnConnections } from "./turnconnections";
+import { localToolsOf } from "../../worker/localtools";
+import { receiptsOf } from "../../worker/activities";
+import { createReceiptsTool } from "./receiptstool";
+import { webFetchAnswer } from "../../web/fetch";
+import { personRuns } from "./plaudpersons";
+import { turnPolicyGate, type TurnCloud } from "./turnpolicy";
+import { plaudPerPerson } from "../../worker/flowcfg";
 
 /** PURE: the Claude session id of a session key. The queue holds the key, so the id comes from it. */
 export function sessionIdOf(key: string): string {
@@ -37,40 +55,54 @@ export function sessionIdOf(key: string): string {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
-export interface RosterRow {
-  id: string;
-  /** Where the agent came from: "cloud" (the roster the Cloud link pulled) or "file" (the standalone config file). Absent is "file". */
-  source?: string;
-  config: Record<string, unknown>;
-}
+export type { RosterRow } from "./rosterrow";
+import { CLOUD_CHANNELS, canTakeTurns, rosterTag, type RosterRow } from "./rosterrow";
 
 /**
  * PURE (the identity file is given in): the roster rows that can take turns, as the Config `wire` takes. A row has one of two shapes,
  * by `source`:
  *  - "cloud": `config` IS the entry Cloud's roster serves. The v1 worker maps it with `agentConfigFromRegistry`, and so does this.
- *    The row id is the guid. The channel tokens are not read from their refs here: `wire` takes them from the environment.
+ *    The row id is the guid. The channel tokens come from the refs (`tokens`, read by secrets.ts); a row with no ref takes them from the environment in `wire`.
  *  - "file": the standalone file. `config.config` is the AgentConfig, and the row id is the agent's name. A file agent with no
  *    `config.config` is job-only and is left out.
  */
-export function configFromRoster(agents: RosterRow[], o: { identityFile?: (name: string, text: string) => string | undefined; log?: (s: string) => void } = {}): Config {
+export function configFromRoster(agents: RosterRow[], o: { identityFile?: (name: string, text: string) => string | undefined; log?: (s: string) => void; tokens?: Map<string, { bot: string; app: string }>; servesLogins?: boolean } = {}): Config {
   const out: AgentConfig[] = [];
   for (const row of agents) {
     if ((row.source ?? "file") === "cloud") {
       const entry = row.config as unknown as RegistryAgent;
       // The channels v1 knows how to wire from a registry entry (as RegistryControlPlane.roster does).
-      if (entry.channel !== "slack" && entry.channel !== "teams") {
+      if (!CLOUD_CHANNELS.includes(entry.channel)) {
         o.log?.(`roster: skipping ${entry.name ?? row.id} - channel "${entry.channel}" is not wired here yet`);
         continue;
       }
       const identityFile = entry.identity ? o.identityFile?.(agentLocalName(entry), entry.identity) : undefined;
-      out.push(agentConfigFromRegistry(entry, { botToken: "", appToken: entry.channel === "teams" ? (entry.externalAppId ?? "") : "", identityFile }));
-    } else if (row.config && typeof row.config.config === "object" && row.config.config) {
+      // The tokens come from the refs, read by the worker (secrets.ts). A row with a ref whose file cannot be read is left out: it must not
+      // fall back to the token of the environment, which is another agent's. A row with no ref keeps the environment (`wire` reads it).
+      const t = o.tokens?.get(row.id);
+      const teams = entry.channel === "teams";
+      if (t && tokensMissing(row, t)) {
+        o.log?.(`roster: skipping ${entry.name ?? row.id} - the ${!t.bot ? "bot" : "app"} token ref cannot be read`);
+        continue;
+      }
+      const made = agentConfigFromRegistry(entry, { botToken: t?.bot ?? "", appToken: teams ? (entry.externalAppId ?? "") : (t?.app ?? ""), identityFile });
+      // With TONOMAN_GATEWAY_SERVES_LOGINS=1 on a gateway, the credential is the gateway's: no person or agent login is
+      // needed, so the login gate has nothing to ask. A per-person agent then bills the platform's gateway credential (the
+      // operator's decision; off by default, and then the registry's own login mode and the v1 gate stay).
+      out.push(o.servesLogins ? { ...made, inference_mode: "shared", auth_state: "ok" } : made);
+    } else if (canTakeTurns(row)) {
       out.push({ ...(row.config.config as object), name: row.id } as AgentConfig);
     }
   }
   const cfg = { agents: out } as Config;
   applyDefaults(cfg);
   return cfg;
+}
+
+/** Whether the tokens that a Cloud row names by ref are not all there: the bot token, and for Slack the app token too (a Teams agent has no app token). The one rule of the roster and of the refresh that looks again. */
+export function tokensMissing(row: RosterRow, t: { bot: string; app: string }): boolean {
+  const teams = (row.config as { channel?: string }).channel === "teams";
+  return !t.bot || (!teams && !t.app);
 }
 
 /** Writes the identity text of an agent to a file, as v1 does (the harness takes a file). Failing to write is said and leaves the agent without it. */
@@ -90,26 +122,45 @@ export function writeIdentityFile(dir: string, log: (s: string) => void = () => 
 
 interface Built {
   version: number;
+  /** The fingerprint of the registry values this build was made with (rosterTag). A rotated token changes it. */
+  tag: string;
   wired: ReturnType<typeof wire>;
   admitDeps: Awaited<ReturnType<typeof buildTurnDeps>>["admitDeps"];
   activities: ReturnType<typeof makeActivities>;
+  /** The Cloud rows that can take turns but were left out because a token ref could not be read. The refresh reads their refs again (a mounted secret may appear after the start). */
+  skipped: RosterRow[];
   /** The capability plane of this build. It is closed when a newer build takes over. */
   plane?: Awaited<ReturnType<typeof startSkillPlane>>;
 }
 
-export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, log: (s: string) => void = () => {}): Promise<TurnRuntime & SkillRuntime> {
+export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, log: (s: string) => void = () => {}, how: { inference?: string; servesLogins?: boolean } = {}): Promise<TurnRuntime & SkillRuntime> {
+  /** The operator set TONOMAN_GATEWAY_SERVES_LOGINS on a gateway: the login gate asks nothing (off by default). */
+  const servesLogins = !!how.servesLogins;
   /** What the queue says about the session of the turn that is running. */
+  // The policy gate of a turn, with its one-minute memory of a yes (turnpolicy.ts).
+  const policyGate = turnPolicyGate();
   const sessions = new AsyncLocalStorage<{ key: string; resume: boolean }>();
   /** The trace of the turn that is running. */
   const traces = new AsyncLocalStorage<{ rec: EventRecorder; tools: ToolTracker; state: { usage?: TurnUsage } }>();
+  // The connections of a WORK ITEM (a poll or a run of a skill): the item's own turn token and Cloud address are in its harness environment.
+  const itemConnections = createTurnConnections({ connections: createConnections({ apiUrl: () => currentHarnessEnv()?.TONOMAN_API_URL ?? "" }), turnToken: () => currentHarnessEnv()?.TONOMAN_TOKEN });
   let built: Built | undefined;
   let building: Promise<Built> | undefined;
+  // The loopback server of the worker's tools: one for the life of this runtime, started by the first turn that needs it, answering with the tools of the roster that was built last.
+  let localTool: ((guid: string, speaker: string, group: string, command: string, body: Record<string, unknown>) => Promise<{ status: number; text: string }>) | undefined;
+  let toolServerStarted: Promise<LocalTools> | undefined;
+  const toolServer = (): Promise<LocalTools> =>
+    (toolServerStarted ??= startLocalTools({ call: (...a) => (localTool ? localTool(...a) : Promise.resolve({ status: 503, text: "The tools are not ready yet." })) }).then((s) => {
+      signal.addEventListener("abort", () => void s.close(), { once: true });
+      return s;
+    }));
 
   const build = async (): Promise<Built> => {
     const roster = await client.roster();
     if (!roster) throw new Error("the roster did not answer");
     const identityDir = process.env.TONOMAN_IDENTITY_DIR ?? path.join(process.env.TONOMAN_STATE_ROOT ?? path.join(os.homedir(), ".tonoman"), "identity");
-    const cfg = configFromRoster(roster.agents, { identityFile: writeIdentityFile(identityDir, log), log });
+    const tokens = await resolveCloudTokens(roster.agents, { log });
+    const cfg = configFromRoster(roster.agents, { identityFile: writeIdentityFile(identityDir, log), log, tokens, servesLogins });
     const only = new Set<string>();
     // The Hub chat is a channel of the v2 runtime only. Its replies are events of the turn's recorder.
     const hub = new HubConnector();
@@ -130,15 +181,29 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       const rows = scheduleRows(plan, { agentId: name, poolId: "" })[group].map(({ agentId: _a, poolId: _p, ...row }) => row);
       await client.putSchedules(name, group, rows);
     };
+    const connections = createTurnConnections({ connections: createConnections({ apiUrl: () => currentTurnApi() ?? "" }), turnToken: currentTurnToken });
     const b = await buildTurnDeps({
+      turnConnections: connections,
+      // A tool call has the token in its own context; a poll or a run has it in the item's environment.
+      // The context note of a turn: made from Cloud's answers for the token of THAT turn (turnnote.ts), because a v2 worker never runs the sync that makes v1's note.
+      turnNote: createTurnNote({
+        token: () => currentTurnToken() ?? currentHarnessEnv()?.TONOMAN_TOKEN,
+        connections: createConnections({ apiUrl: () => currentTurnApi() ?? currentHarnessEnv()?.TONOMAN_API_URL ?? "" }),
+        vaultNote: createVaultNote({ api: () => currentTurnApi() ?? currentHarnessEnv()?.TONOMAN_API_URL, token: () => currentTurnToken() ?? currentHarnessEnv()?.TONOMAN_TOKEN, log: (s) => log(s) }),
+        describeSkill: (n) => getSkill(n)?.description,
+        log: (s) => log(s),
+      }),
+      recapVault: createRecapVault({ api: () => currentTurnApi() ?? currentHarnessEnv()?.TONOMAN_API_URL, token: () => currentTurnToken() ?? currentHarnessEnv()?.TONOMAN_TOKEN }),
       cfg,
       signal,
       only,
       wired,
       store,
+      // The record of a Skill's item lives in runtime-api, in this pool. Cloud's registry has no place for it in a v2 pool.
+      skillRun: runtimeSkillRun(client, log),
       // A Skill's steer for a person is a message in the queue.
       ask: (agent, conversation, user, text, drewOn) =>
-        client.sendMessage({ agent, conversation: queueConversation(wired.get(agent)?.cfg.channel ?? "slack", agent, conversation), channel: wired.get(agent)?.cfg.channel ?? "slack", user, text, fromSystem: true, drewOn }),
+        client.sendMessage({ agent, conversation: queueConversation(channels.channel() ?? wired.get(agent)?.cfg.channel ?? "slack", agent, conversation), channel: channels.channel() ?? wired.get(agent)?.cfg.channel ?? "slack", user, text, fromSystem: true, drewOn }),
       // A Skill run started from a turn (a `!skill` command) is a work item. v1 tells "already started" by this error class.
       startSkill: async (workflowId, run) => {
         try {
@@ -155,6 +220,10 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
         pauseVoice: (name) => fill(name, "skills"),
       },
     });
+    // The web fetch tool is the worker's own (one text with the v1 broker, src/web/fetch.ts); the rest are localtools.ts.
+    const receipts = createReceiptsTool({ receiptsOf: (guid) => receiptsOf(wired.get(guid)?.cfg.skills), api: currentTurnApi, token: currentTurnToken, turnFiles: currentTurnFiles });
+    localTool = (guid, speaker, group, command, body) =>
+      group === "web" && command === "fetch" ? webFetchAnswer(body) : group === "receipts" ? receipts(guid, speaker, command, body) : b.localTool(guid, speaker, group, command, body);
     // The queue owns sessions. `key` is what the turn code asked for (v1's `<conversation>#<user>`,
     // plus `@codex`); the queue's key adds `~<n>` after a `/new`.
     const queueKey = (key: string): string => {
@@ -164,12 +233,30 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       return key.startsWith(base) ? s.key + key.slice(base.length) : key;
     };
     // Every harness run of a turn goes through here, so its events are recorded.
+    // The `tonoman` command of a turn is made from its turn token (turncli.ts), in the folder the turn users may read when they are on.
+    const installCli = createTurnCli(
+      process.env.TONOMAN_TURN_USERS === "on"
+        ? process.env.TONOMAN_TOOLS_DIR || "/srv/tonoman/tools"
+        : path.join(process.env.TONOMAN_STATE_ROOT ?? path.join(os.homedir(), ".tonoman"), "_cli"),
+    );
     const agent = (name: string) => {
       const a = b.deps.agent(name);
       if (!a) return a;
+      const aRun = cliRun(a.run.bind(a) as never, installCli, {
+        tools: toolServer,
+        // The groups come from the agent's skills as the roster has them now, not from the request.
+        groupsOf: (guid) => {
+          const w = wired.get(guid);
+          // The web group comes from the agent's granted tools, the others from its skills.
+          return w ? [...localToolsOf(w.cfg), ...(w.cfg.granted_tools?.includes("web-fetch") ? ["web"] : []), ...(receiptsOf(w.cfg.skills) ? ["receipts"] : [])] : [];
+        },
+      }) as typeof a.run;
       return { ...a, run: (...args: Parameters<typeof a.run>) => {
         const t = traces.getStore();
-        const run = a.run(...args);
+        // Through the gateway the model is the one the gateway forwards (a Bedrock id), not the agent's alias ("sonnet").
+        const gw = currentHarnessEnv()?.ANTHROPIC_MODEL;
+        if (gw) args = [{ ...args[0], model: gw }, ...args.slice(1)] as typeof args;
+        const run = aRun(...args);
         return t ? traced(run, t.rec, t.tools, t.state, args[0].prompt, args[0].model) : run;
       } };
     };
@@ -190,14 +277,22 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       await fill(name, "drops").catch((e) => log(`schedules of ${name} (drops): ${(e as Error).message}`));
     }
     log(`roster ${roster.version}: ${wired.size} agent(s) can take turns`);
-    return { version: roster.version, wired, admitDeps: b.admitDeps, activities: makeActivities(deps as typeof b.deps), plane };
+    const skipped = roster.agents.filter((row) => (row.source ?? "file") === "cloud" && canTakeTurns(row) && tokens.has(row.id) && tokensMissing(row, tokens.get(row.id)!));
+    return { version: roster.version, tag: rosterTag(roster.agents), skipped, wired, admitDeps: b.admitDeps, activities: makeActivities(deps as typeof b.deps), plane };
   };
 
   /** The runtime of the current roster. It is built again when the roster version changes. */
   const refresh = async (): Promise<Built> => {
     if (built) {
-      const r = await client.roster(built.version).catch(() => null); // 304 or a failure: keep what we have
-      if (!r) return built;
+      const r = await client.roster(built.version, built.tag).catch(() => null); // 304 or a failure: keep what we have. A new version or new values: build again.
+      if (!r) {
+        // The roster is the same, but an agent that was left out for a secret that could not be read may have its secret now (a mounted secret that shows up after the start): the refs of the skipped agents are read
+        // again each time (a file read each), and the runtime is built again when one of them is complete. It says so once: the next build has no such agent.
+        const now = built.skipped.length ? await resolveCloudTokens(built.skipped, {}).catch(() => undefined) : undefined; // no log: it would say "cannot be read" at every interval
+        const ready = built.skipped.filter((row) => now?.get(row.id) && !tokensMissing(row, now.get(row.id)!));
+        if (!ready.length) return built;
+        for (const row of ready) log(`roster: ${row.id} can take turns now (its secret is there)`);
+      }
     }
     building ??= build().finally(() => (building = undefined));
     const next = await building;
@@ -215,10 +310,13 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     async adopt(agent: string, conversation: string, channelRef: unknown) {
       (await current()).wired.get(agent)?.conn.adopt?.(conversation, channelRef);
     },
-    async admit(agent: string, env: Envelope) {
+    async admit(agent: string, env: Envelope, cloud?: TurnCloud) {
       const b = await current();
       const a = b.wired.get(agent);
-      return a ? admit(b.admitDeps, agent, a, env) : null;
+      if (!a) return null;
+      // POLICY-AGENT-GATE (#401): with Cloud's token for this turn, the policy check asks Cloud's turn route, for Slack, Teams and the runtime's own messages.
+      const deps = cloud ? { ...b.admitDeps, policies: { check: async (_name: string, who: { slackUserId: string }) => policyGate(cloud, agent, who.slackUserId) } } : b.admitDeps;
+      return admit(deps, agent, a, env);
     },
     async runTurn(input: TurnInput, session) {
       const b = await current();
@@ -226,7 +324,7 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       const tools = new ToolTracker(rec);
       const state: { usage?: TurnUsage } = {};
       await sessions.run({ key: session.key, resume: session.resume }, () =>
-        traces.run({ rec, tools, state }, () => lineTap.run((l) => tools.feed(l), () => b.activities.runTurn(input))),
+        traces.run({ rec, tools, state }, () => lineTap.run((l) => tools.feed(l), () => turnMedia.run(input.mediaPaths ?? [], () => b.activities.runTurn(input)))),
       );
       return { usage: state.usage };
     },
@@ -240,6 +338,23 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     async skillActs() {
       return (await current()).activities as unknown as Awaited<ReturnType<SkillRuntime["skillActs"]>>;
     },
-    startSkillRun: (workflowId, run) => client.startSkillRun(workflowId, run),
+    startSkillRun: (workflowId, run, parent) => client.startSkillRun(workflowId, run, parent),
+    /** The Plaud login of the work item that runs (voiceoverlay.ts): read from Cloud with the item's own turn token. */
+    async plaudLogin(agent: string, person?: string) {
+      const a = (await current()).wired.get(agent);
+      if (!a || !(a.cfg.connections ?? []).some((c) => c.kind === "plaud")) return undefined;
+      const perPerson = plaudPerPerson(a.cfg.flows?.voice);
+      if (perPerson && !person) return undefined; // the tick of a per-person agent reads no recording
+      // The person of the item is the person in ITS OWN token: Cloud gives that person's login, and the flow announces to the person named here. They must be the same, or one person's recordings would be told to another.
+      if (perPerson && claimsOf(currentHarnessEnv()?.TONOMAN_TOKEN ?? "")?.user !== person) return "not_connected" as const;
+      const creds = await itemConnections.plaudCreds(agent, perPerson ? { label: "mine", user: person } : { label: "shared" }).catch(() => undefined);
+      return creds ? { perPerson, ...(perPerson ? { user: person } : {}), creds } : ("not_connected" as const);
+    },
+    /** The tick of an agent whose Plaud is per person: one poll for each person with a connected login (plaudpersons.ts). Undefined for any other agent. */
+    async personPolls(agent: string, input: Record<string, unknown>) {
+      const a = (await current()).wired.get(agent);
+      if (!a || !plaudPerPerson(a.cfg.flows?.voice)) return undefined;
+      return personRuns(a.cfg, { ...input, agent });
+    },
   };
 }

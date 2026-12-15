@@ -8,6 +8,7 @@
 // Kept as small activities with a workflow above them, so each step is retried or not on its own
 // merits: listing is cheap and safe to retry, processing is neither.
 
+import { ToolFailure } from "../toolfailure";
 import { execFile } from "node:child_process";
 import { createWriteStream, promises as fs } from "node:fs";
 import * as os from "node:os";
@@ -57,6 +58,8 @@ export interface PlaudCreds {
    *  shared one — the poll fanned out per person. Passed through to the token store so a member's
    *  tokens are read from their own scope; absent for the shared account. */
   cliUser?: string;
+  /** With `cliAgent`: an access token that Tonoman Cloud refreshed and gave for this turn (v2). It is used as it is; the token store is not read. */
+  accessToken?: string;
 }
 
 export interface Recording {
@@ -115,7 +118,7 @@ async function plaudGet<T>(creds: PlaudCreds, p: string, params?: Record<string,
 }
 
 export async function listRecordings(creds: PlaudCreds, limit = 20): Promise<Recording[]> {
-  if (creds.cliAgent) return plaudapi.list(creds.cliAgent, limit, creds.cliUser);
+  if (creds.cliAgent) return plaudapi.list(creds.cliAgent, limit, creds.cliUser, undefined, creds.accessToken);
   const j = await plaudGet<{ data_file_list?: Record<string, unknown>[] }>(creds, "/file/simple/web", {
     skip: 0,
     limit,
@@ -283,6 +286,18 @@ async function isPublished(brainDir: string, rec: Recording, journal?: Journal):
     }
   }
   return false;
+}
+
+/** PURE: which of a vault's file paths could be THIS recording's recap page: a page whose name starts with the recording's stamp, in `Meetings/` (no journal) or in the journal's folder one or two
+ *  levels down (a route, and a calendar series under it). Whether a candidate IS this recording's is decided by its front matter (`isSameRecording`), as `isPublished` does on a checkout. */
+export function candidatePagePaths(paths: string[], rec: Recording, journal?: Journal): string[] {
+  const root = journal ? `${journal.path}/` : "Meetings/";
+  return paths.filter((p) => {
+    if (!p.startsWith(root) || !p.endsWith(".md")) return false;
+    const parts = p.slice(root.length).split("/");
+    const name = parts[parts.length - 1]!;
+    return name.startsWith(rec.stamp) && (journal ? parts.length === 2 || parts.length === 3 : parts.length === 1);
+  });
 }
 
 /** Metering around a transcription the platform does (USAGE-TRANSCRIPTION-METERED in Tonoman Cloud):
@@ -461,7 +476,7 @@ export async function transcribe(
   // taking them would put the quality of every recap in somebody else's model, tuned for somebody
   // else's purpose, with our vocabulary hints discarded. ffmpeg and Groq stay.
   const tempUrl = creds.cliAgent
-    ? await plaudapi.audioUrl(creds.cliAgent, rec.id, creds.cliUser)
+    ? await plaudapi.audioUrl(creds.cliAgent, rec.id, creds.cliUser, undefined, creds.accessToken)
     : (await plaudGet<{ temp_url: string }>(creds, `/file/temp-url/${rec.id}`)).temp_url;
   // Everything past resolving that URL is source-agnostic — it is the `transcribe` CAPABILITY. The
   // cache is keyed by the recording's KEY so a retry after a rename still finds its chunks.
@@ -1221,14 +1236,14 @@ export async function publish(
     // "nothing to commit" is the ONE benign non-zero exit, and it is now distinguished from every
     // other. A commit that fails for any other reason is a failure, and says so.
     if (/nothing to commit|nothing added to commit/i.test(c.out)) return false;
-    throw new Error(`git commit failed: ${redact(c.out, pushUrl).slice(0, 200)}`);
+    throw new ToolFailure("internal", `git commit failed: ${redact(c.out, pushUrl).slice(0, 200)}`);
   }
 
   // The credential rides one command and is never left in .git/config.
   await git(brainDir, ["remote", "set-url", "origin", pushUrl]);
   const p = await git(brainDir, ["push", "origin", "HEAD"]);
   await git(brainDir, ["remote", "set-url", "origin", pushUrl.replace(/\/\/[^@]+@/, "//")]);
-  if (p.code !== 0) throw new Error(`git push failed: ${redact(p.out, pushUrl).slice(0, 200)}`);
+  if (p.code !== 0) throw new ToolFailure("write_refused", `git push failed: ${redact(p.out, pushUrl).slice(0, 200)}`);
   return true;
 }
 

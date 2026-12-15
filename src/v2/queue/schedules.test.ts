@@ -8,8 +8,10 @@ let t: TestDb;
 beforeAll(async () => { t = await makeTestDb("schedules"); });
 afterAll(async () => { await t.drop(); });
 beforeEach(async () => {
-  for (const tb of ["skill_run", "schedule", "work", "pool"]) await t.pool.query(`DELETE FROM ${tb}`);
+  for (const tb of ["skill_run", "schedule", "work", "agent", "pool"]) await t.pool.query(`DELETE FROM ${tb}`);
   await t.pool.query("INSERT INTO pool (id, name) VALUES ('p1','one')");
+  // The tick runs only the rows of an agent that is served (it exists and is enabled), so the agents of these tests exist.
+  await t.pool.query(`INSERT INTO agent (id, pool_id, config) VALUES ('bot','p1','{}'), ('other','p1','{}')`);
 });
 
 const sched = (over: Record<string, unknown> = {}) => ({ id: "s1", agentId: "bot", poolId: "p1", skill: "recap", cron: "*/5 * * * *", ...over });
@@ -247,5 +249,52 @@ describe("replaceSchedules", () => {
     await expect(replaceSchedules(t.pool, { poolId: "p1", agentId: "bot", group: "skills", rows: [row("drops:g1")] })).rejects.toThrow(/group/);
     await expect(replaceSchedules(t.pool, { poolId: "p1", agentId: "bot", group: "skills", rows: [row("skills:g1:every", { agentId: "other" })] })).rejects.toThrow(/agent/);
     expect((await t.pool.query("SELECT count(*)::int n FROM schedule")).rows[0].n).toBe(0);
+  });
+});
+
+describe("tick and a disabled agent", () => {
+  const nextOf = async (id = "s1") => (await t.pool.query("SELECT next_run_at FROM schedule WHERE id = $1", [id])).rows[0].next_run_at as Date;
+  const setEnabled = (id: string, on: boolean) => t.pool.query("UPDATE agent SET enabled = $2 WHERE id = $1", [id, on]);
+
+  it("a due row of a disabled agent makes no run, and its next run moves on", async () => {
+    await upsertSchedule(t.pool, sched());
+    await due();
+    await setEnabled("bot", false);
+    expect(await tickSchedules(t.pool)).toBe(0);
+    expect(await works()).toHaveLength(0);
+    expect((await t.pool.query("SELECT count(*)::int n FROM skill_run")).rows[0].n).toBe(0);
+    expect((await nextOf()).getTime()).toBeGreaterThan(Date.now());
+    expect((await t.pool.query("SELECT last_work_id FROM schedule")).rows[0].last_work_id).toBeNull();
+  });
+
+  it("turned on again, the next run is the next slot: no burst of the slots that passed", async () => {
+    await upsertSchedule(t.pool, sched());
+    await due();
+    await setEnabled("bot", false);
+    await tickSchedules(t.pool);
+    await tickSchedules(t.pool); // the row is not due any more: nothing happens
+    await setEnabled("bot", true);
+    expect(await tickSchedules(t.pool)).toBe(0); // nothing is due at once on re-enable
+    expect(await works()).toHaveLength(0);
+    await due();
+    expect(await tickSchedules(t.pool)).toBe(1); // then it runs once, in its own slot
+    expect(await works()).toHaveLength(1);
+  });
+
+  it("an agent that is enabled is not changed, and a disabled agent does not stop another agent's row", async () => {
+    await upsertSchedule(t.pool, sched({ id: "s1", agentId: "bot" }));
+    await upsertSchedule(t.pool, sched({ id: "s2", agentId: "other" }));
+    await due("s1");
+    await due("s2");
+    await setEnabled("bot", false);
+    expect(await tickSchedules(t.pool)).toBe(1);
+    expect((await works())[0].payload.agent).toBe("other");
+  });
+
+  it("a row of an agent with no agent row in its pool is not run either", async () => {
+    await upsertSchedule(t.pool, sched({ agentId: "ghost" }));
+    await due();
+    expect(await tickSchedules(t.pool)).toBe(0);
+    expect((await nextOf()).getTime()).toBeGreaterThan(Date.now());
   });
 });

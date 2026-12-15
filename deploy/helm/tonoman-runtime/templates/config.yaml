@@ -2,7 +2,9 @@
 {{- $pools := list -}}
 {{- range .Values.pools -}}
 {{- $env := include "tr.poolEnv" .name -}}
-{{- $pools = append $pools (dict "name" .name "slots" (.slots | default 2) "appTokenEnv" (printf "%s_APP_TOKEN" $env) "workerTokenEnv" (printf "%s_WORKER_TOKEN" $env)) -}}
+{{- $p := dict "name" .name "slots" (.slots | default 2) "appTokenEnv" (printf "%s_APP_TOKEN" $env) "workerTokenEnv" (printf "%s_WORKER_TOKEN" $env) -}}
+{{- if include "tr.enrolSecret" (list $ .) }}{{- $_ := set $p "cloudEnrolEnv" (printf "%s_CLOUD_ENROL_TOKEN" $env) -}}{{- end -}}
+{{- $pools = append $pools $p -}}
 {{- end -}}
 {{- $agents := list -}}
 {{- range .Values.agents -}}

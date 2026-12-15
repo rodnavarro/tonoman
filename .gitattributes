@@ -1,2 +1,5 @@
 # The installer is fetched raw and run by bash: it must never pick up CRLF from a checkout.
 build/tonomanctl/*.sh text eol=lf
+# The Linux lane script and its Containerfile run in a Linux container and in Git Bash: LF always.
+scripts/*.sh text eol=lf
+scripts/Containerfile.* text eol=lf

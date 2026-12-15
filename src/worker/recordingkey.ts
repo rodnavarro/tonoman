@@ -17,6 +17,12 @@ export function recordingKey(id: string): string {
   return id.replace(/^of_/, "");
 }
 
+/** The key of the RUN RECORD of a recording: the recording's key, and on a per-person agent the person too (two people can have the same recording id, and each has their own record). The person is the
+ *  chat id of the person who is told about it: the poll knows it as the recap's `notify`, and the recap turn's tool knows it as the speaker. */
+export function itemKeyOf(id: string, person?: string): string {
+  return person ? `${recordingKey(id)}:${person}` : recordingKey(id);
+}
+
 /** How many times the poll will re-launch a Skill run that keeps failing, before it stops and
  *  leaves the item for a person (`!skill <name> <id> again` forces it). Each launch already carries
  *  the activity's own retries, so three launches is a lot of trying — the day of the GPU outage it

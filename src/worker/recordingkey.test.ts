@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isFinalLaunch, MAX_SKILL_LAUNCHES, recordingKey, skillGate } from "./recordingkey";
+import { isFinalLaunch, itemKeyOf, MAX_SKILL_LAUNCHES, recordingKey, skillGate } from "./recordingkey";
 
 describe("recordingKey", () => {
   it("drops the of_ prefix Plaud added on 2026-09-15 and leaves the hex core alone", () => {
@@ -39,5 +39,14 @@ describe("isFinalLaunch", () => {
     expect(isFinalLaunch(undefined)).toBe(MAX_SKILL_LAUNCHES <= 1);
     expect(isFinalLaunch({ status: "failed", attempts: MAX_SKILL_LAUNCHES - 2 })).toBe(false);
     expect(isFinalLaunch({ status: "failed", attempts: MAX_SKILL_LAUNCHES - 1 })).toBe(true);
+  });
+});
+
+describe("itemKeyOf: the key of a run record", () => {
+  it("a shared account keeps the recording key as it was; a person's run adds the person, so two people with one recording id have two records", () => {
+    expect(itemKeyOf("of_abc")).toBe("abc");
+    expect(itemKeyOf("of_abc", undefined)).toBe("abc");
+    expect(itemKeyOf("of_abc", "U1")).toBe("abc:U1");
+    expect(itemKeyOf("abc", "U1")).not.toBe(itemKeyOf("abc", "U2"));
   });
 });

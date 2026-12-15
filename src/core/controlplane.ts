@@ -22,7 +22,7 @@
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import type { AgentConfig, Config } from "../config";
-import { parseMountRef, parseRef, registrySecretPath } from "./secretref";
+import { parseRef, readMountedSecret, registrySecretPath } from "./secretref";
 import { load as loadFile } from "../config";
 
 export interface ControlPlane {
@@ -68,7 +68,8 @@ export interface RegistryAgent {
   botTokenRef?: string | null;
   appTokenRef?: string | null;
   allowedUsers?: string[] | null;
-  principals?: { kind: string; value: string; label: string }[];
+  principals?: { kind: string; value: string; label: string; accountId?: string }[];
+  connections?: { kind: string; alias: string; scope: string; accountId: string | null; status: string; connectedAt?: string | null }[];
   /** Tools this Cloud serves the agent (D-CLOUD-TOOLS). */
   cloudTools?: { name: string; about: string; note?: string; commands: Record<string, { args: string[]; about: string; stdin?: string; file?: string }> }[];
   repoSkills?: { name: string; repoUrl: string; commit: string; path: string }[];
@@ -97,6 +98,8 @@ export interface RegistryAgent {
   }[];
   /** The old name of `skills`, sent alongside it for one release (D-TALENT-IS-SKILL). */
   talents?: RegistryAgent["skills"];
+  /** The vaults granted to the agent, counts by mode (Cloud #496). Absent on an older Cloud. */
+  vaults?: unknown;
   secondbrain?: {
     id: string;
     label: string;
@@ -155,6 +158,18 @@ export function agentLocalName(a: RegistryAgent): string {
  * (`RegistryControlPlane.roster`) and the v2 worker, which reads the same entry from its runtime database. What needs I/O
  * is given in: the two channel tokens (read from their refs) and the identity file (written from the identity text).
  */
+/** PURE: the vault counts of a roster entry, or undefined when they are not two whole, sensible counts (an older Cloud sends none; that is "unknown", never zero). */
+export function vaultCounts(v: unknown): { read: number; write: number } | undefined {
+  const c = v as { read?: unknown; write?: unknown } | null;
+  const ok = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= 100_000;
+  return c && typeof c === "object" && ok(c.read) && ok(c.write) ? { read: c.read, write: c.write } : undefined;
+}
+
+/** PURE: whether the voice flow must be left out up front because the agent has no vault it may write to. Only on v2 (`v2`), only when Cloud says so (`write` is 0: absent is unknown), and not for a per-person flow, whose recaps are filed into each person's own vault, which the agent's grants do not count. */
+export function voiceNeedsVault(v2: boolean, vaults: { write: number } | undefined, perPerson: boolean): boolean {
+  return v2 && !perPerson && vaults?.write === 0;
+}
+
 export function agentConfigFromRegistry(a: RegistryAgent, r: { botToken: string; appToken: string; identityFile?: string }): AgentConfig {
   const localName = agentLocalName(a);
   const teams = a.channel === "teams";
@@ -188,6 +203,8 @@ export function agentConfigFromRegistry(a: RegistryAgent, r: { botToken: string;
     // here: dropped from this map, a provider set in the Hub would silently do nothing.
     inference_provider: a.inferenceProvider === "codex" ? "codex" : "claude",
     principals: a.principals ?? [],
+    // Who has connected what (no ref, no token): the per-person Plaud poll reads it. Mapped explicitly like the rest.
+    connections: a.connections ?? [],
     // The tools granted to the agent (TOOL-WEB-SEARCH, TOOL-WEB-FETCH). Mapped explicitly like the rest.
     granted_tools: a.tools ?? [],
     // The tools the Cloud serves it (D-CLOUD-TOOLS), the tenant's website among them.
@@ -242,6 +259,7 @@ export function agentConfigFromRegistry(a: RegistryAgent, r: { botToken: string;
         ]),
       ),
     })),
+    ...(vaultCounts(a.vaults) ? { vaults: vaultCounts(a.vaults) } : {}),
     // Present only when the tool is granted — the registry decides, not the runtime.
     secondbrain: (a.secondbrain ?? []).map((s) => ({
       id: s.id,
@@ -351,13 +369,7 @@ export class RegistryControlPlane implements ControlPlane {
       }
     }
 
-    const m = parseMountRef(p.ref);
-    if (!m) return ""; // refuses anything that could climb out of the mount
-    try {
-      return (await fs.readFile(path.join(this.secretsDir, m.secret, m.key), "utf8")).trim();
-    } catch {
-      return "";
-    }
+    return readMountedSecret(p.ref, this.secretsDir); // refuses anything that could climb out of the mount
   }
 
   /** The harness takes an identity FILE, and the registry holds identity TEXT. Writing it out on

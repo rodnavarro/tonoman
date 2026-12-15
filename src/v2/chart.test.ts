@@ -25,14 +25,18 @@ describe.skipIf(!hasHelm)("runtime chart: the image", () => {
 
   it("pins the image by digest when one is set, and the version label stays a valid label", () => {
     const out = render(["--set", "image.tag=pr-31", "--set", `image.digest=${digest}`]);
-    expect(out).toContain(`image: ghcr.io/rodnavarro/tonoman:pr-31@${digest}`);
+    // One build, two names: the same digest is in both repositories.
+    expect(out).toContain(`image: ghcr.io/rodnavarro/tonoman-api:pr-31@${digest}`);
+    expect(out).toContain(`image: ghcr.io/rodnavarro/tonoman-worker:pr-31@${digest}`);
     const labels = [...out.matchAll(/app\.kubernetes\.io\/version: "([^"]*)"/g)].map((m) => m[1]);
     expect(labels.length).toBeGreaterThan(0);
     for (const l of labels) expect(l).toMatch(/^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$/);
   });
 
   it("uses the tag alone when there is no digest", () => {
-    expect(render(["--set", "image.tag=v2.0.0"])).toMatch(/image: ghcr\.io\/rodnavarro\/tonoman:v2\.0\.0\r?\n/);
+    const out = render(["--set", "image.tag=v2.0.0"]);
+    expect(out).toMatch(/image: ghcr\.io\/rodnavarro\/tonoman-api:v2\.0\.0\r?\n/);
+    expect(out).toMatch(/image: ghcr\.io\/rodnavarro\/tonoman-worker:v2\.0\.0\r?\n/);
   });
 
   it("cuts a long tag to 63 characters for the label", () => {
@@ -96,5 +100,86 @@ describe.skipIf(!hasHelm)("runtime chart: the worker probe", () => {
     const sum = (pem: string) => render([...tag, "--set", `database.caBundle.pem=${pem}`]).match(/checksum\/db-ca: (\w+)/)?.[1];
     expect(sum("AAA")).toBeTruthy();
     expect(sum("AAA")).not.toBe(sum("BBB"));
+  });
+});
+
+describe.skipIf(!hasHelm)("runtime chart: the Secrets that a pod reads by reference", () => {
+  const names = (which: "worker" | "api") => ["--set", `${which}.secretMounts.names={slack.a,slack-a,Other_b}`, "--set", "image.tag=t"];
+  it("adds nothing when no name is listed", () => {
+    const out = render(["--set", "image.tag=t"]);
+    expect(out).not.toContain("TONOMAN_SECRETS_DIR");
+    expect(out).not.toContain("tonoman-secrets");
+  });
+  it.each(["worker", "api"] as const)("%s: a Secret name that Kubernetes would refuse as a volume name (a dot, an upper-case letter) is mounted under a safe volume name, and two names that differ only by a dot or a dash do not collide", (which) => {
+    const out = render(names(which));
+    const vols = [...out.matchAll(/- name: (secret-[^\s]+)\s+secret: \{ secretName: "([^"]+)" \}/g)].map((m) => ({ volume: m[1], secret: m[2] }));
+    expect(vols.map((v) => v.secret)).toEqual(["slack.a", "slack-a", "Other_b"]);
+    for (const v of vols) expect(v.volume, v.secret).toMatch(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/);
+    expect(new Set(vols.map((v) => v.volume)).size).toBe(3);
+    // the mount path keeps the real name: the ref "<name>:<key>" reads <dir>/<name>/<key>, and each mount uses its own volume
+    for (const [i, s] of ["slack.a", "slack-a", "Other_b"].entries()) {
+      expect(out).toContain(`{ name: ${vols[i].volume}, mountPath: "/etc/tonoman-secrets/${s}", readOnly: true }`);
+    }
+    expect(out).toContain('{ name: TONOMAN_SECRETS_DIR, value: "/etc/tonoman-secrets" }');
+  });
+});
+
+describe.skipIf(!hasHelm)("runtime chart: the link to Cloud", () => {
+  const t = ["--set", "image.tag=t"];
+  const api = (out: string) => out.split("---").find((d) => d.includes("kind: Deployment") && d.includes("name: t-api")) ?? "";
+  it("adds nothing without cloud.url: no Cloud URL, no seal key, no enrolment", () => {
+    const out = render([...t, "--set", "pools[0].cloudEnrolSecret=enrol"]);
+    expect(out).not.toContain("TONOMAN_CLOUD_URL");
+    expect(out).not.toContain("TONOMAN_SEAL_KEY");
+    expect(out).not.toContain("cloudEnrolEnv");
+  });
+  it("with cloud.url: runtime-api gets the URL, the seal key from the internal Secret, and the pool's optional enrolment token named in the config file", () => {
+    const out = render([...t, "--set", "cloud.url=https://cloud.example", "--set", "pools[0].cloudEnrolSecret=enrol", "--set", "internal.existingSecret=int"]);
+    const a = api(out);
+    expect(a).toContain('{ name: TONOMAN_CLOUD_URL, value: "https://cloud.example" }');
+    expect(a).toContain("valueFrom: { secretKeyRef: { name: int, key: TONOMAN_SEAL_KEY } }");
+    expect(a).toContain("valueFrom: { secretKeyRef: { name: enrol, key: TONOMAN_CLOUD_ENROL_TOKEN, optional: true } }");
+    expect(out).toContain('"cloudEnrolEnv": "TONOMAN_POOL_DEFAULT_CLOUD_ENROL_TOKEN"');
+  });
+  it("generates a 64-hex seal key with the other internal secrets when it makes them itself", () => {
+    const out = render([...t, "--set", "cloud.url=https://cloud.example"]);
+    const m = out.match(/TONOMAN_SEAL_KEY: (\S+)/);
+    expect(m).not.toBeNull();
+    expect(Buffer.from(m![1], "base64").toString()).toMatch(/^[0-9a-f]{64}$/);
+  });
+  it("makes the enrolment token and the Anthropic key from a secret store, the whole entry when no property is given", () => {
+    const out = render([...t, "--set", "cloud.url=https://cloud.example", "--set", "internal.existingSecret=int",
+      "--set", "inference.mode=anthropic", "--set", "externalSecrets.storeRef.name=store",
+      "--set", "externalSecrets.anthropic.enabled=true", "--set", "externalSecrets.anthropic.remoteKey=env/anthropic",
+      "--set", "externalSecrets.cloudEnrol.enabled=true", "--set", "externalSecrets.cloudEnrol.remoteKey=env/enrol"]);
+    const es = out.split("---").filter((d) => d.includes("kind: ExternalSecret"));
+    const anth = es.find((d) => d.includes("name: t-anthropic")) ?? "";
+    const enrol = es.find((d) => d.includes("name: t-enrol-default")) ?? "";
+    expect(anth).toContain("key: env/anthropic");
+    expect(anth).not.toContain("property:");
+    expect(enrol).toContain("key: env/enrol");
+    expect(api(out)).toContain("valueFrom: { secretKeyRef: { name: t-anthropic, key: ANTHROPIC_API_KEY } }");
+    expect(api(out)).toContain("name: t-enrol-default, key: TONOMAN_CLOUD_ENROL_TOKEN, optional: true");
+  });
+  it("places the pods with nodeSelector and tolerations", () => {
+    const out = render([...t, "--set", "worker.nodeSelector.kubernetes\\.io/arch=arm64", "--set", "api.tolerations[0].key=workload", "--set", "api.tolerations[0].operator=Exists"]);
+    expect(api(out)).toContain("tolerations:");
+    expect(out.split("---").find((d) => d.includes("-worker-"))).toContain("kubernetes.io/arch: arm64");
+  });
+});
+
+describe.skipIf(!hasHelm)("runtime chart: workers on a Claude login", () => {
+  const sub = ["--set", "image.tag=x", "--set", "inference.mode=anthropic", "--set", "worker.inference=subscription"];
+
+  it("gives the workers the subscription inference, and the gateway no Anthropic key when none is named", () => {
+    const out = render(sub);
+    expect(out).toContain('{ name: TONOMAN_INFERENCE, value: "subscription" }');
+    expect(out).not.toContain("TONOMAN_ANTHROPIC_API_KEY");
+  });
+
+  it("still gives the gateway its key when one is named, and the workers follow inference.mode when no override is set", () => {
+    const out = render(["--set", "image.tag=x", "--set", "inference.mode=anthropic", "--set", "inference.anthropic.apiKeySecret=key"]);
+    expect(out).toContain("TONOMAN_ANTHROPIC_API_KEY");
+    expect(out).toContain('{ name: TONOMAN_INFERENCE, value: "anthropic" }');
   });
 });

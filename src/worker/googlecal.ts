@@ -29,13 +29,21 @@ const DEFAULT_LENGTH_MS = 30 * 60 * 1000;
  *  (`date` rather than `dateTime`), cancelled ones did not happen, an untitled one cannot be
  *  matched by name. Attendees leave out the calendar's owner (`self`) and rooms (`resource`), and
  *  are capped at twelve — enough to recognise a room of people. */
-export function eventsFromGoogle(items: GoogleEvent[], source: Source): CalEvent[] {
+export function eventsFromGoogle(items: GoogleEvent[], source: Source, opts: { allDay?: boolean } = {}): CalEvent[] {
   const out: CalEvent[] = [];
   for (const e of items) {
     if ((e.status ?? "").toLowerCase() === "cancelled") continue;
     const summary = (e.summary ?? "").trim();
     if (!summary) continue;
-    if (!e.start?.dateTime) continue; // all-day, or malformed
+    if (!e.start?.dateTime) {
+      // An all-day entry (`date`): shown, marked, only when the tools ask for it. The end date is not included.
+      if (opts.allDay && e.start?.date) {
+        const s = Date.parse(e.start.date);
+        const en = e.end?.date ? Date.parse(e.end.date) : NaN;
+        if (Number.isFinite(s)) out.push({ summary, start: s, end: Number.isFinite(en) && en > s ? en : s + 24 * 60 * 60_000, attendees: [], attendeeEmails: [], uid: e.recurringEventId || e.iCalUID || e.id || "", location: (e.location ?? "").trim(), source, allDay: true });
+      }
+      continue; // all-day (not asked for), or malformed
+    }
     const start = Date.parse(e.start.dateTime);
     if (!Number.isFinite(start)) continue;
     const parsedEnd = e.end?.dateTime ? Date.parse(e.end.dateTime) : NaN;
@@ -84,8 +92,10 @@ export async function listEvents(
       maxResults: "250",
       ...(pageToken ? { pageToken } : {}),
     });
+    // GOOGLE_CALENDAR_API_BASE points the worker at a fake of Google for a test stack (tools/v2-fakes/google-calendar-fake.mjs); unset, it is Google.
+    const base = (process.env.GOOGLE_CALENDAR_API_BASE || "https://www.googleapis.com/calendar/v3").replace(/\/+$/, "");
     const r = await fetchImpl(
-      `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events?${q}`,
+      `${base}/calendars/${encodeURIComponent(calendarId)}/events?${q}`,
       { headers: { authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(20_000) },
     );
     if (!r.ok) throw new Error(`Google Calendar answered ${r.status}`);

@@ -7,12 +7,14 @@
 import type { Duration } from "@temporalio/common";
 import type { Activities } from "./activities";
 import { failureReason } from "../turnfailure";
-import { isFinalLaunch, recordingKey, skillGate } from "./recordingkey";
+import { isFinalLaunch, itemKeyOf, recordingKey, skillGate } from "./recordingkey";
 
 /** What the bodies need from whatever runs them. */
 export interface SkillEnv {
   /** The activities the bodies call. */
   act: Pick<Activities, "voicePlan" | "findNewRecordings" | "processRecording" | "runSkill" | "sayVerbatim" | "dropLooks" | "dropsTold" | "tellPrivately" | "openSkillRun" | "closeSkillRun" | "skillRunStatus" | "recapTurn" | "skillsDue">;
+  /** v2: the run record of a per-person recording is one for each person (the item key holds the person). v1 (absent) keeps one record for a recording id, as its golden tests say. */
+  recordPerPerson?: boolean;
   sleep(duration: Duration): Promise<void>;
   /** Temporal's `patched`: a body that began before a change replays the way it began. */
   patched(id: string): boolean;
@@ -117,6 +119,8 @@ export async function plaudPollBody(env: SkillEnv, input: PollInput): Promise<vo
     // of the day: Plaud renamed every id once and the checkout-based check above saw a new recording
     // in each. The durable record is the second, id-proof answer to "have we been here before".
     const key = recordingKey(rec.id);
+    // The record is one for each person on a per-person agent (two people can share a recording id); the shared account keeps `key`.
+    const itemKey = itemKeyOf(rec.id, env.recordPerPerson && rec.user ? notify : undefined);
 
     // ONE durable decision per item, before anything is said or spent. The checkout says "not filed"
     // for a recording that was skipped on purpose (no speech), for one whose page is not in this
@@ -125,7 +129,7 @@ export async function plaudPollBody(env: SkillEnv, input: PollInput): Promise<vo
     // the child, which announces ONLY on the first launch — so a recording is announced once, not
     // once per relaunch (fourteen times, the day the GPU route was down).
     const prior = await skillRunStatus(
-      input.copy ? { agent: input.agent, skill: plan.skill.name, instance: input.copy, itemKey: key } : { agent: input.agent, skill: plan.skill.name, itemKey: key },
+      input.copy ? { agent: input.agent, skill: plan.skill.name, instance: input.copy, itemKey } : { agent: input.agent, skill: plan.skill.name, itemKey },
     );
     const gate = skillGate(prior);
     if (gate === "skip-done") continue;
@@ -151,7 +155,7 @@ export async function plaudPollBody(env: SkillEnv, input: PollInput): Promise<vo
             agent: input.agent,
             skill: plan.skill.name,
             version: plan.skill.version,
-            itemKey: key,
+            itemKey,
             // The handle the Skill FETCHES with — the source's current id, which may differ from
             // the key it is remembered under.
             recordingId: rec.id,

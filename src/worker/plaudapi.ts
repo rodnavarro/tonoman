@@ -100,8 +100,9 @@ export function envelopeError(body: unknown): string | undefined {
   return msg;
 }
 
-async function call<T>(agent: string, pathname: string, user?: string, root?: string): Promise<T> {
-  const token = await accessToken(agent, user, root);
+/** `given` is an access token that something else keeps fresh (a v2 turn: Tonoman Cloud refreshes it and hands it over for one call). It is the bearer as it is: no store is read, nothing is renewed or saved. */
+async function call<T>(agent: string, pathname: string, user?: string, root?: string, given?: string): Promise<T> {
+  const token = given ?? (await accessToken(agent, user, root));
   if (!token) throw new Error("plaud: this agent has no connected account — run !connect");
   const res = await fetch(`${API_BASE}${pathname}`, {
     headers: { authorization: `Bearer ${token}`, accept: "application/json" },
@@ -170,18 +171,18 @@ export function toRecording(f: ApiFile): Recording {
 }
 
 /** The recent recordings on this agent's connected account, newest first. */
-export async function list(agent: string, pageSize = 20, user?: string, root?: string): Promise<Recording[]> {
+export async function list(agent: string, pageSize = 20, user?: string, root?: string, given?: string): Promise<Recording[]> {
   // The API refuses a page smaller than ten, and says so with a 422 that names the constraint.
   const size = Math.max(10, Math.min(100, pageSize));
-  const body = await call<{ data?: ApiFile[] }>(agent, `/open/third-party/files/?page=1&page_size=${size}`, user, root);
+  const body = await call<{ data?: ApiFile[] }>(agent, `/open/third-party/files/?page=1&page_size=${size}`, user, root, given);
   return (body.data ?? []).map(toRecording).sort((a, b) => b.startTime - a.startTime);
 }
 
 /** A time-limited download URL for one recording's audio. Signed on demand and short-lived, so it
  *  is fetched at the moment of use and never stored. */
-export async function audioUrl(agent: string, id: string, user?: string, root?: string): Promise<string> {
+export async function audioUrl(agent: string, id: string, user?: string, root?: string, given?: string): Promise<string> {
   // The detail response is the file itself, with no envelope around it.
-  const f = await call<ApiFile>(agent, `/open/third-party/files/${encodeURIComponent(id)}`, user, root);
+  const f = await call<ApiFile>(agent, `/open/third-party/files/${encodeURIComponent(id)}`, user, root, given);
   if (!f.presigned_url) {
     // Their own client distinguishes these two, and so should we: a recording that has not
     // finished syncing will have a URL shortly, and one that never had audio never will.

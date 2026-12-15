@@ -1,0 +1,34 @@
+# The Linux lane in CI: the tests that need Linux and root (privilege drop, symlinks, file modes, PowerShell on Linux) and that vitest SKIPS in silence on Windows or Mac.
+# The same file a laptop runs in a container (`npm run test:linux`): scripts/linux-lane-run.sh. It proves in the run that it is root with setpriv, pwsh and symlinks.
+# No secret is used or needed: it reads the repository and installs from the lock file. Pull requests only, into the v2 tip and main.
+name: linux-lane
+
+on:
+  pull_request:
+    branches: [main, feat/tonoman-runtime-v2]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-lane-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lane:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Pinned to a commit (the tag is in the comment): this job runs the pull request's code as root, so a moved tag must not change what runs.
+      # The token is not kept in the checkout (persist-credentials: false): the PR's code runs as root and could read it from .git.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      # Root, because the privilege-drop tests need it. The runner has sudo; `env PATH` keeps node and npx.
+      - name: Linux-only tests, as root
+        run: sudo env "PATH=$PATH" LANE_OUT="$RUNNER_TEMP/linux-lane" CI=1 sh scripts/linux-lane-run.sh

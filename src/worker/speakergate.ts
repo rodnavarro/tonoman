@@ -12,11 +12,12 @@ export function knowsSpeaker(principals: { kind: string; value: string }[] | und
   return principalOf(principals, user) !== undefined;
 }
 
-/** PURE: the registry's entry for the speaker, if it has one: by their Slack id, or on Teams their
- *  Entra id (TEAMS-PERSON-IS-ACCOUNT in Tonoman Cloud). The access check and the turn's "who is
- *  speaking" both read it, so the two cannot disagree about who someone is. */
+/** PURE: the registry's entry for the speaker, if it has one: by their Slack id, on Teams their
+ *  Entra id (TEAMS-PERSON-IS-ACCOUNT in Tonoman Cloud), or, in the Hub chat, their account id (the
+ *  Hub knows a person by account, so the speaker IS the account). The access check and the turn's
+ *  "who is speaking" both read it, so the two cannot disagree about who someone is. */
 export function principalOf<P extends { kind: string; value: string }>(principals: P[] | undefined, user: string): P | undefined {
-  return (principals ?? []).find((p) => (p.kind === "slack_user_id" || p.kind === "teams_user") && p.value === user);
+  return (principals ?? []).find((p) => (p.kind === "slack_user_id" || p.kind === "teams_user" || p.kind === "account") && p.value === user);
 }
 
 /** PURE: the platform's words to someone the agent does not know. Fixed; no model. With their Slack

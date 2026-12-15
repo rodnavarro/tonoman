@@ -41,10 +41,16 @@ spec:
         {{- end }}
     spec:
       serviceAccountName: {{ .Values.api.serviceAccount.name }}
+      {{- with .Values.api.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
       securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000 }
       containers:
         - name: api
-          image: {{ include "tr.image" . }}
+          image: {{ include "tr.image" (list . "api") }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: ["node", "/opt/tonoman/dist/cli.js", "api"]
           ports: [{ name: http, containerPort: {{ .Values.api.port }} }]
@@ -56,18 +62,34 @@ spec:
             {{- end }}
             - name: DATABASE_URL
               valueFrom: { secretKeyRef: { name: {{ include "tr.dbSecret" . }}, key: {{ .Values.database.key }} } }
+            {{- with .Values.mcp.allowedHosts }}
+            - { name: TONOMAN_JOB_MCP_ALLOWED_HOSTS, value: {{ join "," . | quote }} }
+            {{- end }}
             - name: TONOMAN_GATEWAY_SECRET
               valueFrom: { secretKeyRef: { name: {{ include "tr.internalSecret" . }}, key: TONOMAN_GATEWAY_SECRET } }
+            {{- if .Values.api.secretMounts.names }}
+            - { name: TONOMAN_SECRETS_DIR, value: {{ .Values.api.secretMounts.mountPath | quote }} }
+            {{- end }}
             - { name: TONOMAN_DEFAULT_MODEL, value: {{ required "inference.defaultModel is required" .Values.inference.defaultModel | quote }} }
             {{- if eq .Values.inference.mode "bedrock" }}
             - { name: TONOMAN_BEDROCK_REGION, value: {{ required "inference.bedrock.region is required" .Values.inference.bedrock.region | quote }} }
             - { name: TONOMAN_BEDROCK_MODELS, value: {{ join "," .Values.inference.bedrock.allowModels | quote }} }
-            {{- else }}
+            {{- else if or .Values.inference.anthropic.apiKeySecret .Values.externalSecrets.anthropic.enabled }}
             - name: TONOMAN_ANTHROPIC_API_KEY
-              valueFrom: { secretKeyRef: { name: {{ required "inference.anthropic.apiKeySecret is required" .Values.inference.anthropic.apiKeySecret }}, key: {{ .Values.inference.anthropic.apiKeyKey }} } }
+              valueFrom: { secretKeyRef: { name: {{ include "tr.anthropicSecret" . }}, key: {{ .Values.inference.anthropic.apiKeyKey }} } }
+            {{- end }}
+            {{- if .Values.cloud.url }}
+            - { name: TONOMAN_CLOUD_URL, value: {{ .Values.cloud.url | quote }} }
+            - name: TONOMAN_SEAL_KEY
+              valueFrom: { secretKeyRef: { name: {{ include "tr.internalSecret" . }}, key: TONOMAN_SEAL_KEY } }
             {{- end }}
             {{- range .Values.pools }}
             {{- $env := include "tr.poolEnv" .name }}
+            {{- $enrol := include "tr.enrolSecret" (list $ .) }}
+            {{- if $enrol }}
+            - name: {{ $env }}_CLOUD_ENROL_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ $enrol }}, key: {{ .cloudEnrolKey | default "TONOMAN_CLOUD_ENROL_TOKEN" }}, optional: true } }
+            {{- end }}
             - name: {{ $env }}_APP_TOKEN
               valueFrom: { secretKeyRef: { name: {{ include "tr.poolSecret" (list $ .) }}, key: {{ .appTokenKey | default "TONOMAN_POOL_TOKEN" }} } }
             - name: {{ $env }}_WORKER_TOKEN
@@ -78,12 +100,19 @@ spec:
           resources: {{- toYaml .Values.api.resources | nindent 12 }}
           volumeMounts:
             - { name: config, mountPath: /etc/tonoman, readOnly: true }
+            {{- range $i, $n := .Values.api.secretMounts.names }}
+            - { name: secret-{{ $i }}, mountPath: {{ printf "%s/%s" $.Values.api.secretMounts.mountPath $n | quote }}, readOnly: true }
+            {{- end }}
             {{- if include "tr.caConfigMap" . }}
             - { name: db-ca, mountPath: /etc/tonoman-ca, readOnly: true }
             {{- end }}
       volumes:
         - name: config
           configMap: { name: {{ include "tr.name" . }}-config }
+        {{- range $i, $n := .Values.api.secretMounts.names }}
+        - name: secret-{{ $i }}
+          secret: { secretName: {{ $n | quote }} }
+        {{- end }}
         {{- if include "tr.caConfigMap" . }}
         - name: db-ca
           configMap: { name: {{ include "tr.caConfigMap" . | quote }} }

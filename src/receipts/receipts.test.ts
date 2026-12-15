@@ -2,7 +2,7 @@
 // is. The oracle is the frozen examples in Tonoman Cloud's docs/definition/flows/finances/
 // file-a-receipt.md; rules in objects/receipt.md. Titles start with the rule they prove.
 import { describe, it, expect } from "vitest";
-import { slug, checkReceipt, ledgerRow, parseCsv, totals, planReceipt, blobIdOf, LEDGER_HEADER, type CheckedReceipt, type TreeReader } from "./receipts";
+import { slug, checkReceipt, ledgerRow, parseCsv, totals, totalsText, planReceipt, blobIdOf, LEDGER_HEADER, type CheckedReceipt, type TreeReader } from "./receipts";
 
 const base = { vendor: "Corner Bistro", date: "2026-09-19", amount: "48.96", category: "meals", entity: "acme-llc", fileName: "IMG_1.JPG" };
 const ENTITIES = ["acme-llc", "northwind-ventures-llc", "northwind-beauty-llc"];
@@ -240,5 +240,16 @@ describe("what Astra's review found (each was accepted before)", () => {
   it("RECEIPT-TOTALS a category JavaScript happens to know is a category like any other", () => {
     const t = totals(`${LEDGER_HEADER}\ncaptured,constructor,5.00,A,acme-llc,p,,,\n`);
     expect(t.byCategory["constructor"]).toEqual({ count: 1, amount: 5 });
+  });
+});
+
+describe("totalsText: what `tonoman receipts totals` prints (one text for the v1 broker and the v2 worker)", () => {
+  const csv = ["status,category,amount", "filed,Meals,12.50", "filed,Meals,7.5", "filed,Travel,100", ""].join("\n");
+  it("the year with its count and total, then each category, largest first", () => {
+    expect(totalsText("2026", csv)).toBe("2026: 3 entries, $120.00\nTravel — 1 — $100.00\nMeals — 2 — $20.00");
+  });
+  it("a row whose amount is not money is counted, not added, and said", () => {
+    const t = totalsText("2026", ["status,category,amount", "filed,Meals,lunch"].join("\n"));
+    expect(t).toContain("1 row has an amount that is not money; counted, not added. Say so.");
   });
 });

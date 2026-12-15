@@ -59,6 +59,8 @@ import * as gate from "./authgate";
 import { admit, type AdmitDeps } from "./admit";
 import { scheduleSpecs, factsFor, type SkillsPlan, type DropsPlan } from "./schedulespec";
 import { threadModels, perAgentConversation } from "./threadmodels";
+import { voiceNeedsVault } from "../core/controlplane";
+import { cleanText } from "../cleantext";
 import * as secondbrain from "./secondbrain";
 import { brainCredential, makesBrains, type LegacySource } from "../brains/credential";
 import { createStore, type BrainStore, type BrainRef } from "../brains/store";
@@ -70,7 +72,8 @@ import { registryClient } from "../brains/registry";
 import { adoProvisioner } from "../brains/ado";
 import type { Audience } from "../brains/delivery";
 import * as recapFloor from "./recap";
-import { recordingKey } from "./recordingkey";
+import { itemKeyOf, recordingKey } from "./recordingkey";
+import { skillRunStart } from "./skillstart";
 import { withAuthRaceRetry } from "./authrace";
 import { describe as describeVoice, voiceSettings, vocabularyFor } from "./flowcfg";
 import * as flowcfg from "./flowcfg";
@@ -81,11 +84,12 @@ import { serialReload } from "./reloadgate";
 import { serveWake } from "./wake";
 import { promises as fsp } from "node:fs";
 import { defaultHarnesses } from "../gateway";
-import { parseMountRef, parseRef, registrySecretPath } from "../core/secretref";
+import { parseRef, readMountedSecret, registrySecretPath } from "../core/secretref";
 import { harnessForProvider, providerAccountLabel, providerLabel, type HarnessKind, type InferenceProvider } from "../harness";
 import { accountsFromUsers, accountsOf, makeActivities, type TurnRunReq, type VoiceAccount, type VoiceConfig, type TurnBrains } from "./activities";
 import { publishRecap, startCapabilityPlane, type CapabilityPlane } from "./capability-plane";
-import { calendarChoices, copyFloor, dueCopies, localTools, localToolsOf, skillsNote } from "./localtools";
+import { overlayCreds, overlayVoice } from "./voiceoverlay";
+import { calendarChoices, copyFloor, dueCopies, localTools, localToolsOf, skillsNote, type CalendarChoice, type PlaudLogin } from "./localtools";
 import { recapJobPrompt, recapNudge } from "../skills/voice/plaud-and-calendar-meetings/prompt";
 import { agendaFacts, describeFacts, localParts, localTimeOn } from "../skills/calendar/agenda-brief/facts";
 import { checkPhase } from "../skills/calendar/agenda-brief/run";
@@ -148,14 +152,7 @@ export async function resolveRef(
   if (!p) return "";
   if (p.kind === "registry") return registrySecret(guid, p.ref, fetchImpl);
 
-  const m = parseMountRef(p.ref);
-  if (!m) return ""; // refuses anything that could climb out of the mount
-  const dir = process.env.TONOMAN_SECRETS_DIR ?? "/etc/tonoman/secrets";
-  try {
-    return (await fsp.readFile(path.join(dir, m.secret, m.key), "utf8")).trim();
-  } catch {
-    return "";
-  }
+  return readMountedSecret(p.ref, process.env.TONOMAN_SECRETS_DIR ?? "/etc/tonoman/secrets"); // refuses anything that could climb out of the mount
 }
 
 const GROQ_V1 = "https://api.groq.com/openai/v1";
@@ -1246,7 +1243,34 @@ export function dropsTemporalSchedule(plan: DropsPlan, o: { taskQueue: string },
 
 /** What `buildTurnDeps` needs from whoever runs the worker. v1 runs it under Temporal and v2 under
  *  runtime-api, so the one thing that differs comes in here and everything else is the same code. */
+/** The durable record of one item of one Skill (open on a launch, close when it ends, status for the guard). */
+export interface SkillRunStore {
+  open(name: string, skillName: string, itemKey: string, version: number, o?: { trigger?: "schedule" | "command" | "hub"; requestedBy?: string; forUser?: string; instance?: string }): Promise<void>;
+  close(name: string, skillName: string, itemKey: string, status: "done" | "failed", error?: string, result?: { summary: string; links?: { label: string; url: string }[] }, instance?: string): Promise<void>;
+  status(name: string, skillName: string, itemKey: string, instance?: string): Promise<{ status: "running" | "done" | "failed"; attempts: number } | undefined>;
+}
+
+/** v2: where the worker's tools (plaud, calendar) get a person's connections. A v2 worker holds no pool credential, so they come from Tonoman Cloud's turn routes, with the turn token of the tool call (src/v2/worker/turnconnections.ts). */
+export interface TurnConnections {
+  plaudLogins(speaker: string): Promise<PlaudLogin[]>;
+  plaudCreds(agent: string, login: PlaudLogin): Promise<recapFloor.PlaudCreds | undefined>;
+  feeds(choices: CalendarChoice[]): Promise<calendar.CalendarFeed[]>;
+  /** The calendars (google, ics) that are the speaker's own in Tonoman Cloud. Nobody ("-") has none. */
+  calendarOwn(speaker: string): Promise<{ label: string; kind: string; alias: string }[]>;
+  fetchIcs(url: string): Promise<string>;
+  google(feed: calendar.CalendarFeed, from: number, to: number, allDay?: boolean): Promise<calendar.CalEvent[]>;
+}
+
 export interface TurnDepsCtx {
+  /** Absent in v1, which has the registry. */
+  turnConnections?: TurnConnections;
+  /** v2: the context note of a turn (a v2 worker has no second-brain sync that makes it). Absent in v1. */
+  turnNote?: (cfg: AgentConfig) => Promise<string>;
+  /** v2: files a recap into the vault through Tonoman Cloud (no git, no checkout). Absent in v1. */
+  recapVault?: {
+    publish(setting: { named?: string; secondbrainIds?: string[] }, filing: import("../brains/skillpublish").RecapFiling): Promise<{ published: boolean; path: string; route: string }>;
+    unpublished(setting: { named?: string; secondbrainIds?: string[] }, recs: recapFloor.Recording[], floorMs: number, journal?: recapFloor.Journal): Promise<recapFloor.Recording[]>;
+  };
   cfg: Config;
   signal: AbortSignal;
   only: Set<string>;
@@ -1256,6 +1280,8 @@ export interface TurnDepsCtx {
   ask(agent: string, conversation: string, user: string, text: string, drewOn?: string[]): Promise<void>;
   /** Starts the run of a Skill on one item. Throws `WorkflowExecutionAlreadyStartedError` when that run already exists. */
   startSkill(workflowId: string, run: Record<string, unknown>): Promise<void>;
+  /** Where the record of one item of one Skill lives. Absent: Cloud's registry (v1). A v2 worker gives runtime-api's. */
+  skillRun?: SkillRunStore;
   /** The schedules a skill needs. v1 keeps them in Temporal. v2 keeps them in the `schedule` table (later). */
   schedules: {
     ensureDrop(name: string): Promise<void>;
@@ -1328,8 +1354,14 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
     let tokenJson = "";
     let viaCli = false;
     let members: { user: string; connectedAt?: number }[] = [];
+    // A v2 worker keeps no login (Tonoman Cloud does): who has connected Plaud is in the roster entry (`connections`), and each work item reads its own login from Cloud's routes (voiceoverlay.ts).
+    // Per person: the people with a connected per-person login who have a chat id on this agent (they are the ones that can be told); shared: a connected shared login.
+    const cloudPlaud = ctx.turnConnections ? (a.cfg.connections ?? []).filter((c) => c.kind === "plaud" && c.status === "connected") : [];
+    const chatIdOf = (accountId: string) => (a.cfg.principals ?? []).find((p) => p.kind === "slack_user_id" && p.accountId === accountId && p.value)?.value;
     if (perPerson) {
-      members = await tokenstore.tokens().listUsers(name).catch(() => []);
+      members = ctx.turnConnections
+        ? [...new Set(cloudPlaud.filter((c) => c.scope === "per_person" && c.accountId && chatIdOf(c.accountId)).map((c) => c.accountId as string))].sort().map((u) => ({ user: u, connectedAt: Date.parse(cloudPlaud.find((c) => c.accountId === u)?.connectedAt ?? "") || undefined }))
+        : await tokenstore.tokens().listUsers(name).catch(() => []);
       if (members.length === 0) {
         // The same shape as "waiting for a Plaud login" below: nothing to poll, so pause the
         // schedule rather than tick against an empty account list.
@@ -1339,11 +1371,11 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       }
       console.log(`worker: ${name} voice flow (per-person) — ${members.length} member account(s) connected`);
     } else {
-      tokenJson = await resolveRef(voice.credentialRef, a.cfg.guid);
+      tokenJson = ctx.turnConnections ? "" : await resolveRef(voice.credentialRef, a.cfg.guid);
       // Either credential counts. An agent that connected its own account through !connect needs no
       // mounted secret at all — which is the whole point of the connect flow, and the state every
       // tenant should end up in.
-      viaCli = await plaudcli.connected(name);
+      viaCli = ctx.turnConnections ? cloudPlaud.some((c) => c.scope === "shared") : await plaudcli.connected(name);
       if (!tokenJson && !viaCli) {
         console.log(
           `worker: ${name} voice flow is waiting for a Plaud login` +
@@ -1363,9 +1395,16 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       ? await providersFrom(rowTranscribe, name, a.cfg.guid)
       : envTranscribe(process.env);
     const summarize = rowSummarize.length ? await providersFrom(rowSummarize, name, a.cfg.guid) : envSummarize(process.env);
-    if (transcribe.length === 0 || !src) {
+    // v1 files into the agent's second-brain checkout, so it needs a source. On v2 Tonoman Cloud serves the vault (recapvault.ts): the recap is filed there, so no second-brain source is needed.
+    const needsSource = !ctx.recapVault;
+    // v2: Cloud says how many vaults the agent is granted. None it may write: say so up front. An older Cloud sends no count (unknown): the flow is wired, and a missing vault is found at the filing.
+    if (transcribe.length > 0 && voiceNeedsVault(!!ctx.recapVault, a.cfg.vaults, flowcfg.plaudPerPerson(rows))) {
+      console.log(`worker: ${name} has no voice flow (needs a vault: an owner must give ${cleanText(a.cfg.displayName) || name} one that it may write to)`);
+      return;
+    }
+    if (transcribe.length === 0 || (!src && needsSource)) {
       console.log(
-        `worker: ${name} has no voice flow (needs a transcription provider — transcribe.* rows or GROQ_API_KEY — and a second-brain source)`,
+        `worker: ${name} has no voice flow (needs a transcription provider — transcribe.* rows or GROQ_API_KEY —${needsSource ? " and a second-brain source" : " the recap is filed into the vault, no second-brain source is needed"})`,
       );
       return;
     }
@@ -1420,9 +1459,10 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       calendars.push({ kind: c.kind, alias: c.alias, url });
     }
 
-    const token = await resolveRef(src.secret_ref, a.cfg.guid);
-    const pushUrl = token ? src.repo_url.replace("https://", `https://x-access-token:${token}@`) : src.repo_url;
-    const dir = path.join(process.env.TONOMAN_STATE_ROOT ?? "/root/.tonoman", "secondbrain", name, src.id);
+    // With no source (v2, vault only) there is no checkout and no push address: nothing here is read on that path.
+    const token = src ? await resolveRef(src.secret_ref, a.cfg.guid) : undefined;
+    const pushUrl = !src ? "" : token ? src.repo_url.replace("https://", `https://x-access-token:${token}@`) : src.repo_url;
+    const dir = path.join(process.env.TONOMAN_STATE_ROOT ?? "/root/.tonoman", "secondbrain", name, src?.id ?? "vault-only");
     // The installed Skill that drives the voice flow, if any — the built-in Plaud reference Skill,
     // found by NAME. A Skill is CODE behind a manifest: the worker resolves name→implementation
     // from its own registry rather than reading steps off the wire. Any granted Skill the worker
@@ -1477,7 +1517,8 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       floorOverrides[mem.user] = t;
       console.log(`worker: ${name} plaud_floor override — ${mem.user} floored at ${new Date(t).toISOString()}`);
     }
-    const accounts = perPerson ? accountsFromUsers(name, members, floorMs, floorOverrides) : undefined;
+    // (On v2 the account of each person is announced to their CHAT id, not to the account uuid the flow is keyed by.)
+    const accounts = perPerson ? accountsFromUsers(name, members, floorMs, floorOverrides).map((x) => (ctx.turnConnections ? { ...x, notifyUser: chatIdOf(x.user!) ?? x.notifyUser } : x)) : undefined;
     voiceCreds.set(name, {
       notifyChannel: configChannel || voice.notifyChannel || undefined,
       notifyUser: voice.notifyUser || undefined,
@@ -1493,7 +1534,7 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       calendarExclude: (voice.calendarExclude ?? []).filter(Boolean),
       calendarRoutes: voice.calendarRoutes,
       calendarPadMinutes: voice.calendarPadMinutes,
-      brainDir: src.subpath ? path.join(dir, src.subpath) : dir,
+      brainDir: src?.subpath ? path.join(dir, src.subpath) : dir,
       // The state volume, not /tmp: a retry that resumes has to survive a pod restart, and /tmp in
       // a container does not. Per agent, because a recording id is only unique within an account.
       chunkCacheDir: path.join(process.env.TONOMAN_STATE_ROOT ?? "/root/.tonoman", "chunks", name),
@@ -1739,10 +1780,17 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
     console.log(`worker: ${name} auth_state -> ${state} (${provider})`);
   };
 
+  /** v2: which vault the recap of this agent is filed into: the one the skill names (a vault id or name), else the agent's second brain (its id is the vault's), else the person's own vault. */
+  const recapVaultSetting = (name: string): { named?: string; secondbrainIds: string[] } => {
+    const cfg = wired.get(name)?.cfg;
+    const named = (cfg?.skills ?? []).find((t) => t.name === meetingRecap.name)?.config?.brain;
+    return { named: typeof named === "string" && named.trim() ? named : undefined, secondbrainIds: (cfg?.secondbrain ?? []).map((s) => s.id) };
+  };
   const deps = {
     transcriptionMeter: transcriptionMeterFor,
     agent: (name: string) => wired.get(name),
-    voice: (name: string) => voiceCreds.get(name),
+    // On a v2 worker, the work item that runs may put its own Plaud login into the flow (voiceoverlay.ts); with no overlay this is `voiceCreds.get(name)` as it was.
+    voice: (name: string) => overlayVoice(voiceCreds.get(name)),
     recordUsage: (name: string, conversation: string, u: TurnUsage) => lastUsage.set(name, conversation, u),
     // The conversation's own `!model` choice, else the agent's CURRENT default from the roster.
     // The fall-through is load-bearing: the runner also holds a model, but that one was baked in
@@ -1789,6 +1837,10 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
     // Where a Skill files (BRAIN-SKILL-TARGET): the brain its settings name, else the personal brain
     // of the person the run is for. An agent that already files into a second brain keeps doing so
     // (BRAIN-MIGRATION). The run must be able to write there, now and again right before the push.
+    // v2: whether a recording is filed is asked of the vault, not of a checkout.
+    ...(ctx.turnNote ? { turnNote: ctx.turnNote } : {}),
+    ...(ctx.recapVault ? { publishToVault: (name: string, filing: import("../brains/skillpublish").RecapFiling) => ctx.recapVault!.publish(recapVaultSetting(name), filing) } : {}),
+    ...(ctx.recapVault ? { unpublished: (name: string, recs: recapFloor.Recording[], floorMs: number, journal?: recapFloor.Journal) => ctx.recapVault!.unpublished(recapVaultSetting(name), recs, floorMs, journal) } : {}),
     skillBrain: brainsSys
       ? {
           store: brainsSys.store,
@@ -1912,11 +1964,14 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       // What the recording is, from Plaud itself — an on-demand run knows only its id.
       let rec: recapFloor.Recording | undefined;
       try {
-        const creds = sharedBound?.secret_ref
-          ? await plaudCredsOf(sharedBound.secret_ref, name, a?.cfg.guid)
-          : j.user
-            ? v?.accounts?.find((x) => x.user === j.user)?.creds
-            : v?.creds;
+        // On v2 the item has its own login from Tonoman Cloud (the overlay); the worker's files hold none.
+        const creds = await overlayCreds(async () =>
+          sharedBound?.secret_ref
+            ? await plaudCredsOf(sharedBound.secret_ref, name, a?.cfg.guid)
+            : j.user
+              ? v?.accounts?.find((x) => x.user === j.user)?.creds
+              : v?.creds,
+        );
         if (creds) rec = (await recapFloor.listRecordings(creds, 50)).find((r) => r.id === j.recordingId);
       } catch (e) {
         console.log(`worker: ${name} recap prompt — could not read the recording's details: ${(e as Error).message}`);
@@ -1952,6 +2007,7 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       feed: calendar.CalendarFeed,
       from: number,
       to: number,
+      allDay?: boolean,
     ): Promise<calendar.CalEvent[]> => {
       const guid = wired.get(name)?.cfg.guid;
       const baseUrl = process.env.TONOMANCLOUD_API_URL;
@@ -1969,7 +2025,7 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       return googlecal.eventsFromGoogle(await googlecal.listEvents(j.accessToken, from, to), {
         kind: feed.kind,
         alias: feed.alias,
-      });
+      }, { allDay });
     },
     // W3: what a failed turn learned about the credential, recorded where it belongs — the speaker's
     // own row on a per-person agent, the agent's otherwise. Best-effort by contract.
@@ -2008,7 +2064,7 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
     // recording is not processed, so every failure here is logged and swallowed — the run proceeds,
     // the row is simply missing. Dedup does not depend on it (the git checkout still answers "already
     // published"); this makes a failing run visible, which nothing did before.
-    skillRun: {
+    skillRun: ctx.skillRun ?? {
       open: async (
         name: string,
         skillName: string,
@@ -2124,7 +2180,10 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       return undefined;
     },
     voice: (name) => voiceCreds.get(name),
+    ...(ctx.turnConnections ? { plaudLogins: (_name: string, _cfg: AgentConfig, speaker: string) => ctx.turnConnections!.plaudLogins(speaker) } : {}),
+    ...(ctx.turnConnections ? { calendarOwn: (_name: string, speaker: string) => ctx.turnConnections!.calendarOwn(speaker) } : {}),
     plaudCreds: async (name, login) => {
+      if (ctx.turnConnections) return ctx.turnConnections.plaudCreds(name, login);
       const v = voiceCreds.get(name);
       if (login.user) return v?.accounts?.find((x) => x.user === login.user)?.creds;
       if (login.secretRef) return plaudCredsOf(login.secretRef, name, wired.get(name)?.cfg.guid);
@@ -2138,6 +2197,7 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       return recapFloor.transcribe(creds, rec, v.transcribe, v.vocab, undefined, cacheDir, transcriptionMeterFor(name, user));
     },
     feeds: async (_name, cfg, choices) => {
+      if (ctx.turnConnections) return ctx.turnConnections.feeds(choices);
       const out: calendar.CalendarFeed[] = [];
       for (const c of choices) {
         if (c.kind === "google") out.push({ kind: "google", alias: c.alias, url: "" });
@@ -2148,11 +2208,13 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       }
       return out;
     },
-    gather: async (name, feeds, from, to) => {
+    gather: async (name, feeds, from, to, opts) => {
       const unreadable: string[] = [];
       const events = await calendar.gather(feeds, from, to, {
         exclude: voiceCreds.get(name)?.calendarExclude,
-        google: (f, a, b) => deps.googleCalendar(name, f, a, b),
+        allDay: opts?.allDay === true,
+        google: ctx.turnConnections ? (f, a, b, d) => ctx.turnConnections!.google(f, a, b, d) : (f, a, b, d) => deps.googleCalendar(name, f, a, b, d),
+        ...(ctx.turnConnections ? { fetcher: (url: string) => ctx.turnConnections!.fetchIcs(url) } : {}),
         log: (m: string) => {
           console.log(m);
           const bad = /^calendar: (\S+?) could not be read/.exec(m);
@@ -2172,6 +2234,13 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
     publish: async (name, user, p) => {
       const v = voiceCreds.get(name);
       if (!v) throw new Error("this agent has no second brain to file into");
+      if (ctx.recapVault) {
+        // v2: Tonoman Cloud serves the vault; the worker runs no git.
+        return ctx.recapVault.publish(
+          recapVaultSetting(name),
+          { rec: p.rec, recap: p.recap as unknown as recapFloor.Recap, transcript: p.transcript, journal: v.journal, candidates: p.candidates, by: p.by, timezone: v.timezone, owner: user },
+        );
+      }
       const out = await publishRecap(deps as unknown as Parameters<typeof publishRecap>[0], v, name, user, "meeting-recap", {
         rec: p.rec,
         recap: p.recap as unknown as recapFloor.Recap,
@@ -2182,8 +2251,8 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       if (!out.ok) throw new Error(out.error);
       return out;
     },
-    closeRun: (name, instance, id, summary) =>
-      deps.skillRun.close(name, meetingRecap.name, recordingKey(id), "done", undefined, { summary }, instance === meetingRecap.name ? undefined : instance),
+    closeRun: (name, instance, id, summary, person) =>
+      deps.skillRun.close(name, meetingRecap.name, itemKeyOf(id, ctx.recapVault ? person : undefined), "done", undefined, { summary }, instance === meetingRecap.name ? undefined : instance),
   });
 
   // Auto-register a Slack person into Tonoman Cloud the moment they connect an integration. The
@@ -2286,6 +2355,8 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
   // In-channel commands. They read and write the same maps the status footer uses, so what
   // `!status` reports is exactly what the footer would have shown.
   const commandDeps: cmds.CommandDeps = {
+    // A v2 worker keeps no login: Tonoman Cloud does, and a person connects in the Hub (commands.ts, HUB_CONNECT_TEXT).
+    ...(ctx.turnConnections ? { connectInHub: cmds.HUB_CONNECT_TEXT } : {}),
     // Straight off the roster this worker already holds, rather than a call back to the registry.
     // The roster IS the worker's view of an agent, and answering from anything else would let
     // `!connections` disagree with what the flow is actually using — which is precisely the
@@ -2338,31 +2409,11 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       const g = grants.find((t) => (t.instance ?? t.name) === word) ?? grants.find((t) => t.name === word);
       const skill = g?.name ?? word;
       const instance = g?.instance && g.instance !== skill ? g.instance : undefined;
-      const tdef = getSkill(skill);
-      if (!tdef) return { started: false, message: `I don't run a skill called "${word}".` };
-      // Keyed on the recording's KEY, exactly as the poll keys it, so an on-demand run of an item
-      // the poll knows under a renamed id is the same item — same workflow id, same run record.
-      // A brief is about NOW, not an item: every ask is its own run, never deduped against the last.
-      if (skill === agendaBrief.name) item = `now-${Date.now()}`;
-      const key = recordingKey(item);
-      const who = instance ? `${name}~${instance}` : name;
-      const wfId = user ? `skill:${who}:${user}:${key}` : `skill:${who}:${key}`;
+      const start = skillRunStart({ agent: name, skill, instance, item, user, force, trigger: how?.trigger ?? "command", requestedBy: how?.requestedBy });
+      if (!start) return { started: false, message: `I don't run a skill called "${word}".` };
+      const wfId = start.workflowId;
       try {
-        await ctx.startSkill(wfId, {
-          agent: name,
-          skill,
-          ...(instance ? { instance } : {}),
-          itemKey: key,
-          recordingId: item,
-          version: tdef.version,
-          notify: user ?? "",
-          user,
-          force,
-          // `command` is the default because the two callers of this function are `!skill` and
-          // the Hub endpoint; a schedule starts the workflow directly and says so itself.
-          trigger: how?.trigger ?? "command",
-          requestedBy: how?.requestedBy,
-        });
+        await ctx.startSkill(wfId, start.run);
         // The workflow id goes back to the caller (W4): it is the one handle the Hub can use to
         // follow the run it just started, and it was being computed here and thrown away.
         if (skill === agendaBrief.name) {
@@ -2798,7 +2849,9 @@ Record something and I'll pick it up within a couple of minutes - I'll post what
     providerLabelOf: (a) => providerLabel(providerOf(a.cfg)),
   };
 
-  return { dmFor, voiceCreds, disabledFlows, wireVoice, windowsFor, statusModes, modeFor, lastUsage, models, brainsSys, drops, deps, reportAuthState, forgetSession, commandDeps, lorealistarDeps, icsDeps, authDeps, seedPrincipalAuthStates, plaudDeps, hasAccess, noticeFor, policies, admitDeps };
+  /** The worker's own tools, answered (`tonoman plaud | calendar | meeting-recap`): the agent by guid, the person speaking, the group, the command, the arguments. A v2 worker serves them on a loopback port. */
+  const localTool = (guid: string, speaker: string, group: string, command: string, body: Record<string, unknown>) => localToolCall!(guid, speaker, group, command, body);
+  return { localTool, dmFor, voiceCreds, disabledFlows, wireVoice, windowsFor, statusModes, modeFor, lastUsage, models, brainsSys, drops, deps, reportAuthState, forgetSession, commandDeps, lorealistarDeps, icsDeps, authDeps, seedPrincipalAuthStates, plaudDeps, hasAccess, noticeFor, policies, admitDeps };
 }
 
 export async function run(

@@ -37,20 +37,56 @@ const sleep = (ms: number, signal: AbortSignal) =>
     signal.addEventListener("abort", () => { clearTimeout(t); r(); }, { once: true });
   });
 
+/** Waits 1 s, then 2 s, 4 s ... up to 15 s, between two tries to reach runtime-api. */
+export const backoffMs = (failures: number) => Math.min(15_000, 1000 * 2 ** Math.max(0, failures - 1));
+
+/** Says a failure at most once each 30 s, so a runtime-api that is away for an hour does not fill the log. */
+function rateLimited(log: (s: string) => void, every = 30_000): (s: string) => void {
+  let last = -Infinity;
+  return (s) => {
+    const now = Date.now();
+    if (now - last >= every) {
+      last = now;
+      log(s);
+    }
+  };
+}
+
 /** Runs until `stop` aborts. A running item is aborted and gets no result: its lease runs out and another worker takes it. */
 export async function runWorkerLoop(o: LoopOptions, stop: AbortSignal): Promise<void> {
   const log = o.log ?? (() => {});
-  await o.client.hello(o.version, o.slots);
+  // runtime-api may not listen yet (a fresh database takes seconds to migrate), or it may restart. The worker waits and
+  // tries again. It never exits for this: a crash loop is a poor way to wait. The tries of all slots share one hello.
+  const waiting = rateLimited(log);
+  let hello: Promise<void> | undefined;
+  const sayHello = (): Promise<void> =>
+    (hello ??= (async () => {
+      for (let failures = 1; !stop.aborted; failures++) {
+        try {
+          await o.client.hello(o.version, o.slots);
+          return;
+        } catch (e) {
+          waiting(`waiting for runtime-api (${(e as Error).message})`);
+          await sleep(backoffMs(failures), stop);
+        }
+      }
+    })().finally(() => (hello = undefined)));
+  await sayHello();
+  if (stop.aborted) return;
   const poller = async (n: number): Promise<void> => {
+    let failed = 0;
     while (!stop.aborted) {
       let item: WorkItem | null;
       try {
         item = await o.client.poll(o.pollWaitSeconds ?? 30, stop);
       } catch (e) {
-        log(`poll ${n} failed: ${(e as Error).message}`);
-        await sleep(2000, stop);
+        waiting(`poll ${n} failed: ${(e as Error).message}`);
+        await sleep(backoffMs(++failed), stop);
+        // A runtime-api that came back may be a new one that does not know this worker. Saying hello again is cheap.
+        await sayHello();
         continue;
       }
+      failed = 0;
       o.onAlive?.();
       if (!item) continue;
       await runItem(o, item, stop, log);

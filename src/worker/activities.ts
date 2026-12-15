@@ -70,7 +70,7 @@ export interface TurnDeps {
    *  its speaker — rather than on the agent's own login. */
   infer?(agent: string, p: { system: string; user: string }, owner?: string): Promise<string>;
   /** Read one connected Google calendar for a window, through the registry's token refresh. */
-  googleCalendar?(agent: string, feed: calendar.CalendarFeed, from: number, to: number): Promise<calendar.CalEvent[]>;
+  googleCalendar?(agent: string, feed: calendar.CalendarFeed, from: number, to: number, allDay?: boolean): Promise<calendar.CalEvent[]>;
   /** A granted Skill's saved config for this agent (`agent_skill.config`), or `{}`. */
   /** The settings of one instance of a skill on an agent: by the instance's name, else the skill's. */
   skillConfig?(agent: string, skill: string): Record<string, unknown>;
@@ -200,6 +200,12 @@ export interface TurnDeps {
   sentFiles?: import("./sentfiles").SentFiles;
   /** Where a Skill run files its pages (BRAIN-SKILL-TARGET). `undefined` = the agent's second brain,
    *  as it always has (BRAIN-MIGRATION); an error = the run cannot file, and says which brain and why. */
+  /** v2: which of these recordings are not filed yet, asked of the vault. Absent in v1 (a checkout answers, `recap.unpublished`). */
+  unpublished?(agent: string, recs: recap.Recording[], floorMs: number, journal?: recap.Journal): Promise<recap.Recording[]>;
+  /** v2: files a recap into the vault (one commit through Tonoman Cloud). Absent in v1, which files with git. A failure throws a `ToolFailure`. */
+  /** v2: the whole context note of the turn (name, zone, accounts, skills, vaults), made from Cloud's answers for this turn. Absent in v1, where the note is made at the sync. */
+  turnNote?(cfg: AgentConfig): Promise<string>;
+  publishToVault?(agent: string, filing: import("../brains/skillpublish").RecapFiling): Promise<{ published: boolean; path: string; route: string }>;
   skillBrain?: {
     target(agent: string, user: string | undefined, skill: string): Promise<SkillBrainTarget | { error: string } | undefined>;
     store: Pick<BrainStore, "read" | "writeFiles">;
@@ -688,7 +694,7 @@ export function makeActivities(deps: TurnDeps) {
       // each recording is tagged with the member it belongs to so the poll can attribute and route it.
       for (const acct of accountsOf(v)) {
         const all = await recap.listRecordings(acct.creds, 20);
-        const fresh = await recap.unpublished(all, v.brainDir, acct.floorMs ?? v.floorMs, v.journal);
+        const fresh = deps.unpublished ? await deps.unpublished(input.agent, all, acct.floorMs ?? v.floorMs, v.journal) : await recap.unpublished(all, v.brainDir, acct.floorMs ?? v.floorMs, v.journal);
         for (const r of fresh) {
           out.push({
             id: r.id,
@@ -739,7 +745,7 @@ export function makeActivities(deps: TurnDeps) {
       // recording was summarised three times because each run of the list re-derived a slightly
       // different summary and so had something to commit. `publish` cannot catch this — a changed
       // summary IS a change.
-      if ((await recap.unpublished([rec], v.brainDir, floorMs, v.journal)).length === 0) {
+      if ((deps.unpublished ? await deps.unpublished(input.agent, [rec], floorMs, v.journal) : await recap.unpublished([rec], v.brainDir, floorMs, v.journal)).length === 0) {
         console.log(`recap: skipping ${rec.title} — already published`);
         return;
       }
@@ -832,7 +838,9 @@ export function makeActivities(deps: TurnDeps) {
         route,
         summary.meeting || summary.highlights?.[0] || summary.summary,
       );
-      const published = await recap.publish(v.brainDir, rec, summary, text, v.pushUrl, v.journal, candidates, by, v.timezone, input.user);
+      const published = deps.publishToVault
+        ? (await deps.publishToVault(input.agent, { rec, recap: summary, transcript: text, journal: v.journal, candidates, by, timezone: v.timezone, owner: input.user })).published
+        : await recap.publish(v.brainDir, rec, summary, text, v.pushUrl, v.journal, candidates, by, v.timezone, input.user);
       console.log(
         `recap: ${rec.title} ${published ? "published" : "already present"} at ${where.page}` +
           (route ? ` (route ${route}${summary.route && summary.route !== route ? `, model said "${summary.route}"` : ""})` : "") +
@@ -1099,6 +1107,8 @@ async function oneTurn(deps: TurnDeps, input: TurnInput, sink?: CaptureSink): Pr
     const found = deps.agent(input.agent);
     if (!found) throw new Error(`worker: no agent "${input.agent}" in the roster`);
     const { conn, run } = found;
+    // v2: the vaults block of the note is asked of Cloud now, with this turn's token, and awaited where the note is joined, so it runs beside the rest of the turn's preparation.
+    const turnNote = deps.turnNote ? deps.turnNote(found.cfg) : undefined;
 
     // The turn's own answer: the one reply a channel like Teams streams (contracts.ts Connector.reply).
     // A tried turn posts nowhere: its reply keeps what it is given (CONVO-TRY-NOTHING-POSTED).
@@ -1380,7 +1390,9 @@ async function oneTurn(deps: TurnDeps, input: TurnInput, sink?: CaptureSink): Pr
     }
     const parts = [
       found.context ?? "",
-      brainTurn ? guidanceFor(provider, receipts, cloudTools, { search: webSearch, fetch: webFetch }, repo.notes) : "",
+      (await turnNote) ?? "",
+      // v1 gives it to a turn that has brains; a v2 worker has none and its turn has the same command (turnNote is the v2 worker's), so it is told the same.
+      brainTurn || deps.turnNote ? guidanceFor(provider, receipts, cloudTools, { search: webSearch, fetch: webFetch }, repo.notes) : "",
       input.afterInterruption
         ? "(your previous answer was interrupted by a new message; continue from what the user now says)"
         : "",
@@ -1677,7 +1689,7 @@ export function receiptsOf(skills: { name: string; version?: number; config?: Re
 }
 
 /** What the turn is told about `tonoman` (CLI-SMALL-CONTEXT), and how to use brains well. */
-function guidanceFor(
+export function guidanceFor(
   provider: "claude" | "codex",
   receipts?: { entities?: string[] },
   cloudTools: CloudTool[] = [],
@@ -1713,7 +1725,7 @@ function guidanceFor(
 function webNotes(web: { search: boolean; fetch: boolean }): string[] {
   const out: string[] = [];
   if (web.search) out.push("You can search the web and open public pages (your web search tool). Use it when asked about something that is not in the context vaults — a person's public profile, a company, a page someone links. Never say you cannot reach the web.");
-  if (web.fetch) out.push("When your web search cannot open a page (some sites refuse it — LinkedIn among them), open it with `tonoman web fetch --url <address>`: it reads the page from here, the way a browser does. If that is refused too, say so and ask the person for what you need.");
+  if (web.fetch) out.push("When your web search cannot open a page (some sites refuse it — LinkedIn among them), open it with `tonoman web fetch <address>` (or `--url <address>`; `--from N` goes on from where a long page was cut): it reads the page from here, the way a browser does. If that is refused too, say so and ask the person for what you need.");
   else if (web.search) out.push("Some sites (LinkedIn among them) refuse your web search; then say so and ask the person for what you need.");
   if (!web.search && !web.fetch) out.push("You have no web access. If asked to look something up online, say so.");
   return out;

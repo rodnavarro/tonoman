@@ -52,6 +52,15 @@ export function childEnv(base: NodeJS.ProcessEnv, extra: NodeJS.ProcessEnv = {})
   return { ...out, ...extra };
 }
 
+/** PURE: the environment of a job whose MCP servers are reached through the worker's local proxy (`src/v2/worker/mcppin.ts`, on 127.0.0.1). A worker that has an HTTP proxy in its
+ *  environment would make the harness send even that loopback call to the proxy, and the server would fail. `NO_PROXY` and `no_proxy` (both are read, by different programs) name the
+ *  loopback; what they held is kept, once each, in its order. */
+export function withLoopbackNoProxy(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const held = [env.NO_PROXY, env.no_proxy].flatMap((v) => (v ?? "").split(",")).map((x) => x.trim()).filter(Boolean);
+  const list = [...new Set([...held, "127.0.0.1", "localhost"])].join(",");
+  return { ...env, NO_PROXY: list, no_proxy: list };
+}
+
 const PROXY_NAMES = new Set(["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]);
 /** What a Bedrock run cannot do without — by name. Not everything called AWS_*: the worker may hold
  *  other AWS settings that are none of a turn's business. */
