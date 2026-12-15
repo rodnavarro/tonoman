@@ -33,6 +33,9 @@ export interface TurnRuntime {
    */
   runTurn(input: TurnInput, session: { key: string; resume: boolean; rec: EventRecorder }): Promise<{ usage?: TurnUsage } | void>;
   postNotice(input: NoticeInput): Promise<void>;
+  /** A sign-in from the Hub's page (second-brain#626): start the agent's (or one person's) login and give the address; then give it the code. The runtime that has no gate has neither. */
+  signInStart?(agent: string, user?: string): Promise<{ ok: true; url: string } | { ok: false; reason: string }>;
+  signInFinish?(agent: string, user: string | undefined, speaker: string, code: string): Promise<{ ok: true } | { ok: false; reason: string }>;
   /** Builds the runtime if it is not built, or again if the roster changed. */
   refresh?(): Promise<void>;
 }

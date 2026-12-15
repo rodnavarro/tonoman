@@ -46,6 +46,14 @@ export function makeHandler(deps: JobDeps, turns?: TurnRuntime & SkillRuntime, v
         return { state: ctx.signal.aborted ? "cancelled" : "failed", error: `harness_error: ${(e as Error).message}` };
       }
     }
+    // A sign-in from the Hub's page (second-brain#626). The answer is the result; a refusal is a result too, with its reason in words (never a failed item the person cannot read).
+    if ((item.kind === "auth_start" || item.kind === "auth_code") && turns) {
+      const p = item.payload as { agent?: string; user?: string; speaker?: string; code?: string };
+      if (!p.agent) return { state: "failed", error: "harness_error: no agent in the sign-in" };
+      if (item.kind === "auth_start") return { state: "done", result: turns.signInStart ? await turns.signInStart(p.agent, p.user || undefined) : { ok: false, reason: "this runtime cannot sign an agent in" } };
+      if (!p.code) return { state: "done", result: { ok: false, reason: "no code was given" } };
+      return { state: "done", result: turns.signInFinish ? await turns.signInFinish(p.agent, p.user || undefined, p.speaker || p.user || "hub", p.code) : { ok: false, reason: "this runtime cannot sign an agent in" } };
+    }
     if (item.kind !== "job") return { state: "failed", error: `this worker cannot run work of kind "${item.kind}"` };
     // The trace goes to runtime-api while the run goes on. A trace that fails to arrive never fails the run.
     const rec = new EventRecorder(ctx.postEvents, 500);

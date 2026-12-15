@@ -59,6 +59,7 @@ export type { RosterRow } from "./rosterrow";
 import { CLOUD_CHANNELS, canTakeTurns, rosterTag, type RosterRow } from "./rosterrow";
 import { withTurnMcpRequest } from "./turnmcp";
 import { needsLogin } from "./inferenceroute";
+import { finishSignIn, startSignIn } from "../../worker/authgate";
 import { createSessionBook } from "./sessionbook";
 
 /**
@@ -130,6 +131,8 @@ interface Built {
   tag: string;
   wired: ReturnType<typeof wire>;
   admitDeps: Awaited<ReturnType<typeof buildTurnDeps>>["admitDeps"];
+  /** The sign-in operations of the agents (the gate's), for a sign-in from the Hub's page. */
+  authDeps: Awaited<ReturnType<typeof buildTurnDeps>>["authDeps"];
   activities: ReturnType<typeof makeActivities>;
   /** The Cloud rows that can take turns but were left out because a token ref could not be read. The refresh reads their refs again (a mounted secret may appear after the start). */
   skipped: RosterRow[];
@@ -286,7 +289,7 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     }
     log(`roster ${roster.version}: ${wired.size} agent(s) can take turns`);
     const skipped = roster.agents.filter((row) => (row.source ?? "file") === "cloud" && canTakeTurns(row) && tokens.has(row.id) && tokensMissing(row, tokens.get(row.id)!));
-    return { version: roster.version, tag: rosterTag(roster.agents), skipped, wired, admitDeps: b.admitDeps, activities: makeActivities(deps as typeof b.deps), plane };
+    return { version: roster.version, tag: rosterTag(roster.agents), skipped, wired, admitDeps: b.admitDeps, authDeps: b.authDeps, activities: makeActivities(deps as typeof b.deps), plane };
   };
 
   /** The runtime of the current roster. It is built again when the roster version changes. */
@@ -338,6 +341,15 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     },
     async postNotice(input) {
       return (await current()).activities.postNotice(input);
+    },
+    /** A sign-in from the Hub's page (second-brain#626): the gate's own calls, with no channel. */
+    async signInStart(agent: string, user?: string) {
+      const b = await current();
+      return b.wired.get(agent) ? startSignIn(b.authDeps, agent, user) : ({ ok: false, reason: "this agent is not in the roster" } as const);
+    },
+    async signInFinish(agent: string, user: string | undefined, speaker: string, code: string) {
+      const b = await current();
+      return b.wired.get(agent) ? finishSignIn(b.authDeps, agent, user, speaker, code) : ({ ok: false, reason: "this agent is not in the roster" } as const);
     },
     /** Builds the runtime when it has not been built, or when the roster changed. Fills the schedule rows. */
     async refresh() {

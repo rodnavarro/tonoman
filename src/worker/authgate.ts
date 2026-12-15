@@ -426,3 +426,42 @@ function safeParse(s?: string): Record<string, unknown> {
     return {};
   }
 }
+
+// --- a sign-in from the Hub's page (second-brain#626) -------------------------------------------------------------------
+// The same two calls as the gate and `!connect claude`, with no channel: the Hub page gets the URL, the person signs in at the provider, and the code comes back
+// through the Hub page, not through a chat. The code is used once and is never in a reply, a log or an event.
+
+export type SignInStart = { ok: true; url: string } | { ok: false; reason: string };
+export type SignInFinish = { ok: true } | { ok: false; reason: string };
+
+/** Start the harness login of an agent (or of one person of it) and give the address to open. Never throws. A device-code login (codex) is not offered here: its code is for
+ *  the person to enter at the provider, which this page has no place for. */
+export async function startSignIn(deps: AuthGateDeps, agent: string, user?: string): Promise<SignInStart> {
+  const ops = deps.ops(agent, user);
+  if (!ops) return { ok: false, reason: "this agent cannot sign in from here" };
+  try {
+    const started = await ops.startHeadless();
+    if (started.code) return { ok: false, reason: "this agent signs in with a device code, which the Hub page does not offer yet" };
+    return { ok: true, url: started.url };
+  } catch (e) {
+    return { ok: false, reason: `starting the sign-in failed: ${String((e as Error)?.message ?? e).replace(/\s+/g, " ").slice(0, 160)}` };
+  }
+}
+
+/** Give the code to the login that `startSignIn` began, and record the outcome as the gate does (the registry's `auth_state`, the person registered). The reason on a failure is the
+ *  harness's own words with the code taken out of them. Never throws. */
+export async function finishSignIn(deps: AuthGateDeps, agent: string, owner: string | undefined, speaker: string, code: string): Promise<SignInFinish> {
+  const ops = deps.ops(agent, owner);
+  if (!ops) return { ok: false, reason: "this agent cannot sign in from here" };
+  const provider = deps.provider?.(agent) ?? "claude";
+  const clean = code.trim();
+  const say = (s: string): string => (clean ? s.split(clean).join("[code]") : s).replace(/\s+/g, " ").slice(0, 200);
+  try {
+    const r = await ops.submitCode(clean);
+    if (r.ok) await deps.onLogin?.(agent, speaker, provider).catch(() => {});
+    await deps.setAuthState(agent, r.ok ? "ok" : "error", owner, provider).catch(() => {});
+    return r.ok ? { ok: true } : { ok: false, reason: say(String(r.status || r.loginTail || "the code did not complete the sign-in")) };
+  } catch (e) {
+    return { ok: false, reason: say(`the code could not be submitted: ${String((e as Error)?.message ?? e)}`) };
+  }
+}
