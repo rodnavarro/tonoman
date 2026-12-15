@@ -132,6 +132,15 @@ worker:
   # resume each other's turns: an existing ReadWriteMany claim.
   homes:
     existingClaim: ""
+  # The agents' Claude logins (CLAUDE_CONFIG_ROOT) on a volume of their own, so a worker restart or a node move does not sign an agent out.
+  # The rest of the home stays as `homes` says. Claude Code keeps an agent's session files in its config folder too, so those stay with the
+  # login. On: the chart makes one ReadWriteOnce claim per pool worker, the worker runs as one replica, and it is replaced with Recreate
+  # (a ReadWriteOnce volume is attached to one node at a time). An EBS volume ties the worker to that volume's zone. Encrypt it: a storage
+  # class that encrypts, or an account with EBS encryption by default.
+  claudeLogins:
+    persist: false
+    size: 1Gi
+    storageClassName: ""
 
 # The runtime's own secrets: the gateway secret (TONOMAN_GATEWAY_SECRET), one worker token per
 # pool (TONOMAN_POOL_<POOL>_WORKER_TOKEN, the pool name in capitals, "-" as "_"), and with cloud.url

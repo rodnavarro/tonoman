@@ -237,3 +237,41 @@ describe.skipIf(!hasHelm)("runtime chart: the MCP servers of agents' turns", () 
     expect(render(one)).not.toContain('"only"');
   });
 });
+
+describe.skipIf(!hasHelm)("runtime chart: the Claude logins on a volume of their own (second-brain#628)", () => {
+  const docs = (out: string) => out.split(/^---$/m);
+  const worker = (out: string) => docs(out).find((d) => /kind: Deployment/.test(d) && /component: worker/.test(d)) ?? "";
+  const on = ["--set", "image.tag=t", "--set", "worker.claudeLogins.persist=true", "--set", "worker.claudeLogins.storageClassName=gp2"];
+
+  it("is off by default: no claim, no CLAUDE_CONFIG_ROOT, the default rolling update", () => {
+    const out = render(["--set", "image.tag=t"]);
+    expect(out).not.toContain("PersistentVolumeClaim");
+    expect(out).not.toContain("CLAUDE_CONFIG_ROOT");
+    expect(worker(out)).not.toContain("Recreate");
+  });
+
+  it("on: one ReadWriteOnce claim per pool worker, of the size and class given, mounted outside HOME as CLAUDE_CONFIG_ROOT; HOME stays as it was", () => {
+    const out = render([...on, "--set", "worker.claudeLogins.size=1Gi"]);
+    const pvc = docs(out).find((d) => /kind: PersistentVolumeClaim/.test(d)) ?? "";
+    expect(pvc).toMatch(/^  name: \S+-worker-default-claude-logins$/m);
+    expect(pvc).toContain("accessModes: [ReadWriteOnce]");
+    expect(pvc).toContain('storage: "1Gi"');
+    expect(pvc).toContain('storageClassName: "gp2"');
+    const w = worker(out);
+    expect(w).toContain("- { name: CLAUDE_CONFIG_ROOT, value: /var/lib/tonoman/claude-logins }");
+    expect(w).toContain("- { name: claude-logins, mountPath: /var/lib/tonoman/claude-logins }");
+    expect(w).toMatch(/- name: claude-logins\n\s+persistentVolumeClaim: \{ claimName: \S+-worker-default-claude-logins \}/);
+    expect(w).toContain("- { name: HOME, value: /home/tonoman }");
+    expect(w).toMatch(/- name: homes\n\s+emptyDir: \{\}/);
+  });
+
+  it("on, or a claimed home: the worker is replaced with Recreate (a ReadWriteOnce volume is attached to one node)", () => {
+    expect(worker(render(on))).toContain("strategy: { type: Recreate }");
+    expect(worker(render(["--set", "image.tag=t", "--set", "worker.homes.existingClaim=homes"]))).toContain("strategy: { type: Recreate }");
+  });
+
+  it("refuses more than one worker replica on such a claim", () => {
+    expect(() => render([...on, "--set", "pools[0].replicas=2"])).toThrow(/runs as one replica/);
+    expect(() => render([...on, "--set", "worker.replicas=2"])).toThrow(/runs as one replica/);
+  });
+});
