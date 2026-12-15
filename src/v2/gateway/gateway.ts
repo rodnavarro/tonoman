@@ -30,6 +30,15 @@ export const TOKEN_HEADER = "x-tonoman-gateway-token";
 /** The largest request body the gateway forwards. A turn's prompt with its whole context fits well. */
 const MAX_BODY = 20 * 1024 * 1024;
 
+/** Where ONE work item's calls go, when its agent has its own inference route (Cloud's "Thinks with", second-brain#613). Never a value that is logged.
+ *  `bedrock`: the route's region, with the route's keys or (none) the runtime's own AWS role. `anthropic`: the agent's own API key. `endpoint`: an https URL of
+ *  an Anthropic-compatible gateway, with an optional key. `refused`: the route cannot run (a key is not set), said in words. */
+export type GatewayRoute =
+  | { kind: "bedrock"; region: string; credentials?: { accessKeyId: string; secretAccessKey: string } }
+  | { kind: "anthropic"; apiKey: string }
+  | { kind: "endpoint"; url: string; key?: string }
+  | { kind: "refused"; why: string };
+
 export interface GatewayOptions {
   /** The secret that signs gateway tokens. Every runtime-api replica has the same one. */
   secret: string;
@@ -58,6 +67,8 @@ export interface GatewayOptions {
   budgetStatus?: number;
   /** The agent and the person a work item is for. Asked when a call is recorded. */
   whoOf?: (workId: string) => Promise<{ agent?: string; user?: string }>;
+  /** The route of a work item's agent, when it has one of its own. Without it, or with nothing back, the pool's own Bedrock and Anthropic settings are used. */
+  routeOf?: (workId: string) => Promise<GatewayRoute | undefined>;
   /** OpenAI-compatible model servers (whisper, Ollama), served at `/v1/llm/openai/<name>/...` (see openai.ts). */
   openai?: OpenAiOptions;
   fetchImpl?: typeof fetch;
@@ -176,26 +187,37 @@ export function createGateway(o: GatewayOptions): (req: IncomingMessage, res: Se
         return true;
       }
     }
+    // The agent's own route (Cloud's inference route), if it has one: it decides the upstream and the credential of this work item's calls.
+    const route = o.routeOf ? await o.routeOf(workId).catch(() => undefined) : undefined;
+    if (route?.kind === "refused") return answer(res, 424, "route_not_ready", route.why), true;
+    if (route && (isBedrock ? route.kind !== "bedrock" : route.kind === "bedrock")) return answer(res, 403, "route_mismatch", "This agent's route does not go this way."), true;
     let tapMode: TapMode = "json";
     let upstream: Response;
     if (isBedrock) {
-      if (!o.bedrock || !signer) return answer(res, 404, "not_configured", "Bedrock is not configured."), true;
+      const own = route?.kind === "bedrock" ? route : undefined;
+      const bedrockSigner = own
+        ? o.bedrock || own.credentials
+          ? new SignatureV4({ service: "bedrock", region: own.region, credentials: own.credentials ? async () => own.credentials! : o.bedrock!.credentials, sha256: Sha256 })
+          : undefined
+        : signer;
+      if ((!o.bedrock && !own) || !bedrockSigner) return answer(res, 404, "not_configured", "Bedrock is not configured."), true;
       const found = bedrockModelOf(url.pathname.slice(BEDROCK_PREFIX.length));
       if (!found) return answer(res, 404, "not_found", "Not a Bedrock runtime path."), true;
       const { model, path } = found;
       if (MODEL_NAME.test(model)) rec.model = model;
       rec.path = "/" + path.split("/").pop();
       tapMode = path.endsWith("-stream") ? "eventstream" : "json";
-      if (o.bedrock.allowModels?.length && !o.bedrock.allowModels.includes(model)) {
+      // The operator's allow-list is for the pool's own credential. An agent that brings its own keys chose its own model.
+      if (!(own?.credentials) && o.bedrock?.allowModels?.length && !o.bedrock.allowModels.includes(model)) {
         return answer(res, 403, "model_not_allowed", `The model ${model} is not allowed here.`), true;
       }
-      const endpoint = new URL(o.bedrock.endpoint ?? `https://bedrock-runtime.${o.bedrock.region}.amazonaws.com`);
+      const endpoint = new URL(o.bedrock?.endpoint ?? `https://bedrock-runtime.${own?.region ?? o.bedrock!.region}.amazonaws.com`);
       const headers: Record<string, string> = {
         host: endpoint.host,
         "content-type": String(req.headers["content-type"] ?? "application/json"),
         accept: String(req.headers["accept"] ?? "application/json"),
       };
-      const signed = await signer.sign({
+      const signed = await bedrockSigner.sign({
         method: "POST",
         protocol: endpoint.protocol,
         hostname: endpoint.hostname,
@@ -206,11 +228,12 @@ export function createGateway(o: GatewayOptions): (req: IncomingMessage, res: Se
       });
       upstream = await doFetch(new URL(path, endpoint), { method: "POST", headers: signed.headers as Record<string, string>, body });
     } else {
-      if (!o.anthropic) return answer(res, 404, "not_configured", "The Anthropic API is not configured."), true;
-      const endpoint = o.anthropic.endpoint ?? "https://api.anthropic.com";
+      if (!o.anthropic && !route) return answer(res, 404, "not_configured", "The Anthropic API is not configured."), true;
+      // The agent's own key or endpoint, or else the pool's. A key never goes into a log, a record or an event.
+      const endpoint = route?.kind === "endpoint" ? route.url.replace(/\/+$/, "").replace(/\/v1$/, "") : (o.anthropic?.endpoint ?? "https://api.anthropic.com");
       const headers: Record<string, string> = {
         "content-type": String(req.headers["content-type"] ?? "application/json"),
-        "x-api-key": o.anthropic.apiKey,
+        ...(route?.kind === "endpoint" ? (route.key ? { "x-api-key": route.key, authorization: `Bearer ${route.key}` } : {}) : { "x-api-key": route?.kind === "anthropic" ? route.apiKey : o.anthropic!.apiKey }),
       };
       for (const h of ["anthropic-version", "anthropic-beta", "accept"]) {
         const v = req.headers[h];

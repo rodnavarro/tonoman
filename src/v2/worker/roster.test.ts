@@ -178,3 +178,29 @@ describe("voiceNeedsVault: when the voice flow is left out up front", () => {
     expect(voiceNeedsVault(true, { write: 0 }, true)).toBe(false);
   });
 });
+
+describe("INFERENCE-ROUTE: the login gate is per agent", () => {
+  const withRoute = (route: Record<string, unknown>, mode: "shared" | "per_user" = "per_user", authState = "unconfigured") => ({
+    ...cloudRow,
+    config: { ...cloudRow.config, inferenceMode: mode, authState, ...route },
+  });
+  const first = (rows: ReturnType<typeof withRoute>[], o: { servesLogins?: boolean } = {}) => (configFromRoster(rows as never, { ...o, log: () => {} }) as unknown as { agents: Record<string, unknown>[] }).agents[0]!;
+
+  it("an agent on the seat, or with no route, keeps the registry's login mode and state (the gate stays)", () => {
+    for (const route of [{}, { inferenceRoute: "seat" }, { inferenceRoute: "carrier-pigeon" }]) {
+      expect(first([withRoute(route)])).toMatchObject({ inference_mode: "per_user", auth_state: "unconfigured" });
+    }
+  });
+  it("an agent on Bedrock, an API key or an endpoint is asked for no login, whoever speaks", () => {
+    for (const r of ["bedrock", "anthropic_key", "endpoint"]) {
+      expect(first([withRoute({ inferenceRoute: r })]), r).toMatchObject({ inference_mode: "shared", auth_state: "ok", inference_route: r });
+    }
+  });
+  it("the route, its settings, its key refs and the Hub address reach the agent's config; no value does", () => {
+    const a = first([withRoute({ inferenceRoute: "bedrock", inferenceSettings: { region: "us-east-1" }, inferenceSecretRefs: { "aws-access-key-id": "inference-aws-access-key-id-A" }, hubUrl: "https://hub.example/t/agents/A" })]) as Record<string, unknown>;
+    expect(a).toMatchObject({ inference_route: "bedrock", inference_settings: { region: "us-east-1" }, inference_secret_refs: { "aws-access-key-id": "inference-aws-access-key-id-A" }, hub_url: "https://hub.example/t/agents/A" });
+  });
+  it("the pool-wide switch still makes a seat agent ask nothing, as before", () => {
+    expect(first([withRoute({})], { servesLogins: true })).toMatchObject({ inference_mode: "shared", auth_state: "ok" });
+  });
+});

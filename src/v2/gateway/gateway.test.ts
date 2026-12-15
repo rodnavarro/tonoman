@@ -124,3 +124,85 @@ it("leaves other paths to the rest of the API", async () => {
   const gw = await gateway({});
   expect((await fetch(`${gw}/v1/jobs`, { method: "POST" })).status).toBe(404);
 });
+
+describe("an agent's own route (Cloud's inference route, second-brain#613)", () => {
+  const post = (gw: string, prefix: "bedrock" | "anthropic", path: string, work = "work-r") =>
+    fetch(`${gw}/v1/llm/${prefix}${path}`, { method: "POST", headers: { [TOKEN_HEADER]: issueToken(SECRET, work), "content-type": "application/json" }, body: JSON.stringify({ model: "m", messages: [] }) });
+
+  it("with no route the pool's own settings are used, as before", async () => {
+    const up = await upstream();
+    const gw = await gateway({ anthropic: { apiKey: "pool-key", endpoint: up.url }, routeOf: async () => undefined });
+    expect((await post(gw, "anthropic", "/v1/messages")).status).toBe(200);
+    expect(up.seen[0].headers["x-api-key"]).toBe("pool-key");
+  });
+
+  it("an Anthropic API key route sends the agent's key, not the pool's, and needs no pool key at all", async () => {
+    const up = await upstream();
+    const gw = await gateway({ anthropic: { apiKey: "pool-key", endpoint: up.url }, routeOf: async () => ({ kind: "anthropic", apiKey: "agent-key" }) });
+    expect((await post(gw, "anthropic", "/v1/messages")).status).toBe(200);
+    expect(up.seen[0].headers["x-api-key"]).toBe("agent-key");
+    expect(up.seen[0].path).toBe("/v1/messages");
+    const bare = await gateway({ routeOf: async () => ({ kind: "anthropic", apiKey: "agent-key" }) });
+    // no pool Anthropic settings: the call is let through to the route (here to the real host, which is not reached from a test): it is not a "not configured"
+    const r = await fetch(`${bare}/v1/llm/anthropic/v1/messages`, { method: "POST", headers: { [TOKEN_HEADER]: issueToken(SECRET, "w"), "content-type": "application/json" }, body: "{}", signal: AbortSignal.timeout(50) }).catch(() => null);
+    expect(r === null || r.status !== 404).toBe(true);
+  });
+
+  it("an endpoint route goes to the agent's URL with its key (and a trailing /v1 on the URL is not doubled)", async () => {
+    const up = await upstream();
+    for (const url of [up.url, `${up.url}/`, `${up.url}/v1`]) {
+      up.seen.length = 0;
+      const gw = await gateway({ routeOf: async () => ({ kind: "endpoint", url, key: "ep-key" }) });
+      expect((await post(gw, "anthropic", "/v1/messages")).status).toBe(200);
+      expect(up.seen[0].path).toBe("/v1/messages");
+      expect(up.seen[0].headers.authorization).toBe("Bearer ep-key");
+      expect(up.seen[0].headers["x-api-key"]).toBe("ep-key");
+    }
+    const open = await gateway({ routeOf: async () => ({ kind: "endpoint", url: up.url }) });
+    up.seen.length = 0;
+    expect((await post(open, "anthropic", "/v1/messages")).status).toBe(200);
+    expect(up.seen[0].headers.authorization).toBeUndefined();
+    expect(up.seen[0].headers["x-api-key"]).toBeUndefined();
+  });
+
+  it("a Bedrock route signs with the route's region, and with its keys when it has them, else with the runtime's role", async () => {
+    const up = await upstream();
+    const gw = await gateway({
+      bedrock: { region: "us-east-2", credentials: creds, endpoint: up.url },
+      routeOf: async (w) => (w === "own" ? { kind: "bedrock", region: "eu-west-1", credentials: { accessKeyId: "AKIAAGENT", secretAccessKey: "agent-secret" } } : { kind: "bedrock", region: "eu-west-1" }),
+    });
+    expect((await post(gw, "bedrock", PATH, "own")).status).toBe(200);
+    expect(String(up.seen[0].headers.authorization)).toMatch(/Credential=AKIAAGENT\/\d{8}\/eu-west-1\/bedrock\//);
+    expect((await post(gw, "bedrock", PATH, "role")).status).toBe(200);
+    expect(String(up.seen[1].headers.authorization)).toMatch(/Credential=AKIDEXAMPLE\/\d{8}\/eu-west-1\/bedrock\//);
+    expect(JSON.stringify(up.seen)).not.toContain("agent-secret");
+  });
+
+  it("the pool's model allow-list is for the pool's own credential: an agent with its own keys chose its own model", async () => {
+    const up = await upstream();
+    const withRoleOnly = await gateway({ bedrock: { region: "us-east-2", credentials: creds, endpoint: up.url, allowModels: ["other-model"] }, routeOf: async () => ({ kind: "bedrock", region: "us-east-2" }) });
+    expect((await post(withRoleOnly, "bedrock", PATH)).status).toBe(403);
+    const ownKeys = await gateway({ bedrock: { region: "us-east-2", credentials: creds, endpoint: up.url, allowModels: ["other-model"] }, routeOf: async () => ({ kind: "bedrock", region: "us-east-2", credentials: { accessKeyId: "AKIAAGENT", secretAccessKey: "s" } }) });
+    expect((await post(ownKeys, "bedrock", PATH)).status).toBe(200);
+  });
+
+  it("a route that cannot run is told in words (424), and a call down the wrong way for the route is refused (403); nothing goes upstream", async () => {
+    const up = await upstream();
+    const refused = await gateway({ anthropic: { apiKey: "pool-key", endpoint: up.url }, routeOf: async () => ({ kind: "refused", why: "its Anthropic API key is not set" }) });
+    const r = await post(refused, "anthropic", "/v1/messages");
+    expect(r.status).toBe(424);
+    expect(await r.text()).toContain("its Anthropic API key is not set");
+    const wrongWay = await gateway({ bedrock: { region: "us-east-2", credentials: creds, endpoint: up.url }, anthropic: { apiKey: "pool-key", endpoint: up.url }, routeOf: async () => ({ kind: "anthropic", apiKey: "k" }) });
+    expect((await post(wrongWay, "bedrock", PATH)).status).toBe(403);
+    const other = await gateway({ bedrock: { region: "us-east-2", credentials: creds, endpoint: up.url }, anthropic: { apiKey: "pool-key", endpoint: up.url }, routeOf: async () => ({ kind: "bedrock", region: "us-east-2" }) });
+    expect((await post(other, "anthropic", "/v1/messages")).status).toBe(403);
+    expect(up.seen).toHaveLength(0);
+  });
+
+  it("a failure to find the route is not a failure of the call: the pool's own settings are used", async () => {
+    const up = await upstream();
+    const gw = await gateway({ anthropic: { apiKey: "pool-key", endpoint: up.url }, routeOf: async () => { throw new Error("db down"); } });
+    expect((await post(gw, "anthropic", "/v1/messages")).status).toBe(200);
+    expect(up.seen[0].headers["x-api-key"]).toBe("pool-key");
+  });
+});

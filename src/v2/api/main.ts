@@ -12,6 +12,7 @@ import { parseKeys, parseUpstreams } from "../gateway/openai";
 import { parsePrices } from "../gateway/prices";
 import { makeBudgetGuard, parseAgentBudgets, parseBudget, withAgentBudgets } from "../gateway/budget";
 import { budgetOfAgent, purgeOldCalls, recordCalls, spentSince, whoOfWork } from "../gateway/calls";
+import { routeOfWork } from "../gateway/route";
 import { createApi } from "./server";
 import { VaultIndex } from "../cloud/vaultindex";
 import { parseAllowedHosts } from "../mcpservers";
@@ -57,6 +58,9 @@ export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void
   const secret = env.TONOMAN_GATEWAY_SECRET;
   const wantsGateway = !!(env.TONOMAN_BEDROCK_REGION || env.TONOMAN_ANTHROPIC_API_KEY || env.TONOMAN_OPENAI_UPSTREAMS);
   if (wantsGateway && !secret) throw new Error("TONOMAN_GATEWAY_SECRET is not set, and the inference gateway is on");
+  // The `registry:` refs of the channel tokens of Cloud agents (a Slack app made in the Hub): the values come from Cloud and ride with the roster.
+  const registryRefs = env.TONOMAN_CLOUD_URL ? new RegistryRefs(db, { sealKey: env.TONOMAN_SEAL_KEY, cloudUrl: env.TONOMAN_CLOUD_URL, log: (l) => process.stderr.write(`${l}
+`) }) : undefined;
   let gateway;
   if (secret && wantsGateway) {
     const bedrock = env.TONOMAN_BEDROCK_REGION
@@ -85,12 +89,10 @@ export async function runApi(env: NodeJS.ProcessEnv = process.env): Promise<void
     const guard = makeBudgetGuard({ budgetOf: withAgentBudgets(budgetOfAgent(db), agentBudgets), spent: spentSince(db), defaultBudget });
     const budgetStatus = env.TONOMAN_BUDGET_STATUS ? Number(env.TONOMAN_BUDGET_STATUS) : undefined;
     if (budgetStatus !== undefined && !(Number.isInteger(budgetStatus) && budgetStatus >= 400 && budgetStatus <= 599)) throw new Error("TONOMAN_BUDGET_STATUS must be an HTTP status from 400 to 599");
-    gateway = createGateway({ secret, bedrock, anthropic, openai, record: recordCalls(db), whoOf: whoOfWork(db), guard, budgetStatus, prices: parsePrices(env.TONOMAN_PRICES), log: (l) => process.stderr.write(`${l}\n`) });
+    gateway = createGateway({ secret, bedrock, anthropic, openai, record: recordCalls(db), whoOf: whoOfWork(db), routeOf: routeOfWork(db, registryRefs), guard, budgetStatus, prices: parsePrices(env.TONOMAN_PRICES), log: (l) => process.stderr.write(`${l}\n`) });
   }
 
-  // The `registry:` refs of the channel tokens of Cloud agents (a Slack app made in the Hub): the values come from Cloud and ride with the roster.
-  const registryRefs = env.TONOMAN_CLOUD_URL ? new RegistryRefs(db, { sealKey: env.TONOMAN_SEAL_KEY, cloudUrl: env.TONOMAN_CLOUD_URL, log: (l) => process.stderr.write(`${l}
-`) }) : undefined;
+
   // Turn tokens: with a turn key and Cloud's address, a turn and a skill run carry a token for Cloud's API. The key and Cloud's pool id come from the enrolment answer (cloud/turnkeys.ts);
   // `TONOMAN_TURN_KEY` serves a pool with no stored key (a local stack, or one enrolled before the key was stored).
   const turnKey = env.TONOMAN_TURN_KEY || undefined;

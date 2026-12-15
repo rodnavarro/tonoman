@@ -4,13 +4,14 @@
 // result. The turn code is the same code v1 runs under Temporal. Here the cancel signal and the
 // heartbeat come from the worker's loop. A message that `admit` stops ends the item `done` with no turn.
 import type { Envelope, TurnUsage } from "../../core/contracts";
-import { budgetNotice, failureReason, isNotLoggedInError, notLoggedInNotice, RESTART_NOTE } from "../../turnfailure";
+import { budgetNotice, failureReason, isNotLoggedInError, notSignedInSentence, RESTART_NOTE } from "../../turnfailure";
 import { runInTurn, type TurnContext } from "../../worker/turncontext";
 import type { Admission } from "../../worker/admit";
 import type { NoticeInput, TurnInput } from "../../worker/activities";
 import { withHarnessEnv } from "../../harness/turnharnessenv";
 import type { WorkItem, WorkResult } from "./client";
 import { harnessEnvFor, turnTokenEnv, type Inference } from "./harnessenv";
+import { inferenceFamily, routeProblemNotice } from "./inferenceroute";
 import { channelConversation } from "../channels/keys";
 import { EventRecorder, toRunUsage } from "./events";
 import type { HandlerContext } from "./loop";
@@ -54,6 +55,12 @@ interface TurnPayload {
   afterInterruption?: boolean;
   /** Set by runtime-api when its gateway is on: this work item's token, and the model the gateway forwards. */
   gatewayToken?: string;
+  /** How this agent thinks, when it has a route of its own (Cloud's inference route; set by runtime-api in this claim): `bedrock`, `anthropic_key` or `endpoint`. Absent on the seat.
+   *  `routeProblem` says why the route cannot run yet. Never a key. */
+  route?: string;
+  routeProblem?: string;
+  /** The address of the Hub page that signs this agent in to Claude (second-brain#626), when Cloud serves one: a not-signed-in reply ends with it. */
+  signInUrl?: string;
   /** The token of this one turn for Cloud's API, and Cloud's address (runtime-api makes them; see turntoken.ts). */
   turnToken?: string;
   cloudApiUrl?: string;
@@ -124,9 +131,11 @@ async function turnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext, re
   // Through the gateway the harness is given this item's token (and the model the gateway forwards). It goes into the
   // harness environment of this turn only, by the same function the jobs use, and it is never logged.
   let harnessEnv: Record<string, string> | undefined;
-  if (how && how.inference !== "subscription") {
+  // An agent with a route of its own (Bedrock, an API key, an endpoint) goes through the gateway whatever its pool's inference is: the gateway picks the upstream and the key.
+  const inference = how ? inferenceFamily(p.route, how.inference) : undefined;
+  if (how && inference && inference !== "subscription") {
     if (!p.gatewayToken) return { state: "failed", error: "harness_error: the work item has no gateway token" };
-    harnessEnv = harnessEnvFor({ inference: how.inference, apiUrl: how.apiUrl, gatewayToken: p.gatewayToken, model: p.model });
+    harnessEnv = harnessEnvFor({ inference, apiUrl: how.apiUrl, gatewayToken: p.gatewayToken, model: p.model });
   }
   // The token for Cloud's API goes in whatever the inference is, as an environment variable of this turn's harness only (never an argument).
   const tokenEnv = turnTokenEnv(p);
@@ -138,6 +147,11 @@ async function turnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext, re
   // The gates may answer in the channel, and the Hub connector posts to the work item: they run in the turn's context too.
   const turnCtx = contextFor(signal, item.id, rec);
   if (p.channelRef) await rt.adopt?.(p.agent, p.conversation, p.channelRef);
+  // A route that cannot run yet (a key is not set) is told in words, in the channel, and no turn is started.
+  if (p.routeProblem) {
+    await runInTurn(turnCtx, () => rt.postNotice({ agent: p.agent, conversation: p.conversation, channel: p.channel, text: routeProblemNotice(p.routeProblem!) })).catch(() => {});
+    return { state: "failed", error: `route_not_ready: ${p.routeProblem}` };
+  }
   // The policy gate asks Cloud with this turn's token (#401). Without a token and an address (a runtime with no Cloud), it has no one to ask.
   const cloud = p.turnToken && p.cloudApiUrl ? { apiUrl: p.cloudApiUrl, token: p.turnToken } : undefined;
   const admission = await runInTurn(turnCtx, () => rt.admit(p.agent, env, cloud));
@@ -187,7 +201,7 @@ async function turnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext, re
         agent: p.agent,
         conversation: p.conversation,
         channel: p.channel,
-        text: budget ?? (authFailure ? notLoggedInNotice() : `⚠️ I hit an error and couldn't finish that — ${why.slice(0, 200)}`),
+        text: budget ?? (authFailure ? notSignedInSentence({ link: p.signInUrl }) : `⚠️ I hit an error and couldn't finish that — ${why.slice(0, 200)}`),
         authFailure: authFailure ? { user: p.user ?? undefined, reason: why } : undefined,
       }),
     ).catch(() => {});

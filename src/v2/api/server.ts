@@ -5,6 +5,7 @@ import * as http from "node:http";
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { issueToken } from "../gateway/gateway";
+import { turnRouteOf } from "../gateway/route";
 import { unseal } from "../cloud/seal";
 import { indexFromResult, MAX_REFRESH_ROUNDS, type IndexBody } from "../cloud/vaultindex";
 import { mintTurnToken, TURN_TIMEOUT_SECONDS, TURN_TOKEN_GRACE_SECONDS } from "../turntoken";
@@ -186,6 +187,12 @@ export function createApi(opts: ApiOptions): http.Server {
           }
           // The operator's MCP servers of this agent's turns: in this claim only, like a job's (never the work row, never a log).
           payload = withTurnMcp(w.kind, payload, opts.turnMcpServers, opts.mcpAllowedHosts);
+          // How this agent thinks (Cloud's inference route): the worker picks the gateway family and the model from it. Never a key: the gateway reads those.
+          if (w.kind === "turn") {
+            const r = await turnRouteOf(db, w.id);
+            if (r.route) payload = { ...(payload as object), route: r.route, ...(r.model ? { model: r.model } : {}), ...(r.routeProblem ? { routeProblem: r.routeProblem } : {}) };
+            if (r.signInUrl) payload = { ...(payload as object), signInUrl: r.signInUrl };
+          }
           // A turn or a skill run shows Cloud's API a token for this one work item, this agent and this person (turntoken.ts). Nothing is stored for it.
           const stored = await opts.turnKeys?.of(poolId);
           const signKey = stored?.key ?? opts.turnKey; // the key of the enrolment wins: a stale environment key cannot break a re-enrolled runtime

@@ -60,6 +60,15 @@ export interface RegistryAgent {
   /** WHICH provider answers a turn: `claude` (a Claude subscription) or `codex` (a ChatGPT one).
    *  Separate from `inferenceMode`, which is about WHOSE login, not whose model. Absent = claude. */
   inferenceProvider?: string | null;
+  /** HOW a turn reaches a model (Cloud's inference route): `seat` (a Claude login, today's behaviour), `bedrock`, `anthropic_key` or `endpoint`.
+   *  Absent = seat, so a roster that has never heard of this field is unchanged. The other three need no login. */
+  inferenceRoute?: string | null;
+  /** The route's plain settings: `region` for bedrock, `url` for an endpoint. Never a key. */
+  inferenceSettings?: Record<string, string> | null;
+  /** The registry refs of the route's keys that are set, by kind (`api-key`, `aws-access-key-id`, `aws-secret-access-key`, `key`). Refs, never values. */
+  inferenceSecretRefs?: Record<string, string> | null;
+  /** The address of the agent's page in the Hub: where a person who is not signed in to Claude goes to sign in. Absent on an older Cloud. */
+  hubUrl?: string | null;
   credentialSecretRef?: string | null;
   channel: string;
   teamId: string;
@@ -202,6 +211,11 @@ export function agentConfigFromRegistry(a: RegistryAgent, r: { botToken: string;
     // agent) keeps answering exactly as it does today. Same whitelist hazard as everything else
     // here: dropped from this map, a provider set in the Hub would silently do nothing.
     inference_provider: a.inferenceProvider === "codex" ? "codex" : "claude",
+    // How a turn reaches a model (Cloud's inference route). Mapped explicitly like the rest, or a route set in the Hub would do nothing.
+    ...(a.inferenceRoute ? { inference_route: a.inferenceRoute as NonNullable<AgentConfig["inference_route"]> } : {}),
+    ...(a.inferenceSettings ? { inference_settings: a.inferenceSettings } : {}),
+    ...(a.inferenceSecretRefs ? { inference_secret_refs: a.inferenceSecretRefs } : {}),
+    ...(a.hubUrl ? { hub_url: a.hubUrl } : {}),
     principals: a.principals ?? [],
     // Who has connected what (no ref, no token): the per-person Plaud poll reads it. Mapped explicitly like the rest.
     connections: a.connections ?? [],
