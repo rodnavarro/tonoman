@@ -44,6 +44,7 @@ import { repoSkills } from "./reposkills";
 import { cloudDropStore, dropWatcher, memoryDropStore } from "./lorealistar";
 import { siteOver } from "../lorealistar/watch";
 import { dropWatch, dropEveryMinutes, dropChannel } from "./skills/drop-watch";
+import { connectKindsOf } from "./connectkinds";
 import { BUILTIN_SKILLS, getSkill } from "./skills/registry";
 import { meetingRecap } from "./skills/meeting-recap";
 import {
@@ -2359,6 +2360,12 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
   // In-channel commands. They read and write the same maps the status footer uses, so what
   // `!status` reports is exactly what the footer would have shown.
   const commandDeps: cmds.CommandDeps = {
+    // The connectors each agent may connect, from its route, skills and flows as the roster has them now (connectkinds.ts). An agent the roster no
+    // longer has offers nothing.
+    connectKinds: (name) => {
+      const w = wired.get(name);
+      return w ? connectKindsOf(w.cfg) : [];
+    },
     // A v2 worker keeps no login: Tonoman Cloud does, and a person connects in the Hub (commands.ts, HUB_CONNECT_TEXT).
     ...(ctx.turnConnections ? { connectInHub: cmds.HUB_CONNECT_TEXT } : {}),
     // Straight off the roster this worker already holds, rather than a call back to the registry.
