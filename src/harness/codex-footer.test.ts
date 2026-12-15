@@ -83,7 +83,7 @@ describe("a Codex turn's footer", () => {
     // Context is what the LAST call held, not the whole turn's sum.
     expect(u.contextTokens).toBe(31_111);
     const line = renderStatus("small", u, undefined, u.accountWindows!, RESET_5H * 1000 - 3 * 3600_000)!;
-    expect(line).toMatch(/^sol · .* tok · ctx 8% · ⟳ 3 · 5h 4% ⏳/);
+    expect(line).toMatch(/^c 8% \| 5h 4% .* \| 7d 10% .* \| sol · ⟳3$/);
     expect(line).toMatch(/7d 10%/);
   });
 
@@ -125,7 +125,7 @@ process.stdin.resume(); process.stdin.on("end",()=>{
     expect(u.inputTokens).toBe(6_000);
     expect(u.outputTokens).toBe(1_000);
     expect(u.contextTokens).toBe(61_000);
-    expect(renderStatus("small", u, undefined, [], 0)).toMatch(/ · 122\.0k tok · .* · ⟳ 2$/);
+    expect(renderStatus("small", u, undefined, [], 0)).toMatch(/^c \d+% \| .*⟳2$/);
   });
 
   it("INFER-MODEL-IS-DEFAULT a Codex turn runs on the model the turn asks for, not the one the runner was built with", async () => {

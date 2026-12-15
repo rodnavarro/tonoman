@@ -40,11 +40,13 @@ describe("INFERENCE-ROUTE: how an agent's turn reaches a model", () => {
 
 import { inferenceFamily, routeProblemNotice } from "./inferenceroute";
 describe("INFERENCE-ROUTE: the gateway family of a turn, and the words for a route that cannot run", () => {
-  it("Bedrock uses the Bedrock path; an API key or an endpoint uses the Anthropic path; the seat and no route keep the pool's own", () => {
+  it("Bedrock uses the Bedrock path; an API key or an endpoint uses the Anthropic path; a named seat uses the Claude login whatever the pool is; no route keeps the pool's own", () => {
     expect(inferenceFamily("bedrock", "subscription")).toBe("bedrock");
     expect(inferenceFamily("anthropic_key", "bedrock")).toBe("anthropic");
     expect(inferenceFamily("endpoint", "subscription")).toBe("anthropic");
-    for (const r of ["seat", undefined, null, "carrier-pigeon"]) {
+    expect(inferenceFamily("seat", "bedrock")).toBe("subscription");
+    expect(inferenceFamily("seat", "anthropic")).toBe("subscription");
+    for (const r of [undefined, null, "carrier-pigeon"]) {
       expect(inferenceFamily(r, "bedrock")).toBe("bedrock");
       expect(inferenceFamily(r, "subscription")).toBe("subscription");
     }

@@ -86,7 +86,8 @@ export async function turnRouteOf(db: Pool, workId: string): Promise<{ route?: s
   const url = (found.entry as { signInUrl?: unknown }).signInUrl;
   const signInUrl = typeof url === "string" && /^https:\/\/[^\s<>"'`]+$/.test(url) ? { signInUrl: url } : {};
   const route = routeOf({ inference_route: found.entry.inferenceRoute });
-  if (route === "seat") return signInUrl;
+  // The claim names the seat when the roster names it (a roster with no route says nothing and keeps its pool's inference): the Hub's choice wins over the pool's default.
+  if (route === "seat") return { ...(found.entry.inferenceRoute === "seat" ? { route } : {}), ...signInUrl };
   const problem = routeProblem({ inference_route: found.entry.inferenceRoute, inference_settings: found.entry.inferenceSettings, inference_secret_refs: found.entry.inferenceSecretRefs });
   return { route, ...(found.entry.model ? { model: found.entry.model } : {}), ...(problem ? { routeProblem: problem } : {}), ...signInUrl };
 }

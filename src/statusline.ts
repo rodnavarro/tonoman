@@ -99,15 +99,22 @@ export function fmtResetShort(resetAt: string | undefined, now: number): string 
   return m > 0 ? `${m}m` : "<1m";
 }
 
-/** Windows on one line, each with a "time left until reset" hourglass so you can see whether a
- * window is about to roll over (gw-command-statusline): `5h 9% ⏳4h50m · 7d 26% ⏳5d3h`. */
-const windowsLine = (windows: UsageWindow[], now: number): string =>
-  windows
-    .map((w) => {
-      const left = fmtResetShort(w.resetAt, now);
-      return `${w.key} ${w.usedPct}%${left ? ` ⏳${left}` : ""}`;
-    })
-    .join(" · ");
+/** Windows for the one-line footer, each with the time left until it resets: `5h 1% 4h45m`, `7d 16% 5d21h`. */
+const windowsParts = (windows: UsageWindow[], now: number): string[] =>
+  windows.map((w) => {
+    const left = fmtResetShort(w.resetAt, now);
+    return `${w.key} ${w.usedPct}%${left ? ` ${left}` : ""}`;
+  });
+
+/** A model as a person reads it: `claude-sonnet-5-5` and `us.anthropic.claude-sonnet-4-6` give "Sonnet 5.5" and "Sonnet 4.6".
+ *  A bare alias (`sonnet`) gives "Sonnet". Anything else stays as it was given. */
+export function modelDisplayName(model: string | undefined): string | undefined {
+  if (!model) return undefined;
+  const m = /(opus|sonnet|haiku)(?:-(\d+)(?:-(\d{1,2}))?)?(?![\d])/i.exec(model.replace(/-\d{8}.*$/, ""));
+  if (!m) return model;
+  const family = m[1]!.charAt(0).toUpperCase() + m[1]!.slice(1).toLowerCase();
+  return m[2] ? `${family} ${m[2]}${m[3] ? `.${m[3]}` : ""}` : family;
+}
 
 /** The multi-line account-headroom block (5h/7d with resets); "n/a" when unavailable.
  * Reused by `renderFull` and the on-demand `/statusline print` (gw-command-statusline). */
@@ -126,20 +133,15 @@ function modelLabel(u: TurnUsage, model?: string): string | undefined {
   return u.model || model || undefined;
 }
 
-/** One compact status line. `now` drives the per-window time-to-reset (⏳). */
+/** One compact status line: context, the two account windows with their time to reset (only a login has them), then the model and the tool rounds.
+ *  `c 34% | 5h 1% 4h45m | 7d 16% 5d21h | Sonnet 5.5 · ⟳3`. A turn with no login (Bedrock, a key) has no windows: `c 31% | Sonnet 4.6 · ⟳3`. */
 export function renderSmall(u: TurnUsage, model: string | undefined, windows: UsageWindow[], now: number = Date.now()): string {
-  const ml = modelLabel(u, model);
+  const ml = modelDisplayName(modelLabel(u, model));
   // No icon. This line sits under every answer the agent gives, so it is the most-repeated
-  // element in the whole product — and an emoji there reads as a label on the answer rather than
+  // element in the whole product - an emoji there reads as a label on the answer rather than
   // as the quiet meter it is. The words carry it.
-  const parts = [ml, `${compactTokens(totalTokens(u))} tok`, `ctx ${contextPercent(u)}%`].filter(
-    (p): p is string => Boolean(p),
-  );
-  // Agentic iterations the turn took (⟳ N), when the harness reports it — shows how hard the turn
-  // worked and how close it ran to its step cap (gw-command-statusline / 40-turn cap).
-  if (u.iterationsUsed != null) parts.push(`⟳ ${u.iterationsUsed}`);
-  if (windows.length) parts.push(windowsLine(windows, now));
-  return parts.join(" · ");
+  const last = [ml, u.iterationsUsed != null ? `⟳${u.iterationsUsed}` : undefined].filter((p): p is string => Boolean(p)).join(" · ");
+  return [`c ${contextPercent(u)}%`, ...windowsParts(windows, now), last].filter(Boolean).join(" | ");
 }
 
 /** A full per-turn breakdown + account headroom. */
