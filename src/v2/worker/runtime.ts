@@ -58,6 +58,7 @@ export function sessionIdOf(key: string): string {
 export type { RosterRow } from "./rosterrow";
 import { CLOUD_CHANNELS, canTakeTurns, rosterTag, type RosterRow } from "./rosterrow";
 import { withTurnMcpRequest } from "./turnmcp";
+import { createSessionBook } from "./sessionbook";
 
 /**
  * PURE (the identity file is given in): the roster rows that can take turns, as the Config `wire` takes. A row has one of two shapes,
@@ -141,6 +142,8 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
   // The policy gate of a turn, with its one-minute memory of a yes (turnpolicy.ts).
   const policyGate = turnPolicyGate();
   const sessions = new AsyncLocalStorage<{ key: string; resume: boolean }>();
+  // Which session each conversation resumes, across roster rebuilds: a repaired one is remembered (sessionbook.ts).
+  const sessionBook = createSessionBook(sessionIdOf);
   /** The trace of the turn that is running. */
   const traces = new AsyncLocalStorage<{ rec: EventRecorder; tools: ToolTracker; state: { usage?: TurnUsage } }>();
   // The connections of a WORK ITEM (a poll or a run of a skill): the item's own turn token and Cloud address are in its harness environment.
@@ -266,10 +269,10 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     const deps = {
       ...b.deps,
       agent,
-      claimSession: async (_agent: string, key: string) => ({ id: sessionIdOf(queueKey(key)), isNew: !(sessions.getStore()?.resume ?? false) }),
-      // The repair after a resume that found no session: a new one, which the next turn will not find
-      // by its key. It is rare, and costs one more repair.
-      resetSession: async (_agent: string, key: string) => ({ id: sessionIdOf(`${queueKey(key)}:${Date.now()}`), isNew: true }),
+      claimSession: async (_agent: string, key: string) => sessionBook.claim(queueKey(key), sessions.getStore()?.resume ?? false),
+      // The repair after a resume that found no session (new homes after a restart): a new id, which the book remembers, so the next
+      // turn resumes it instead of failing on the key's own id again (sessionbook.ts).
+      resetSession: async (_agent: string, key: string) => sessionBook.reset(queueKey(key)),
     };
     // The plane a Skill run spawns its CLI through, as v1 starts it.
     const plane = await startSkillPlane(deps, signal);
