@@ -11,6 +11,10 @@ import * as path from "node:path";
 /** Variables a harness needs even though their names look secret. */
 const KEEP = new Set(["CLAUDE_CODE_OAUTH_TOKEN"]);
 
+/** Names that are not secret-shaped but belong to the worker alone: the address of its own sign-in and usage service (the v2 worker starts it on loopback, localruntime.ts;
+ *  its token matches the pattern below). A turn has no use for either. */
+const WORKER_ONLY = new Set(["AGENT_RUNTIME_URL"]);
+
 /** PURE: the environment with anything secret-shaped removed. The system token, the runtime and wake
  *  tokens, provider API keys and database URLs all match; so does anything a deployer adds later with
  *  a secret-looking name. `keep` lets a caller pass through what a backend genuinely needs. */
@@ -18,6 +22,7 @@ export function scrubEnv(base: NodeJS.ProcessEnv, keep: (name: string) => boolea
   const secret = /(TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE|CREDENTIAL|API_?KEY|ACCESS_?KEY|DATABASE_URL|_DSN$|WEBHOOK)/i;
   const out: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(base)) {
+    if (WORKER_ONLY.has(k)) continue;
     if (secret.test(k) && !KEEP.has(k) && !keep(k)) continue;
     out[k] = v;
   }
