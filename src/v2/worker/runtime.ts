@@ -58,6 +58,7 @@ export function sessionIdOf(key: string): string {
 export type { RosterRow } from "./rosterrow";
 import { CLOUD_CHANNELS, canTakeTurns, rosterTag, type RosterRow } from "./rosterrow";
 import { withTurnMcpRequest } from "./turnmcp";
+import { needsLogin } from "./inferenceroute";
 import { createSessionBook } from "./sessionbook";
 
 /**
@@ -88,10 +89,11 @@ export function configFromRoster(agents: RosterRow[], o: { identityFile?: (name:
         continue;
       }
       const made = agentConfigFromRegistry(entry, { botToken: t?.bot ?? "", appToken: teams ? (entry.externalAppId ?? "") : (t?.app ?? ""), identityFile });
-      // With TONOMAN_GATEWAY_SERVES_LOGINS=1 on a gateway, the credential is the gateway's: no person or agent login is
-      // needed, so the login gate has nothing to ask. A per-person agent then bills the platform's gateway credential (the
-      // operator's decision; off by default, and then the registry's own login mode and the v1 gate stay).
-      out.push(o.servesLogins ? { ...made, inference_mode: "shared", auth_state: "ok" } : made);
+      // The login gate is per agent: only an agent on the seat route needs a Claude login. An agent on Bedrock, an API key or an endpoint
+      // is asked nothing, whoever speaks (Cloud's inference route, second-brain#613). The pool-wide switch TONOMAN_GATEWAY_SERVES_LOGINS=1 on a
+      // gateway still makes a seat agent ask nothing: the credential is then the gateway's, and a per-person agent bills the platform's
+      // gateway credential (the operator's decision; off by default, and then the registry's own login mode and the v1 gate stay).
+      out.push(needsLogin(made, o.servesLogins) ? made : { ...made, inference_mode: "shared", auth_state: "ok" });
     } else if (canTakeTurns(row)) {
       out.push({ ...(row.config.config as object), name: row.id } as AgentConfig);
     }

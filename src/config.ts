@@ -164,6 +164,15 @@ export interface AgentConfig {
    * and what the runtime is told on every call (`harness: 'claude-code' | 'codex'`). Undefined =
    * claude, so a roster that has never heard of this field is unchanged. */
   inference_provider?: "claude" | "codex";
+  /** HOW a turn reaches a model: `seat` (a Claude login: every agent before routes), `bedrock`, `anthropic_key` or `endpoint`. Only `seat` has a login gate.
+   *  Undefined = seat. Cloud's inference route (second-brain#613). */
+  inference_route?: "seat" | "bedrock" | "anthropic_key" | "endpoint";
+  /** The route's plain settings: `region` for bedrock, `url` for an endpoint. */
+  inference_settings?: Record<string, string>;
+  /** The registry refs of the route's keys that are set, by kind. Refs, never values: runtime-api reads them. */
+  inference_secret_refs?: Record<string, string>;
+  /** The agent's page in the Hub: where a person who is not signed in goes to sign in. */
+  hub_url?: string;
   /** Who this agent recognises, and as whom. A Slack user id resolves to a name the agent can use,
    * which is how "Hi Priya" happens — from the registry, never from a spoofable display name.
    * Deliberately unrelated to console access (§7): talking to an agent is not signing in. */
