@@ -68,6 +68,17 @@ mcp:
   # The name is only the first check: the address it resolves to must not be link-local (169.254.x.x), whatever is listed here.
   allowedHosts: []
 
+# MCP servers that an agent's TURNS get (by agent id: a Cloud agent's id or a file agent's), on top of the `tonoman` command. Off when empty.
+# The url follows the same rule as a job's servers: https, or plain http only for a host listed in mcp.allowedHosts. A header value comes from a
+# Secret key (an env of runtime-api); it goes into that agent's turn claims only, never into the config, a log or a trace. `prefix` is put before
+# the Secret's value (for example "Bearer "), so the Secret can hold the bare token.
+turnMcpServers: []
+#  - agent: 00000000-0000-0000-0000-000000000000
+#    name: tools
+#    url: http://tools.example.svc.cluster.local:3000/mcp
+#    headers:
+#      - { name: Authorization, prefix: "Bearer ", secret: tools-token, key: TOKEN }
+
 api:
   replicas: 1
   port: 8080

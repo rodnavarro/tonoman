@@ -5,6 +5,7 @@ import { promises as fs } from "node:fs";
 import type { Pool } from "pg";
 import { hashToken } from "./server";
 import { parseBudget, type Budget } from "../gateway/budget";
+import { checkTurnMcpConfig, type TurnMcpServerConfig } from "./turnmcp";
 
 export interface PoolConfig {
   name: string;
@@ -29,6 +30,8 @@ export interface AgentConfig {
 export interface RuntimeConfig {
   pools: PoolConfig[];
   agents: AgentConfig[];
+  /** The MCP servers of agents' turns, by agent id (turnmcp.ts). Header values are named by variable, never written here. */
+  turnMcpServers?: TurnMcpServerConfig[];
 }
 
 /** The default for a pool that sets no `slots`, and the most a pool may set. */
@@ -55,7 +58,8 @@ export async function readConfig(file: string): Promise<RuntimeConfig> {
     if (!names.has(a.pool)) throw new Error(`config: agent "${a.id}" names the pool "${a.pool}", which is not listed`);
     if (a.budget !== undefined) a.budget = parseBudget(a.budget, `config: agent "${a.id}" budget`);
   }
-  return { pools, agents };
+  const turnMcpServers = checkTurnMcpConfig(raw.turnMcpServers);
+  return { pools, agents, ...(turnMcpServers.length ? { turnMcpServers } : {}) };
 }
 
 /** Creates or updates the pools and the agents. `env` holds the tokens the file names. */

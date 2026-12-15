@@ -57,6 +57,7 @@ export function sessionIdOf(key: string): string {
 
 export type { RosterRow } from "./rosterrow";
 import { CLOUD_CHANNELS, canTakeTurns, rosterTag, type RosterRow } from "./rosterrow";
+import { withTurnMcpRequest } from "./turnmcp";
 
 /**
  * PURE (the identity file is given in): the roster rows that can take turns, as the Config `wire` takes. A row has one of two shapes,
@@ -256,6 +257,8 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
         // Through the gateway the model is the one the gateway forwards (a Bedrock id), not the agent's alias ("sonnet").
         const gw = currentHarnessEnv()?.ANTHROPIC_MODEL;
         if (gw) args = [{ ...args[0], model: gw }, ...args.slice(1)] as typeof args;
+        // The operator's MCP servers of this turn (turnmcp.ts): the config file and the servers' names, never a header value.
+        args = [withTurnMcpRequest(args[0]), ...args.slice(1)] as typeof args;
         const run = aRun(...args);
         return t ? traced(run, t.rec, t.tools, t.state, args[0].prompt, args[0].model) : run;
       } };

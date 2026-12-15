@@ -15,6 +15,7 @@ import { channelConversation } from "../channels/keys";
 import { EventRecorder, toRunUsage } from "./events";
 import type { HandlerContext } from "./loop";
 import type { TurnCloud } from "./turnpolicy";
+import { withTurnMcpServers } from "./turnmcp";
 
 /** What a turn needs from the worker's runtime. `createTurnRuntime` makes the real one. */
 export interface TurnRuntime {
@@ -57,12 +58,17 @@ interface TurnPayload {
   turnToken?: string;
   cloudApiUrl?: string;
   model?: string;
+  /** Set by runtime-api when the operator gives this agent's turns MCP servers (api/turnmcp.ts): in this claim only. Header values are credentials. */
+  mcpServers?: unknown;
+  mcpAllowedHosts?: unknown;
 }
 
 /** How the worker reaches the model: `subscription` is the Claude login of v1; the others go through runtime-api's gateway. */
 export interface TurnInference {
   inference: Inference;
   apiUrl: string;
+  /** Tests: how the MCP servers of a turn are resolved and where their folder goes. */
+  mcp?: { lookup?: (host: string) => Promise<{ address: string }[]>; tmpRoot?: string };
 }
 
 interface NoticePayload {
@@ -151,7 +157,8 @@ async function turnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext, re
     drewOn: p.drewOn?.length ? p.drewOn : undefined,
   };
   try {
-    const ran = await withHarnessEnv(harnessEnv, () => runInTurn(turnCtx, () => rt.runTurn(input, { key: p.sessionKey, resume: p.resume, rec })));
+    // The operator's MCP servers of this agent, for this turn only (turnmcp.ts). A refused server fails the turn here, and the person is told below.
+    const ran = await withTurnMcpServers(p, () => withHarnessEnv(harnessEnv, () => runInTurn(turnCtx, () => rt.runTurn(input, { key: p.sessionKey, resume: p.resume, rec }))), how?.mcp);
     const usage = ran && ran.usage ? toRunUsage(ran.usage) : undefined;
     // The turn code may end quietly after a cancel (it leaves the partial answer in the channel). It was still cancelled.
     return ctx.signal.aborted ? { state: "cancelled", usage } : { state: "done", usage };

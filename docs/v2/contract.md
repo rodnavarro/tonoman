@@ -201,6 +201,15 @@ A job may bring its own MCP servers (tool servers of the app) with `mcpServers`:
 - **Credentials.** The header values are stored **sealed** with `TONOMAN_SEAL_KEY`. A runtime without this key answers `503 mcp_not_available`. The values are never in `GET /v1/jobs`, the job input, the prompt, the trace, `run_events` or a log. Only the worker that claims the job gets them. The sealed value is deleted when the job ends (any end, also a cancel) and with the job.
 - **Idempotency.** The request hash covers `agent`, `input`, `resultSchema`, `instructions`, `timeoutSeconds`, `metadata`, and the **names and urls** of the servers. It does **not** cover the headers. A retry with the same key and a new token is the same request: it answers `200` with the first job, and the new token is **not** used. The first job wins. The same key with other servers (a name or a url) is `409`.
 
+#### MCP servers of a turn
+
+The operator may give an agent's **turns** MCP servers too, on top of the `tonoman` command. They are a setting of the runtime, not of Cloud: the server is one the runtime's network reaches, and its credential is the operator's.
+
+- The config file lists them by agent id: `turnMcpServers: [{ agent, name, url, headersEnv: { "<Header>": "<ENV_NAME>" } }]` (the chart value `turnMcpServers`, each header from a Secret key). runtime-api reads the header values from its environment at start; a missing variable, or a server the rule refuses, stops the start.
+- The rule is the jobs' rule: https, or plain http only for a host in `TONOMAN_JOB_MCP_ALLOWED_HOSTS`; never a metadata or link-local address.
+- runtime-api adds the servers, with their headers and the host list, to the **claim** of that agent's `turn` only. They are never in the work row, the roster, a trace or a log. Another agent's turn, a job and a skill run are unchanged.
+- The worker checks them again, pins each name to the address it resolved (a local proxy, as for jobs), and writes their config file (mode 600) in a folder of the turn's own, removed when the turn ends. Claude Code gets `--mcp-config <file>` with `--strict-mcp-config`; with the `tonoman` shell, `--allowedTools` also gets `mcp__<server>` for each server (its tools, and no other). A server that is refused or does not resolve fails the turn, and the person is told which server. A turn that runs as its own user (`TONOMAN_TURN_USERS`) is refused, as a job is.
+
 ### `GET /v1/jobs/:id?wait=30`
 `wait` is 0–30 seconds. With `wait`, the answer comes when the job ends or when `wait` ends, whichever is first.
 ```json

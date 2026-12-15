@@ -18,6 +18,8 @@ import { releaseWork, heartbeatWork, finishWork, getWork } from "../queue/work";
 import { rosterAgents, rosterVersion } from "../db/agents";
 import { noteEventsWritten } from "../cloud/pushwake";
 import { rosterTag } from "../worker/rosterrow";
+import type { McpHttpServer } from "../mcpservers";
+import { withTurnMcp } from "./turnmcp";
 
 /** A vault refresh ended: publish its index (checked: the vault of the item, small, the index's own fields), and queue the vault again when the refresh got only part of the way. */
 async function finishVaultRefresh(db: Pool, opts: ApiOptions, poolId: string, w: { id: string; payload: unknown }, b: { state?: string; result?: unknown }): Promise<void> {
@@ -98,6 +100,8 @@ export interface ApiOptions {
   sealKey?: string;
   /** The operator's http host list for job MCP servers (`TONOMAN_JOB_MCP_ALLOWED_HOSTS`). A claimed job with servers carries it, so the worker applies the same rule. */
   mcpAllowedHosts?: string[];
+  /** The MCP servers of agents' turns (`turnMcpServers` of the config, with their header values): they join the claim of that agent's turn only (turnmcp.ts). */
+  turnMcpServers?: Map<string, McpHttpServer[]>;
   /** Signs the gateway token that a claimed work item carries. Without it, no token is added. */
   gatewaySecret?: string;
   /** The model the gateway forwards by default (TONOMAN_DEFAULT_MODEL). A turn item carries it: the agent's own model may be an alias. */
@@ -180,6 +184,8 @@ export function createApi(opts: ApiOptions): http.Server {
           if (w.kind === "job" && opts.sealKey && (w.payload as { mcpServers?: unknown[] }).mcpServers?.length) {
             payload = { ...(payload as object), ...(opts.mcpAllowedHosts?.length ? { mcpAllowedHosts: opts.mcpAllowedHosts } : {}), mcpServers: await withHeaders(db, w.id, (w.payload as { mcpServers: { name: string; url: string }[] }).mcpServers, opts.sealKey) };
           }
+          // The operator's MCP servers of this agent's turns: in this claim only, like a job's (never the work row, never a log).
+          payload = withTurnMcp(w.kind, payload, opts.turnMcpServers, opts.mcpAllowedHosts);
           // A turn or a skill run shows Cloud's API a token for this one work item, this agent and this person (turntoken.ts). Nothing is stored for it.
           const stored = await opts.turnKeys?.of(poolId);
           const signKey = stored?.key ?? opts.turnKey; // the key of the enrolment wins: a stale environment key cannot break a re-enrolled runtime
