@@ -146,11 +146,22 @@ export function claudeSeat(cfg: Pick<AgentConfig, "inference_route" | "inference
   return !!cfg && (cfg.inference_route ?? "seat") === "seat" && cfg.inference_provider !== "codex";
 }
 
+/** PURE: a person as the config folder names them (configHomeFor): the same letters, so the login file and Cloud's copy (`claude.login:<agent>:<person>`)
+ *  are the same person's. Empty when nothing is left. */
+export function loginPerson(user?: string): string {
+  return (user ?? "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 128);
+}
+
+/** PURE: the login a sign-in just wrote: into the folder of the person it was for (`owner`, cleaned as the folder cleans it), else the agent's one. */
+export function signInLogin(agent: string, owner?: string): { agent: string; person?: string } {
+  const person = loginPerson(owner);
+  return person ? { agent, person } : { agent };
+}
+
 /** PURE: the login a turn of this agent answers on: the agent's one login, or the speaker's own on a per-person agent. Undefined when it has none to keep. */
 export function loginOf(cfg: Pick<AgentConfig, "inference_route" | "inference_provider" | "inference_mode"> | undefined, agent: string, user?: string): { agent: string; person?: string } | undefined {
   if (!claudeSeat(cfg)) return undefined;
-  // The person as the config folder names them (configHomeFor): the same letters, so the file and Cloud's copy are the same person's.
-  const person = (user ?? "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 128);
+  const person = loginPerson(user);
   if (cfg?.inference_mode === "per_user") return person ? { agent, person } : undefined;
   return { agent };
 }
@@ -379,7 +390,10 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       if (!b.wired.get(agent)) return { ok: false, reason: "this agent is not in the roster" } as const;
       const done = await finishSignIn(b.authDeps, agent, user, speaker, code);
       // The new login is kept in Cloud at once, so a restart a minute later does not sign the agent out again.
-      if (done.ok) await logins.save(agent, user).catch((e) => log(`login: ${agent}: ${(e as Error).message}`));
+      if (done.ok) {
+        const l = signInLogin(agent, user);
+        await logins.save(l.agent, l.person).catch((e) => log(`login: ${agent}: ${(e as Error).message}`));
+      }
       return done;
     },
     /** Builds the runtime when it has not been built, or when the roster changed. Fills the schedule rows. */

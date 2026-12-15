@@ -79,7 +79,8 @@ export function createLoginSync(o: { store: LoginStore; home: (agent: string, pe
       if (!local) return restore(agent, person);
       const there = await o.store.getLogin(agent, person);
       if (there === null) return save(agent, person);
-      // Both there: this file is the one in use. Keep it when it differs (Claude Code may have refreshed it since Cloud's copy).
+      // Both there: the local file wins. It is the one in use, and with one worker per pool nothing else refreshes this login, so a file that differs
+      // from Cloud's copy is the newer one (Claude Code refreshed it). Several workers sharing a login would need a newer-wins rule instead.
       kept.set(keyOf(agent, person), hash(there));
       return save(agent, person);
     },

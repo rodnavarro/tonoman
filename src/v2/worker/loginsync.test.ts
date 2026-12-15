@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createLoginSync, LOGIN_FILE, type LoginStore } from "./loginsync";
-import { claudeSeat, loginOf } from "./runtime";
+import { claudeSeat, loginOf, signInLogin } from "./runtime";
 
 const LOGIN = '{"claudeAiOauth":{"accessToken":"secret-access-1","refreshToken":"secret-refresh-1"}}';
 const REFRESHED = '{"claudeAiOauth":{"accessToken":"secret-access-2","refreshToken":"secret-refresh-2"}}';
@@ -117,6 +117,29 @@ describe("an agent's Claude login survives the pod (loginsync)", () => {
   it("no value is ever in a log line", () => {
     expect(lines.length).toBeGreaterThan(0);
     for (const l of lines) expect(l).not.toMatch(/secret-|accessToken|refreshToken/);
+  });
+});
+
+describe("a sign-in and the turns after it use the same login", () => {
+  it("a sign-in for a person named like a Teams id is kept under the cleaned person, the one the turns read and the server accepts", async () => {
+    const owner = "29:abc";
+    const l = signInLogin("a1", owner);
+    expect(l).toEqual({ agent: "a1", person: "29abc" });
+    expect(l.person).toMatch(/^[A-Za-z0-9_-]{1,128}$/); // the server's PERSON rule
+    expect(loginOf({ inference_mode: "per_user" }, "a1", owner)).toEqual(l);
+
+    // The file the sign-in wrote (configHomeFor cleans the same way) is the one that is kept, under that person's ref.
+    const store = fakeStore();
+    const home = (agent: string, person?: string) => path.join(root, "agents", agent, ...(person ? ["users", person.replace(/[^A-Za-z0-9_-]/g, "")] : []));
+    await fs.mkdir(home("a1", owner), { recursive: true });
+    await fs.writeFile(path.join(home("a1", owner), LOGIN_FILE), LOGIN);
+    await createLoginSync({ store, home }).save(l.agent, l.person);
+    expect(store.kept.get("a1:29abc")).toBe(LOGIN);
+  });
+
+  it("a sign-in with no person is the agent's one login", () => {
+    expect(signInLogin("a1")).toEqual({ agent: "a1" });
+    expect(signInLogin("a1", "::")).toEqual({ agent: "a1" });
   });
 });
 
