@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkTurnMcpConfig, resolveTurnMcpServers, withTurnMcp } from "./turnmcp";
+import { checkTurnMcpConfig, resolveTurnMcpServers, turnMcpOnlyAgents, withTurnMcp } from "./turnmcp";
 
 const SECRET = "s3cret-header-value-123";
 const entry = { agent: "agent-a", name: "tools", url: "http://tools.internal.test:3000/mcp", headersEnv: { Authorization: "TOOLS_AUTH" } };
@@ -72,5 +72,30 @@ describe("turnMcpServers: the claim", () => {
     expect(stored).toEqual({ agent: "agent-a", text: "hi" });
     (p.mcpServers as { headers: Record<string, string> }[])[0].headers.Authorization = "changed";
     expect(servers.get("agent-a")![0].headers.Authorization).toBe(`Bearer ${SECRET}`);
+  });
+});
+
+describe("turnMcpServers: only (a grant list)", () => {
+  it("reads only: true, refuses a value that is not true or false, and refuses entries of one agent that disagree", () => {
+    expect(checkTurnMcpConfig([{ ...entry, only: true }])).toEqual([{ ...entry, only: true }]);
+    expect(checkTurnMcpConfig([{ ...entry, only: false }])).toEqual([entry]);
+    expect(() => checkTurnMcpConfig([{ ...entry, only: "yes" }])).toThrow(/only must be true or false/);
+    expect(() => checkTurnMcpConfig([{ ...entry, only: true }, { ...entry, name: "more" }])).toThrow(/every entry must say the same "only"/);
+    expect(checkTurnMcpConfig([{ ...entry, only: true }, { ...entry, name: "more", only: true }, { ...entry, agent: "agent-b" }])).toHaveLength(3);
+  });
+
+  it("names the agents that are only their servers", () => {
+    expect([...turnMcpOnlyAgents(checkTurnMcpConfig([{ ...entry, only: true }, { ...entry, agent: "agent-b" }]))]).toEqual(["agent-a"]);
+    expect(turnMcpOnlyAgents([]).size).toBe(0);
+  });
+
+  it("the claim of that agent's turn says mcpOnly; another agent's turn, and an agent that is not only, do not", () => {
+    const servers = resolveTurnMcpServers([entry, { ...entry, agent: "agent-b" }], { TOOLS_AUTH: `Bearer ${SECRET}` }, ["tools.internal.test"]);
+    const only = new Set(["agent-a"]);
+    expect((withTurnMcp("turn", { agent: "agent-a" }, servers, [], only) as Record<string, unknown>).mcpOnly).toBe(true);
+    expect((withTurnMcp("turn", { agent: "agent-b" }, servers, [], only) as Record<string, unknown>).mcpOnly).toBeUndefined();
+    expect((withTurnMcp("turn", { agent: "agent-a" }, servers, []) as Record<string, unknown>).mcpOnly).toBeUndefined();
+    const job = { agent: "agent-a", prompt: "x" };
+    expect(withTurnMcp("job", job, servers, [], only)).toBe(job);
   });
 });

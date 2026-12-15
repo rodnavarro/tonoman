@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { currentTurnMcp, withTurnMcpRequest, withTurnMcpServers, TURN_MCP_DIR_PREFIX } from "./turnmcp";
 import { runTurnItem, type TurnRuntime } from "./turns";
 import type { PostedEvent } from "./events";
-import { Runner, turnMcpAllowed } from "../../harness/claudecode";
+import { Runner, shellOf, turnMcpAllowed } from "../../harness/claudecode";
+import { withHarnessEnv } from "../../harness/turnharnessenv";
+import { cliRun } from "./turncli";
+import type { TurnEvent, TurnRequest } from "../../core/contracts";
 
 const SECRET = "s3cret-header-value-123";
 const HOST = "tools.internal.test";
@@ -166,5 +169,54 @@ describe("a turn item with MCP servers (turns.ts)", () => {
     const r = await runTurnItem(rt, item({}) as never, ctx, { inference: "subscription", apiUrl: "http://api.test", mcp: { lookup, tmpRoot: root } });
     expect(r.state).toBe("done");
     expect(mcp).toBeUndefined();
+  });
+});
+
+describe("only: the agent's turns get its servers and nothing else", () => {
+  const TOKEN = "tt1.eyJ2IjoxfQ.c2lnbmF0dXJl";
+  const API = "http://api.example.test:8080";
+  const flag = (args: string[], f: string) => (args.indexOf(f) >= 0 ? args[args.indexOf(f) + 1] : undefined);
+
+  it("a claim with mcpOnly: the turn's servers say only, and the run becomes mcpOnly", async () => {
+    let seen: ReturnType<typeof currentTurnMcp>;
+    await withTurnMcpServers({ mcpServers: servers, mcpAllowedHosts: [HOST], mcpOnly: true }, async () => {
+      seen = currentTurnMcp();
+    }, { lookup, tmpRoot: root });
+    expect(seen!.only).toBe(true);
+    expect(withTurnMcpRequest({ prompt: "hi" }, { file: "/x/mcp.json", names: ["tools"], only: true })).toEqual({ prompt: "hi", mcpConfigFile: "/x/mcp.json", mcpServerNames: ["tools"], mcpOnly: true });
+  });
+
+  it("a claim without it is unchanged: the servers next to the tonoman command, as before", async () => {
+    let seen: ReturnType<typeof currentTurnMcp>;
+    await withTurnMcpServers({ mcpServers: servers, mcpAllowedHosts: [HOST] }, async () => {
+      seen = currentTurnMcp();
+    }, { lookup, tmpRoot: root });
+    expect(seen!.only).toBeUndefined();
+    expect(withTurnMcpRequest({ prompt: "hi" }, { file: "/x/mcp.json", names: ["tools"] }).mcpOnly).toBeUndefined();
+  });
+
+  it("end to end with a turn token: no tonoman command, and Claude Code gets --tools \"\", the servers' file and no allow or deny list", async () => {
+    const reqs: TurnRequest[] = [];
+    const run = async function* (req: TurnRequest): AsyncGenerator<TurnEvent> {
+      reqs.push(req);
+      yield { kind: "done", final: "ok" } as TurnEvent;
+    };
+    let installed = 0;
+    const install = async () => (installed++, "/srv/tools/bin");
+    const req = withTurnMcpRequest({ prompt: "hi" } as TurnRequest, { file: "/x/mcp.json", names: ["tools"], only: true });
+    await withHarnessEnv({ TONOMAN_API_URL: API, TONOMAN_TOKEN: TOKEN }, async () => {
+      for await (const _ of cliRun(run, install)(req));
+    });
+    expect(reqs[0].cli).toBeUndefined();
+    expect(installed).toBe(0);
+    expect(shellOf(reqs[0], true)).toBe("none");
+
+    const args = new Runner({ container: "c", closedShell: true, disallowedTools: ["Bash"] }).podmanArgs(reqs[0] as never);
+    expect(flag(args, "--tools")).toBe("");
+    expect(flag(args, "--mcp-config")).toBe("/x/mcp.json");
+    expect(args).toContain("--strict-mcp-config");
+    expect(args).not.toContain("--allowedTools");
+    expect(args).not.toContain("--disallowedTools");
+    expect(args.join(" ")).not.toContain("tonoman:");
   });
 });

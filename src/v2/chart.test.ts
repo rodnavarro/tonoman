@@ -231,4 +231,9 @@ describe.skipIf(!hasHelm)("runtime chart: the MCP servers of agents' turns", () 
     expect(out).toContain('- name: TONOMAN_TURN_MCP_0_0_RAW\n              valueFrom: { secretKeyRef: { name: "tools-token", key: "TOKEN" } }');
     expect(out).toContain('- { name: TONOMAN_TURN_MCP_0_0, value: "Bearer $(TONOMAN_TURN_MCP_0_0_RAW)" }');
   });
+
+  it("only: true goes into the entry of the config; an entry without it has no only", () => {
+    expect(render([...one, "--set", "turnMcpServers[0].only=true"])).toContain('"only": true');
+    expect(render(one)).not.toContain('"only"');
+  });
 });

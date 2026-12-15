@@ -16,7 +16,9 @@
 {{- range $i, $s := .Values.turnMcpServers -}}
 {{- $h := dict -}}
 {{- range $j, $hd := $s.headers -}}{{- $_ := set $h $hd.name (printf "TONOMAN_TURN_MCP_%d_%d" $i $j) -}}{{- end -}}
-{{- $turnMcp = append $turnMcp (dict "agent" (required "turnMcpServers[].agent is required" $s.agent) "name" (required "turnMcpServers[].name is required" $s.name) "url" (required "turnMcpServers[].url is required" $s.url) "headersEnv" $h) -}}
+{{- $e := dict "agent" (required "turnMcpServers[].agent is required" $s.agent) "name" (required "turnMcpServers[].name is required" $s.name) "url" (required "turnMcpServers[].url is required" $s.url) "headersEnv" $h -}}
+{{- if $s.only }}{{- $_ := set $e "only" true -}}{{- end -}}
+{{- $turnMcp = append $turnMcp $e -}}
 {{- end }}
 apiVersion: v1
 kind: ConfigMap
