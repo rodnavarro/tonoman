@@ -65,3 +65,13 @@ describe("INFERENCE-ROUTE: the route of a work item (runtime-api)", () => {
     expect(await turnRouteOf(db({ pool_id: "p1", agent: A }, { source: "cloud", config: { inferenceRoute: "seat", model: "sonnet" } }), "w")).toEqual({});
   });
 });
+
+describe("the claim carries the address of the Hub's sign-in page (second-brain#626), for the seat's failure reply", () => {
+  it("an https address is carried, on the seat and on a route; anything else is not", async () => {
+    const url = "https://hub.example/acme/agents/agent-1/sign-in";
+    expect(await turnRouteOf(db({ pool_id: "p1", agent: A }, { source: "cloud", config: { inferenceRoute: "seat", signInUrl: url } }), "w")).toEqual({ signInUrl: url });
+    expect(await turnRouteOf(db({ pool_id: "p1", agent: A }, { source: "cloud", config: { inferenceRoute: "bedrock", inferenceSettings: { region: "us-east-1" }, model: "m", signInUrl: url } }), "w")).toMatchObject({ route: "bedrock", signInUrl: url });
+    expect(await turnRouteOf(db({ pool_id: "p1", agent: A }, { source: "cloud", config: { signInUrl: "http://hub.example/x" } }), "w")).toEqual({});
+    expect(await turnRouteOf(db({ pool_id: "p1", agent: A }, { source: "cloud", config: { signInUrl: "javascript:alert(1)" } }), "w")).toEqual({});
+  });
+});

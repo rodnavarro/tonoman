@@ -191,6 +191,7 @@ export function createApi(opts: ApiOptions): http.Server {
           if (w.kind === "turn") {
             const r = await turnRouteOf(db, w.id);
             if (r.route) payload = { ...(payload as object), route: r.route, ...(r.model ? { model: r.model } : {}), ...(r.routeProblem ? { routeProblem: r.routeProblem } : {}) };
+            if (r.signInUrl) payload = { ...(payload as object), signInUrl: r.signInUrl };
           }
           // A turn or a skill run shows Cloud's API a token for this one work item, this agent and this person (turntoken.ts). Nothing is stored for it.
           const stored = await opts.turnKeys?.of(poolId);

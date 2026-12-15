@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { failureReason, isNotLoggedInError, notLoggedInNotice, budgetNotice } from "./turnfailure";
+import { failureReason, isNotLoggedInError, notLoggedInNotice, notSignedInSentence, budgetNotice } from "./turnfailure";
 
 describe("turnfailure — safe to import from a Temporal workflow", () => {
   it("imports NOTHING, which is the entire reason this file exists", () => {
@@ -114,5 +114,32 @@ describe("budgetNotice: what a person is told when the gateway refuses a turn fo
   });
   it("it is a pure string function: it imports nothing (this file may run in a Temporal workflow)", () => {
     expect(readFileSync(new URL("./turnfailure.ts", import.meta.url), "utf8")).not.toMatch(/^import /m);
+  });
+});
+
+describe("notSignedInSentence - one plain sentence, no command (second-brain#613, C3)", () => {
+  it("says what is wrong and what to do, and never a command or a code block", () => {
+    const t = notSignedInSentence();
+    expect(t).toContain("my Claude sign-in has expired or is missing");
+    expect(t).toContain("Send me a direct message");
+    expect(t).not.toMatch(/!connect|`|claude auth login|\/login/i);
+    expect(t.split(/[.!?:]\s/).length).toBeLessThanOrEqual(3);
+  });
+  it("is ready for the Hub's sign-in page: with a link it ends with the link, and says nothing about a direct message", () => {
+    const t = notSignedInSentence({ link: "https://hub.example/acme/agents/a1/sign-in" });
+    expect(t.endsWith("https://hub.example/acme/agents/a1/sign-in")).toBe(true);
+    expect(t).not.toContain("direct message");
+    expect(t).not.toMatch(/!connect|`/);
+  });
+  it("puts nothing but an https address with no spaces in a reply", () => {
+    for (const link of ["http://hub.example/x", "javascript:alert(1)", "https://hub.example/a b", "https://hub.example/`x`", "", null, undefined]) {
+      expect(notSignedInSentence({ link }), String(link)).toContain("direct message");
+    }
+  });
+  it("names the provider when it is not Claude", () => {
+    expect(notSignedInSentence({ provider: "ChatGPT" })).toContain("my ChatGPT sign-in");
+  });
+  it("the expiry that reached Rod-Second in Teams is a sign-in problem, quoted from the worker log", () => {
+    expect(isNotLoggedInError("Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again")).toBe(true);
   });
 });

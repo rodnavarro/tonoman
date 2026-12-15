@@ -31,9 +31,21 @@
  *  so an expired subscription reached Slack as "I hit an error and couldn't finish that". Every
  *  alternative below is quoted in the test from a log, and any new one should arrive the same way. */
 export function isNotLoggedInError(msg: string): boolean {
-  return /not logged ?in|please run \/login|no credentials found|invalid api key|oauth (token|session) (has )?expired|could not be refreshed|authentication_error|401 unauthorized|missing bearer or basic authentication/i.test(
+  return /not logged ?in|please run \/login|no credentials found|invalid api key|oauth (token|session) (has )?expired|could not be refreshed|login reached its time limit|cannot be renewed|authentication_error|401 unauthorized|missing bearer or basic authentication/i.test(
     msg || "",
   );
+}
+
+/** PURE: what a person reads when the agent's Claude sign-in has expired or is missing (second-brain#613, C3). One plain sentence for a person who is not at a
+ *  keyboard with the harness: no command, no code block, no `claude auth login`. With a link (the Hub's page that signs the agent in, second-brain#626) it ends with
+ *  the link. Without one it says what to do next in words that work today: the next message in a direct chat gets the sign-in link from the agent's own gate.
+ *  `link` is used only when it is an https address with no spaces: nothing else is ever put in a reply. */
+export function notSignedInSentence(o: { provider?: string; link?: string | null } = {}): string {
+  const who = o.provider || "Claude";
+  const link = typeof o.link === "string" && /^https:\/\/[^\s<>"'`]+$/.test(o.link) ? o.link : undefined;
+  return link
+    ? `\u26a0\ufe0f I can't answer right now: my ${who} sign-in has expired or is missing. Sign in here and I'll be back: ${link}`
+    : `\u26a0\ufe0f I can't answer right now: my ${who} sign-in has expired or is missing. Send me a direct message and I'll send you a link to sign in again.`;
 }
 
 /** What to say when there is no inference credential. Names the fix, because there is exactly one

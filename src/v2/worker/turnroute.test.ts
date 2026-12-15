@@ -58,3 +58,28 @@ describe("INFERENCE-ROUTE: the harness of a turn follows the agent's route", () 
     expect(seen.turns).toBe(0);
   });
 });
+
+describe("INFERENCE-ROUTE (C3): a turn that fails on an expired sign-in answers in one plain sentence", () => {
+  const expired = () => Object.assign(new Error("Activity task failed"), { cause: new Error("Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again") });
+  async function failing(payload: Record<string, unknown>) {
+    const { runtime, seen } = rt();
+    (runtime as { runTurn: unknown }).runTurn = async () => { throw expired(); };
+    const r = await runTurnItem(runtime, item(payload), ctx(), { inference: "subscription", apiUrl: "http://api" });
+    return { r, text: seen.notices[0]?.text ?? "" };
+  }
+  it("no command, no code, and no stack trace; the next step in words", async () => {
+    const { r, text } = await failing({});
+    expect(r.state).toBe("failed");
+    expect(text).toContain("my Claude sign-in has expired or is missing");
+    expect(text).not.toMatch(/!connect|`|claude auth login|Failed to authenticate/);
+  });
+  it("with the address of the Hub's sign-in page in the claim, the reply ends with it", async () => {
+    const { text } = await failing({ signInUrl: "https://hub.example/acme/agents/g-a/sign-in" });
+    expect(text.endsWith("https://hub.example/acme/agents/g-a/sign-in")).toBe(true);
+  });
+  it("an address that is not https is never put in a reply", async () => {
+    const { text } = await failing({ signInUrl: "javascript:alert(1)" });
+    expect(text).toContain("direct message");
+    expect(text).not.toContain("javascript");
+  });
+});

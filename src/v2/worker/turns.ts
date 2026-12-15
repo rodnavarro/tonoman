@@ -4,7 +4,7 @@
 // result. The turn code is the same code v1 runs under Temporal. Here the cancel signal and the
 // heartbeat come from the worker's loop. A message that `admit` stops ends the item `done` with no turn.
 import type { Envelope, TurnUsage } from "../../core/contracts";
-import { budgetNotice, failureReason, isNotLoggedInError, notLoggedInNotice, RESTART_NOTE } from "../../turnfailure";
+import { budgetNotice, failureReason, isNotLoggedInError, notSignedInSentence, RESTART_NOTE } from "../../turnfailure";
 import { runInTurn, type TurnContext } from "../../worker/turncontext";
 import type { Admission } from "../../worker/admit";
 import type { NoticeInput, TurnInput } from "../../worker/activities";
@@ -59,6 +59,8 @@ interface TurnPayload {
    *  `routeProblem` says why the route cannot run yet. Never a key. */
   route?: string;
   routeProblem?: string;
+  /** The address of the Hub page that signs this agent in to Claude (second-brain#626), when Cloud serves one: a not-signed-in reply ends with it. */
+  signInUrl?: string;
   /** The token of this one turn for Cloud's API, and Cloud's address (runtime-api makes them; see turntoken.ts). */
   turnToken?: string;
   cloudApiUrl?: string;
@@ -199,7 +201,7 @@ async function turnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext, re
         agent: p.agent,
         conversation: p.conversation,
         channel: p.channel,
-        text: budget ?? (authFailure ? notLoggedInNotice() : `⚠️ I hit an error and couldn't finish that — ${why.slice(0, 200)}`),
+        text: budget ?? (authFailure ? notSignedInSentence({ link: p.signInUrl }) : `⚠️ I hit an error and couldn't finish that — ${why.slice(0, 200)}`),
         authFailure: authFailure ? { user: p.user ?? undefined, reason: why } : undefined,
       }),
     ).catch(() => {});

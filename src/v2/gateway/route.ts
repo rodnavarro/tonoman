@@ -79,11 +79,14 @@ export function routeOfWork(db: Pool, refs: Pick<RegistryRefs, "valuesOf"> | und
 
 /** What a turn's claim carries about the route (the worker picks the gateway family and the model from it; never a key): `route` when the agent has one of its own
  *  (not the seat), the route's model, and a sentence when the route cannot run. Nothing for the seat. */
-export async function turnRouteOf(db: Pool, workId: string): Promise<{ route?: string; model?: string; routeProblem?: string }> {
+export async function turnRouteOf(db: Pool, workId: string): Promise<{ route?: string; model?: string; routeProblem?: string; signInUrl?: string }> {
   const found = await entryOfWork(db, workId).catch(() => undefined);
   if (!found) return {};
+  // Where a person signs this agent in to Claude, when Cloud serves a page for it (second-brain#626): an https address only. Whatever the route is, it is for the seat's failure reply.
+  const url = (found.entry as { signInUrl?: unknown }).signInUrl;
+  const signInUrl = typeof url === "string" && /^https:\/\/[^\s<>"'`]+$/.test(url) ? { signInUrl: url } : {};
   const route = routeOf({ inference_route: found.entry.inferenceRoute });
-  if (route === "seat") return {};
+  if (route === "seat") return signInUrl;
   const problem = routeProblem({ inference_route: found.entry.inferenceRoute, inference_settings: found.entry.inferenceSettings, inference_secret_refs: found.entry.inferenceSecretRefs });
-  return { route, ...(found.entry.model ? { model: found.entry.model } : {}), ...(problem ? { routeProblem: problem } : {}) };
+  return { route, ...(found.entry.model ? { model: found.entry.model } : {}), ...(problem ? { routeProblem: problem } : {}), ...signInUrl };
 }
