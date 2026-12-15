@@ -22,7 +22,7 @@ const H = { authorization: `Bearer ${WORKER}`, "content-type": "application/json
 
 beforeAll(async () => {
   t = await makeTestDb("turns");
-  srv = createApi({ db: t.pool, extraRoutes: [createRunRoutes(t.pool)] });
+  srv = createApi({ db: t.pool, turnKey: "aa".repeat(32), cloudApiUrl: "http://cloud.test", extraRoutes: [createRunRoutes(t.pool)] });
   await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
   base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
 });
@@ -115,6 +115,17 @@ describe("a turn on the worker", () => {
     await ready();
     await until(async () => (await turnState())?.state === "done");
     expect(calls.turns).toHaveLength(0);
+    await stop();
+  });
+
+  it("gives the gates the way to ask Cloud's policy gate, from the turn's own token (#401)", async () => {
+    const seen: unknown[] = [];
+    const { rt } = runtime({ admit: async (_a, _e, cloud) => (seen.push(cloud), { admitted: true }) });
+    const stop = startWorker(rt);
+    await send({});
+    await ready();
+    await until(async () => (await turnState())?.state === "done");
+    expect(seen).toEqual([{ apiUrl: "http://cloud.test", token: expect.stringMatching(/^tt1\./) }]);
     await stop();
   });
 

@@ -14,7 +14,7 @@ export function lazyTurnRuntime(lazy: () => Promise<Real>, startSkillRun: SkillR
       return rt.scope ? rt.scope(channel, fn) : fn();
     },
     adopt: async (a, c, r) => (await lazy()).adopt?.(a, c, r),
-    admit: async (a, e) => (await lazy()).admit(a, e),
+    admit: async (a, e, cloud) => (await lazy()).admit(a, e, cloud),
     runTurn: async (i, k) => (await lazy()).runTurn(i, k),
     postNotice: async (i) => (await lazy()).postNotice(i),
     skillActs: async () => (await lazy()).skillActs(),
