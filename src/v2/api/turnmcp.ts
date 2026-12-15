@@ -12,6 +12,9 @@ export interface TurnMcpServerConfig {
   url: string;
   /** Header name -> the environment variable of runtime-api that holds its value. */
   headersEnv?: Record<string, string>;
+  /** The agent's turns get ONLY its turn servers: no tool of the harness's own (no shell, no file or web tool) and no `tonoman` command. A grant list,
+   *  not a deny list. The same for every entry of one agent. */
+  only?: boolean;
 }
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
@@ -20,11 +23,11 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 export function checkTurnMcpConfig(v: unknown): TurnMcpServerConfig[] {
   if (v === undefined) return [];
   if (!Array.isArray(v)) throw new Error("config: turnMcpServers must be a list");
-  return v.map((raw, i) => {
+  const list: TurnMcpServerConfig[] = v.map((raw, i) => {
     const at = `config: turnMcpServers[${i}]`;
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`${at} must be an object`);
     const e = raw as Record<string, unknown>;
-    for (const k of Object.keys(e)) if (!["agent", "name", "url", "headersEnv"].includes(k)) throw new Error(`${at}: "${k}" is not known (agent, name, url, headersEnv)`);
+    for (const k of Object.keys(e)) if (!["agent", "name", "url", "headersEnv", "only"].includes(k)) throw new Error(`${at}: "${k}" is not known (agent, name, url, headersEnv, only)`);
     if (typeof e.agent !== "string" || !e.agent) throw new Error(`${at} needs an agent id`);
     if (typeof e.name !== "string" || typeof e.url !== "string") throw new Error(`${at} (agent "${e.agent}") needs a name and a url`);
     const headersEnv: Record<string, string> = {};
@@ -35,8 +38,22 @@ export function checkTurnMcpConfig(v: unknown): TurnMcpServerConfig[] {
         headersEnv[h] = envName;
       }
     }
-    return { agent: e.agent, name: e.name, url: e.url, headersEnv };
+    if (e.only !== undefined && typeof e.only !== "boolean") throw new Error(`${at} (${e.name}): only must be true or false`);
+    return { agent: e.agent, name: e.name, url: e.url, headersEnv, ...(e.only ? { only: true } : {}) };
   });
+  // One agent is either only its servers or not: entries that disagree are a mistake, never resolved by order.
+  const only = new Map<string, boolean>();
+  for (const e of list) {
+    const was = only.get(e.agent);
+    if (was !== undefined && was !== !!e.only) throw new Error(`config: turnMcpServers of agent "${e.agent}": every entry must say the same "only"`);
+    only.set(e.agent, !!e.only);
+  }
+  return list;
+}
+
+/** PURE: the agents whose turns get only their turn servers. */
+export function turnMcpOnlyAgents(list: TurnMcpServerConfig[]): Set<string> {
+  return new Set(list.filter((e) => e.only).map((e) => e.agent));
 }
 
 /** Builds each agent's servers, with the header values from `env`. Run once at start: a missing variable or a server the rule refuses stops the start. */
@@ -63,11 +80,16 @@ export function resolveTurnMcpServers(list: TurnMcpServerConfig[], env: NodeJS.P
 }
 
 /** PURE: the claim payload of a turn, with its agent's servers (and the operator's http host list, so the worker applies the same rule). Others are unchanged. */
-export function withTurnMcp(kind: string, payload: unknown, servers: Map<string, McpHttpServer[]> | undefined, allowedHttpHosts: readonly string[] | undefined): unknown {
+export function withTurnMcp(kind: string, payload: unknown, servers: Map<string, McpHttpServer[]> | undefined, allowedHttpHosts: readonly string[] | undefined, onlyAgents?: ReadonlySet<string>): unknown {
   if (kind !== "turn" || !servers?.size || !payload || typeof payload !== "object") return payload;
   const p = payload as { agent?: unknown; agentId?: unknown };
   const agent = typeof p.agent === "string" ? p.agent : typeof p.agentId === "string" ? p.agentId : undefined;
   const list = agent ? servers.get(agent) : undefined;
   if (!list?.length) return payload;
-  return { ...(payload as object), mcpServers: list.map((s) => ({ name: s.name, url: s.url, headers: { ...s.headers } })), ...(allowedHttpHosts?.length ? { mcpAllowedHosts: [...allowedHttpHosts] } : {}) };
+  return {
+    ...(payload as object),
+    mcpServers: list.map((s) => ({ name: s.name, url: s.url, headers: { ...s.headers } })),
+    ...(allowedHttpHosts?.length ? { mcpAllowedHosts: [...allowedHttpHosts] } : {}),
+    ...(agent && onlyAgents?.has(agent) ? { mcpOnly: true } : {}),
+  };
 }

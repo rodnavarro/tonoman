@@ -16,6 +16,8 @@ export interface TurnMcp {
   /** The config file of this turn's servers (mode 600). */
   file: string;
   names: string[];
+  /** The agent's turns get only these servers: no tool of the harness's own, no `tonoman` command (the operator's `only`). */
+  only?: boolean;
 }
 
 const store = new AsyncLocalStorage<TurnMcp>();
@@ -30,7 +32,7 @@ export const TURN_MCP_DIR_PREFIX = "tonoman-job-turnmcp-";
 
 /** Runs `fn` with the turn's MCP servers in place, when its claim has any. Throws (names only) when a server is refused or cannot be reached. */
 export async function withTurnMcpServers<R>(
-  p: { mcpServers?: unknown; mcpAllowedHosts?: unknown },
+  p: { mcpServers?: unknown; mcpAllowedHosts?: unknown; mcpOnly?: unknown },
   fn: () => Promise<R>,
   o: { lookup?: (host: string) => Promise<{ address: string }[]>; tmpRoot?: string } = {},
 ): Promise<R> {
@@ -45,7 +47,7 @@ export async function withTurnMcpServers<R>(
     const file = path.join(dir, "mcp.json");
     const config = { mcpServers: Object.fromEntries(pins.servers.map((s) => [s.name, { type: "http", url: s.url, headers: s.headers }])) };
     await fs.writeFile(file, JSON.stringify(config), { mode: 0o600, flag: "wx" });
-    return await store.run({ file, names: checked.servers.map((s) => s.name) }, fn);
+    return await store.run({ file, names: checked.servers.map((s) => s.name), ...(p.mcpOnly === true ? { only: true } : {}) }, fn);
   } finally {
     await pins?.close().catch(() => {});
     await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
@@ -57,5 +59,7 @@ export async function withTurnMcpServers<R>(
 export function withTurnMcpRequest<T extends Partial<TurnRequest>>(req: T, mcp: TurnMcp | undefined = currentTurnMcp()): T {
   if (!mcp || req.lean || req.mcpOnly) return req;
   if (req.runAs) throw new Error("the MCP servers of this agent cannot be given to a turn that runs as its own user");
-  return { ...req, mcpConfigFile: mcp.file, mcpServerNames: [...mcp.names] };
+  // `only`: the run is its servers alone, as a job that brings its own is (`--tools ""`, no `tonoman` command: cliRun gives none to an mcpOnly run), and it
+  // stops with a message naming the server when one is not there, rather than answering with no tools.
+  return { ...req, mcpConfigFile: mcp.file, mcpServerNames: [...mcp.names], ...(mcp.only ? { mcpOnly: true } : {}) };
 }
