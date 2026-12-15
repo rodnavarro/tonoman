@@ -40,6 +40,9 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ include "tr.internalSecret" $ }}, key: {{ $env }}_WORKER_TOKEN } }
             - { name: TONOMAN_WORKER_SLOTS, value: {{ .slots | default $.Values.worker.slots | quote }} }
             - { name: TONOMAN_INFERENCE, value: {{ $.Values.worker.inference | default $.Values.inference.mode | quote }} }
+            {{- if $.Values.worker.gatewayServesLogins }}
+            - { name: TONOMAN_GATEWAY_SERVES_LOGINS, value: "1" }
+            {{- end }}
             - { name: TONOMAN_TURN_USERS, value: {{ $.Values.worker.turnUsers | quote }} }
             - { name: HOME, value: /home/tonoman }
             - { name: TONOMAN_ALIVE_FILE, value: /tmp/tonoman-alive }
