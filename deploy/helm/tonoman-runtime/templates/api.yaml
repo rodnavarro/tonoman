@@ -65,6 +65,19 @@ spec:
             {{- with .Values.mcp.allowedHosts }}
             - { name: TONOMAN_JOB_MCP_ALLOWED_HOSTS, value: {{ join "," . | quote }} }
             {{- end }}
+            {{- range $i, $s := .Values.turnMcpServers }}
+            {{- range $j, $hd := $s.headers }}
+            {{- $env := printf "TONOMAN_TURN_MCP_%d_%d" $i $j }}
+            {{- if $hd.prefix }}
+            - name: {{ $env }}_RAW
+              valueFrom: { secretKeyRef: { name: {{ required "turnMcpServers[].headers[].secret is required" $hd.secret | quote }}, key: {{ required "turnMcpServers[].headers[].key is required" $hd.key | quote }} } }
+            - { name: {{ $env }}, value: {{ printf "%s$(%s_RAW)" $hd.prefix $env | quote }} }
+            {{- else }}
+            - name: {{ $env }}
+              valueFrom: { secretKeyRef: { name: {{ required "turnMcpServers[].headers[].secret is required" $hd.secret | quote }}, key: {{ required "turnMcpServers[].headers[].key is required" $hd.key | quote }} } }
+            {{- end }}
+            {{- end }}
+            {{- end }}
             - name: TONOMAN_GATEWAY_SECRET
               valueFrom: { secretKeyRef: { name: {{ include "tr.internalSecret" . }}, key: TONOMAN_GATEWAY_SECRET } }
             {{- if .Values.api.secretMounts.names }}

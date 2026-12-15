@@ -12,6 +12,12 @@
 {{- if .model }}{{- $_ := set $a "model" .model -}}{{- end -}}
 {{- $agents = append $agents $a -}}
 {{- end }}
+{{- $turnMcp := list -}}
+{{- range $i, $s := .Values.turnMcpServers -}}
+{{- $h := dict -}}
+{{- range $j, $hd := $s.headers -}}{{- $_ := set $h $hd.name (printf "TONOMAN_TURN_MCP_%d_%d" $i $j) -}}{{- end -}}
+{{- $turnMcp = append $turnMcp (dict "agent" (required "turnMcpServers[].agent is required" $s.agent) "name" (required "turnMcpServers[].name is required" $s.name) "url" (required "turnMcpServers[].url is required" $s.url) "headersEnv" $h) -}}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -19,4 +25,6 @@ metadata:
   labels: {{- include "tr.labels" . | nindent 4 }}
 data:
   runtime.json: |
-    {{- dict "pools" $pools "agents" $agents | toPrettyJson | nindent 4 }}
+    {{- $cfg := dict "pools" $pools "agents" $agents -}}
+    {{- if $turnMcp }}{{- $_ := set $cfg "turnMcpServers" $turnMcp -}}{{- end }}
+    {{- $cfg | toPrettyJson | nindent 4 }}

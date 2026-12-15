@@ -197,3 +197,38 @@ describe.skipIf(!hasHelm)("runtime chart: the gateway serves the logins", () => 
     expect(api).not.toContain("TONOMAN_GATEWAY_SERVES_LOGINS");
   });
 });
+
+describe.skipIf(!hasHelm)("runtime chart: the MCP servers of agents' turns", () => {
+  const one = [
+    "--set", "image.tag=t",
+    "--set", "mcp.allowedHosts[0]=tools.example.svc.cluster.local",
+    "--set", "turnMcpServers[0].agent=agent-a",
+    "--set", "turnMcpServers[0].name=tools",
+    "--set", "turnMcpServers[0].url=http://tools.example.svc.cluster.local:3000/mcp",
+    "--set", "turnMcpServers[0].headers[0].name=Authorization",
+    "--set", "turnMcpServers[0].headers[0].secret=tools-token",
+    "--set", "turnMcpServers[0].headers[0].key=TOKEN",
+  ];
+
+  it("is off by default: no list in the config, no env", () => {
+    const out = render(["--set", "image.tag=t"]);
+    expect(out).not.toContain("turnMcpServers");
+    expect(out).not.toContain("TONOMAN_TURN_MCP_");
+  });
+
+  it("puts the list in the config with the header named by variable, and the value from the Secret key on runtime-api only", () => {
+    const out = render(one);
+    expect(out).toContain('"turnMcpServers": [');
+    expect(out).toContain('"Authorization": "TONOMAN_TURN_MCP_0_0"');
+    const api = out.split("---").find((d) => /kind: Deployment/.test(d) && /component: api/.test(d)) ?? "";
+    const worker = out.split("---").find((d) => /kind: Deployment/.test(d) && /component: worker/.test(d)) ?? "";
+    expect(api).toContain('- name: TONOMAN_TURN_MCP_0_0\n              valueFrom: { secretKeyRef: { name: "tools-token", key: "TOKEN" } }');
+    expect(worker).not.toContain("TONOMAN_TURN_MCP_");
+  });
+
+  it("a prefix goes before the Secret's value through a second variable, so the Secret holds the bare token", () => {
+    const out = render([...one, "--set-string", "turnMcpServers[0].headers[0].prefix=Bearer "]);
+    expect(out).toContain('- name: TONOMAN_TURN_MCP_0_0_RAW\n              valueFrom: { secretKeyRef: { name: "tools-token", key: "TOKEN" } }');
+    expect(out).toContain('- { name: TONOMAN_TURN_MCP_0_0, value: "Bearer $(TONOMAN_TURN_MCP_0_0_RAW)" }');
+  });
+});

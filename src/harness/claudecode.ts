@@ -297,6 +297,12 @@ export function localEnv(
 
 /** PURE: this turn's shell runs `tonoman` and nothing else — it has `tonoman`, and its agent is not
  *  set to a full shell. A lean turn has no tools, so no shell to speak of. */
+/** PURE: the tools of the MCP servers the operator gave this turn (`mcp__<server>`, every tool of that server and no other). None for a lean run or a job. */
+export function turnMcpAllowed(req: TurnRequest): string[] {
+  if (req.lean || req.mcpOnly || !req.mcpConfigFile) return [];
+  return (req.mcpServerNames ?? []).filter((n) => /^[A-Za-z0-9_-]{1,40}$/.test(n)).map((n) => `mcp__${n}`);
+}
+
 function tonomanOnly(req: TurnRequest): boolean {
   return !req.lean && !!req.cli && req.shell !== "full";
 }
@@ -350,7 +356,7 @@ export class Runner implements TurnRunner {
       // before it runs — compound commands and substitutions included (CLI-ONLY-THIS-COMMAND). That
       // needs permissions ON: headless, anything not allowed is refused, never asked. A turn that
       // lost `tonoman` has no shell at all (below); only an agent set to a full shell runs unasked.
-      ...(tonomanOnly(req) ? ["--permission-mode", "default", "--allowedTools", req.webSearch === false ? "Bash(tonoman:*)" : "Bash(tonoman:*),WebSearch"] : ["--dangerously-skip-permissions"]),
+      ...(tonomanOnly(req) ? ["--permission-mode", "default", "--allowedTools", ["Bash(tonoman:*)", ...(req.webSearch === false ? [] : ["WebSearch"]), ...turnMcpAllowed(req)].join(",")] : ["--dangerously-skip-permissions"]),
       // NO MCP SERVER THIS AGENT WAS NOT EXPLICITLY GIVEN.
       //
       // `--setting-sources user` reads the account's own configuration, and on a claude.ai
@@ -489,7 +495,7 @@ export class Runner implements TurnRunner {
       const given = { ...(this.o.harnessEnv ?? {}), ...(currentHarnessEnv() ?? {}) };
       const env = { ...(req.cli && !req.lean ? withCli(base, req.cli) : base), ...given };
       // The servers of a job are reached through the worker's own proxy on the loopback (cloud#448): never through an HTTP proxy that the worker's environment has.
-      if (req.mcpOnly) Object.assign(env, withLoopbackNoProxy(env));
+      if (req.mcpOnly || req.mcpServerNames?.length) Object.assign(env, withLoopbackNoProxy(env));
       // Through the gateway the harness holds no cloud credential, whatever the worker's environment has now: the gateway signs.
       if (usesGateway(given)) dropAwsCredentials(env);
       // History is no longer shared between people (D-THREAD-HISTORY): each person's login keeps
