@@ -44,6 +44,29 @@ describe("the lazy turn runtime", () => {
     expect(Object.keys(lazy).sort()).toEqual(Object.keys(real).sort());
   });
 
+  it("forwards a sign-in from the Hub's page to the real runtime (auth_start, auth_code)", async () => {
+    const calls: unknown[][] = [];
+    const real = {
+      signInStart: async (...a: unknown[]) => (calls.push(["start", ...a]), { ok: true as const, url: "https://claude.example/oauth" }),
+      signInFinish: async (...a: unknown[]) => (calls.push(["finish", ...a]), { ok: true as const }),
+    } as never;
+    const lazy = lazyTurnRuntime(async () => real, async () => {});
+    expect(await lazy.signInStart!("a1", undefined)).toEqual({ ok: true, url: "https://claude.example/oauth" });
+    expect(await lazy.signInFinish!("a1", undefined, "hub", "code-1")).toEqual({ ok: true });
+    expect(calls).toEqual([
+      ["start", "a1", undefined],
+      ["finish", "a1", undefined, "hub", "code-1"],
+    ]);
+  });
+
+  it("the worker's handler answers a Hub sign-in through it, not with 'cannot sign an agent in'", async () => {
+    const { makeHandler } = await import("./main");
+    const real = { signInStart: async () => ({ ok: true as const, url: "https://claude.example/oauth" }) } as never;
+    const handler = makeHandler({} as never, lazyTurnRuntime(async () => real, async () => {}));
+    const out = await handler({ kind: "auth_start", payload: { agent: "a1" } } as never, { signal: new AbortController().signal } as never);
+    expect(out).toEqual({ state: "done", result: { ok: true, url: "https://claude.example/oauth" } });
+  });
+
   it("is what main.ts gives the handler as `turns`", () => {
     const main = readFileSync(join(__dirname, "main.ts"), "utf8");
     expect(main).toMatch(/const turns = lazyTurnRuntime\(lazy,/);
