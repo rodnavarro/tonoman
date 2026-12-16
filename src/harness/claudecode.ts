@@ -312,13 +312,23 @@ export function mcpOnlyAllowed(req: TurnRequest): string[] {
 /** PURE: the permission flags of a run. A `tonoman` turn and an MCP-ONLY run name what they may call, with permissions ON (headless, anything else is
  *  refused, never asked). An MCP-only run must not lean on `--dangerously-skip-permissions`: an organisation's managed settings can switch that mode off
  *  (`permissions.disableBypassPermissionsMode`), and Claude then asks for every tool of its servers, which a headless run refuses, so none of them works. */
-export function permissionArgs(req: TurnRequest): string[] {
+export function permissionArgs(req: TurnRequest, closedShell?: boolean): string[] {
   if (tonomanOnly(req)) return ["--permission-mode", "default", "--allowedTools", ["Bash(tonoman:*)", ...(req.webSearch === false ? [] : ["WebSearch"]), ...turnMcpAllowed(req)].join(",")];
   // An MCP-only run never runs with the bypass: with its servers it names their tools; with none left (none given, or every name refused) it fails
   // closed, under normal permissions with nothing allowed (and `--tools ""` below), so it has no tool at all.
   if (req.mcpOnly && !req.lean) {
     const mcp = mcpOnlyAllowed(req);
     return mcp.length ? ["--permission-mode", "default", "--allowedTools", mcp.join(",")] : ["--permission-mode", "default"];
+  }
+  // A run with no tool at all: nothing to allow, and no bypass to lean on.
+  if (req.lean) return ["--permission-mode", "default"];
+  // On a worker that closes the shell (the platform's own), no run leans on the bypass either: an organisation can switch that mode off for every
+  // login of its members (#699). The run names what it HAS, under normal permissions: web search unless it is off, the tools of its MCP servers
+  // (the turn's and the registry's). Only an agent the operator set to a full shell keeps the bypass, and a self-hosted runner keeps its own list.
+  if (closedShell && req.shell !== "full") {
+    const names = [...turnMcpAllowed(req), ...(req.mcpServers ?? []).map((s) => s.name).filter((n) => /^[A-Za-z0-9_-]{1,40}$/.test(n)).map((n) => `mcp__${n}`)];
+    const allow = [...(req.webSearch === false ? [] : ["WebSearch"]), ...new Set(names)];
+    return ["--permission-mode", "default", ...(allow.length ? ["--allowedTools", allow.join(",")] : [])];
   }
   return ["--dangerously-skip-permissions"];
 }
@@ -376,7 +386,7 @@ export class Runner implements TurnRunner {
       // before it runs — compound commands and substitutions included (CLI-ONLY-THIS-COMMAND). That
       // needs permissions ON: headless, anything not allowed is refused, never asked. A turn that
       // lost `tonoman` has no shell at all (below); only an agent set to a full shell runs unasked.
-      ...permissionArgs(req),
+      ...permissionArgs(req, this.o.closedShell),
       // NO MCP SERVER THIS AGENT WAS NOT EXPLICITLY GIVEN.
       //
       // `--setting-sources user` reads the account's own configuration, and on a claude.ai

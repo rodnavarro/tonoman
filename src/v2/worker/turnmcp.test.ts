@@ -195,7 +195,7 @@ describe("only: the agent's turns get its servers and nothing else", () => {
     expect(withTurnMcpRequest({ prompt: "hi" }, { file: "/x/mcp.json", names: ["tools"] }).mcpOnly).toBeUndefined();
   });
 
-  it("end to end with a turn token: no tonoman command, and Claude Code gets --tools \"\", the servers' file and no allow or deny list", async () => {
+  it("end to end with a turn token: no tonoman command, and Claude Code gets --tools \"\", the servers' file, an allow-list of exactly its servers' tools (normal permissions, no bypass, #699) and no deny list", async () => {
     const reqs: TurnRequest[] = [];
     const run = async function* (req: TurnRequest): AsyncGenerator<TurnEvent> {
       reqs.push(req);
@@ -215,7 +215,9 @@ describe("only: the agent's turns get its servers and nothing else", () => {
     expect(flag(args, "--tools")).toBe("");
     expect(flag(args, "--mcp-config")).toBe("/x/mcp.json");
     expect(args).toContain("--strict-mcp-config");
-    expect(args).not.toContain("--allowedTools");
+    expect(flag(args, "--allowedTools")).toBe("mcp__tools");
+    expect(flag(args, "--permission-mode")).toBe("default");
+    expect(args).not.toContain("--dangerously-skip-permissions");
     expect(args).not.toContain("--disallowedTools");
     expect(args.join(" ")).not.toContain("tonoman:");
   });
