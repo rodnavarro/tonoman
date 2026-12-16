@@ -50,6 +50,8 @@ export interface TurnUsage {
   /** The speaker's own plan allowance as this turn left it (5h/7d), when the harness reads it from
    *  the turn itself — codex's rollout. Claude's comes from the account usage API instead. */
   accountWindows?: { key: string; usedPct: number; resetAt?: string }[];
+  /** The run reached its model through the platform's gateway (Bedrock, an API key, an endpoint), not a Claude login: it has no account windows (5h/7d) to show. */
+  gateway?: boolean;
 }
 
 /** One normalized event emitted by a harness turn (A2). */

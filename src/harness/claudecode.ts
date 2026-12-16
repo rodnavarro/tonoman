@@ -511,6 +511,8 @@ export class Runner implements TurnRunner {
     // Reserved before it starts and released exactly once — on a start that failed as on an exit —
     // so a user's last run ending is always noticed (TURNUSER-DIES-WITH-THE-TURN).
     let release: () => void = () => {};
+    // Whether this run reaches its model through the platform's gateway (it then has no Claude login's account windows).
+    const viaGateway = usesGateway({ ...(this.o.harnessEnv ?? {}), ...(currentHarnessEnv() ?? {}) });
     if (this.o.local) {
       // Backend-aware env (backend-*): bedrock sets CLAUDE_CODE_USE_BEDROCK, subscription clears it.
       // `req.configHome` overrides the runner's per-agent default for THIS turn only — set when the
@@ -604,6 +606,7 @@ export class Runner implements TurnRunner {
 
     let sawResult = false;
     let parseErr: Error | undefined;
+    let runModel: string | null = null;
     try {
       const tap = lineTap.getStore();
       for await (const line of rl) {
@@ -619,8 +622,11 @@ export class Runner implements TurnRunner {
           }
         }
         if (trace !== "off") for (const t of decodeTrace(line, trace)) console.error(`gateway: [${label}] ${t}`);
-        const ev = parseLine(line.trim());
+        runModel = initModelOf(line) ?? runModel;
+        let ev = parseLine(line.trim());
         if (!ev) continue;
+        // The usage names the model this run started with, and says when it went through the gateway (#699: the footer and the record).
+        if (ev.kind === "done" && ev.usage) ev = { ...ev, usage: usageOfRun(ev.usage, { model: runModel, modelUsage: modelUsageOf(line), gateway: viaGateway }) };
         // Cap hit: stream a plain "paused" note (a normal text delta, so it lands in the reply on
         // every channel) BEFORE the done — so a truncated turn reads as a graceful pause, not a
         // silent stop or a failure.
@@ -776,6 +782,39 @@ export function toolPreview(name: string, input: Record<string, unknown> | undef
 /** Parses one NDJSON line into at most one normalized event. Live text comes from
  * partial-message deltas; the final answer from the result line. A tool step surfaces from the
  * "assistant" message (name + arg preview); its redundant summary text is ignored. */
+/** PURE: the model Claude Code's `system init` line says this run uses. Null for any other line. */
+export function initModelOf(line: string): string | null {
+  if (!line.includes('"init"')) return null;
+  try {
+    const l = JSON.parse(line) as { type?: string; subtype?: string; model?: unknown };
+    return l?.type === "system" && l.subtype === "init" && typeof l.model === "string" && l.model ? l.model : null;
+  } catch {
+    return null;
+  }
+}
+
+/** PURE: the per-model usage of a `result` line (for the context window of the run's own model). */
+function modelUsageOf(line: string): Record<string, { contextWindow?: number }> | undefined {
+  if (!line.includes('"modelUsage"')) return undefined;
+  try {
+    return (JSON.parse(line) as { modelUsage?: Record<string, { contextWindow?: number }> }).modelUsage;
+  } catch {
+    return undefined;
+  }
+}
+
+/** PURE: the usage of a run, named after the model the run STARTED with (`init`), not the one with the most tokens in `modelUsage`: an Opus run whose
+ *  side calls (or a resumed session's history) listed Sonnet with more tokens was shown as "Sonnet" (#699). Its context window is that model's own, when
+ *  `modelUsage` lists it. `gateway`: the run went through the platform's gateway, so it has no account windows. */
+export function usageOfRun(u: import("../core/contracts").TurnUsage, run: { model?: string | null; modelUsage?: Record<string, { contextWindow?: number }>; gateway?: boolean }): import("../core/contracts").TurnUsage {
+  let out = u;
+  if (run.model) {
+    const entry = Object.entries(run.modelUsage ?? {}).find(([name]) => name === run.model || name.startsWith(`${run.model}[`));
+    out = { ...out, model: run.model.replace(/^claude-/, ""), ...(entry?.[1].contextWindow ? { contextWindow: entry[1].contextWindow } : {}) };
+  }
+  return run.gateway ? { ...out, gateway: true } : out;
+}
+
 export function parseLine(line: string): TurnEvent | null {
   if (!line) return null;
   let rl: RawLine;
