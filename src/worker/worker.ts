@@ -1279,7 +1279,7 @@ export interface TurnDepsCtx {
   /** v2: the tools the running turn allows (promptblocks.ts). Absent in v1. */
   promptTools?: () => import("./promptblocks").AllowedTools;
   /** v2: the platform failure of the running turn's tools, if any (platformfailure.ts). Absent in v1. */
-  platformFailure?: () => { cause: string; tool: string } | undefined;
+  platformFailure?: () => { cause: string; tool: string; blocked: boolean } | undefined;
   /** v2: files a recap into the vault through Tonoman Cloud (no git, no checkout). Absent in v1. */
   recapVault?: {
     publish(setting: { named?: string; secondbrainIds?: string[] }, filing: import("../brains/skillpublish").RecapFiling): Promise<{ published: boolean; path: string; route: string }>;

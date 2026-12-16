@@ -748,13 +748,22 @@ describe("a tried turn (CONVO-TRY-* in Tonoman Cloud)", () => {
 });
 
 describe("#699: what the person sees when the platform fails a tool, and the work line", () => {
-  it("a tool failed on the platform's side: the answer is the fixed line, never the model's account of it", async () => {
+  it("every tool the turn tried failed on the platform's side: the answer is the fixed line, never the model's account of it", async () => {
     const { acts } = build({ audience: { kind: "self" }, uses: [], answer: "The platform blocked my store data tools, so here is why..." }, undefined, undefined, {
-      platformFailure: () => ({ cause: "permission", tool: "mcp__store__top_sellers" }),
+      platformFailure: () => ({ cause: "permission", tool: "mcp__store__top_sellers", blocked: true }),
     });
     await acts.runTurn(turn("T/D1"));
     expect(inThread().at(-1)).toBe(PLATFORM_TOOL_FAILURE);
     expect(JSON.stringify(inThread())).not.toContain("blocked my store data tools");
+  });
+
+  it("one platform failure among tools that answered: the model's answer is posted whole (a transient timeout never blanks a good answer)", async () => {
+    const { acts } = build({ audience: { kind: "self" }, uses: [], answer: "Top seller last week: propane, 412 units." }, undefined, undefined, {
+      platformFailure: () => ({ cause: "unreachable", tool: "mcp__store__refresh", blocked: false }),
+    });
+    await acts.runTurn(turn("T/D1"));
+    expect(inThread().at(-1)).toMatch(/Top seller last week: propane, 412 units\./);
+    expect(inThread()).not.toContain(PLATFORM_TOOL_FAILURE);
   });
 
   it("no platform failure: the model's answer, as before", async () => {

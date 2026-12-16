@@ -244,7 +244,10 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     const b = await buildTurnDeps({
       turnConnections: connections,
       promptTools: turnPromptTools,
-      platformFailure: () => traces.getStore()?.tools.platformFailure,
+      platformFailure: () => {
+        const t = traces.getStore()?.tools;
+        return t?.platformFailure ? { cause: t.platformFailure.cause, tool: t.platformFailure.tool, blocked: t.platformBlocked } : undefined;
+      },
       // A tool call has the token in its own context; a poll or a run has it in the item's environment.
       // The context note of a turn: made from Cloud's answers for the token of THAT turn (turnnote.ts), because a v2 worker never runs the sync that makes v1's note.
       turnNote: createTurnNote({
@@ -401,7 +404,7 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
         if (login) await logins.save(login.agent, login.person).catch((e) => log(`login: ${login.agent}: ${(e as Error).message}`));
         // The platform's failure, said in the log once per turn: the cause and the tool, never the person's words (#699).
         const pf = tools.platformFailure;
-        if (pf) log(`turn: ${input.agent} platform tool failure: ${pf.cause} (${pf.tool}); the person was given the fixed line`);
+        if (pf) log(`turn: ${input.agent} platform tool failure: ${pf.cause} (${pf.tool}); ${tools.platformBlocked ? "no tool answered: the person was given the fixed line" : "other tools answered: the model's answer stands"}`);
       }
       return { usage: state.usage };
     },

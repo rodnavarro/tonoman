@@ -209,8 +209,9 @@ export interface TurnDeps {
   turnNote?(cfg: AgentConfig): Promise<string>;
   /** v2: the tools THIS turn allows (promptblocks.ts); a block of the prompt that speaks of another tool is left out. Absent = every tool (v1). */
   promptTools?(): import("./promptblocks").AllowedTools;
-  /** v2: a tool of THIS turn failed on the platform's side (platformfailure.ts). Then the words stop showing and the answer is the fixed line. */
-  platformFailure?(): { cause: string; tool: string } | undefined;
+  /** v2: a tool of THIS turn failed on the platform's side (platformfailure.ts). From then on the words are held; at the end, the answer is the
+   *  fixed line only if no MCP call answered at all (`blocked`), else the model's answer is posted whole. */
+  platformFailure?(): { cause: string; tool: string; blocked: boolean } | undefined;
   publishToVault?(agent: string, filing: import("../brains/skillpublish").RecapFiling): Promise<{ published: boolean; path: string; route: string }>;
   skillBrain?: {
     target(agent: string, user: string | undefined, skill: string): Promise<SkillBrainTarget | { error: string } | undefined>;
@@ -1659,7 +1660,7 @@ async function oneTurn(deps: TurnDeps, input: TurnInput, sink?: CaptureSink): Pr
 
     const footer = await deps.footer?.(input.agent, input.conversation, usage, input.user).catch(() => null);
     // A tool the turn needed could not be used, on the platform's side: the person gets the fixed line, not the model's account of it (#699).
-    const body = deps.platformFailure?.() ? PLATFORM_TOOL_FAILURE : answer.trim() || "_(no answer)_";
+    const body = deps.platformFailure?.()?.blocked ? PLATFORM_TOOL_FAILURE : answer.trim() || "_(no answer)_";
     // ONE blank line. This was three newlines - two blank lines - on the reasoning that the footer
     // is metadata rather than the last paragraph of the answer, and so wanted visible separation.
     // In Slack it reads as detached instead: a stray line floating below the message, far enough

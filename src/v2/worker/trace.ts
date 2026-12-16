@@ -35,6 +35,13 @@ export class ToolTracker {
   private pending = new Map<string, { tool: string; input: unknown }>();
   /** The first tool call of this turn that failed on the platform's side (platformfailure.ts), if any. */
   platformFailure?: { cause: PlatformCause; tool: string; detail: string };
+  /** MCP tool calls of this turn that ran and answered (not an error). */
+  mcpAnswered = 0;
+  /** True when the turn had a platform failure and NO MCP call answered: the turn could not reach its data at all (#699). One transient
+   *  failure among calls that worked is not that, and the model's answer stands. */
+  get platformBlocked(): boolean {
+    return !!this.platformFailure && this.mcpAnswered === 0;
+  }
 
   constructor(private readonly rec: EventRecorder) {}
 
@@ -72,6 +79,7 @@ export class ToolTracker {
   }
 
   private emit(tool: string, input: unknown, output: string | null, isError: boolean, outputCut: boolean): void {
+    if (tool.startsWith("mcp__") && output !== null && !isError) this.mcpAnswered++;
     const cause = this.platformFailure ? undefined : platformCause(tool, output, isError);
     if (cause) this.platformFailure = { cause, tool, detail: (output ?? "").replace(/\s+/g, " ").slice(0, 200) };
     const i = cut(JSON.stringify(input ?? null) ?? "null");
