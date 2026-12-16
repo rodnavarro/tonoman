@@ -10,6 +10,7 @@ import { makeActivities, sessionKeyOf, type TurnBrains, type TurnRunReq } from "
 import { THREAD_NOTE, THREAD_NOTE_FAILED, type Audience } from "../brains/delivery";
 import type { TurnEvent } from "../core/contracts";
 import { sentFiles, type SentFiles } from "./sentfiles";
+import { PLATFORM_TOOL_FAILURE } from "./messages";
 
 /** Everything the turn did to the channel, in order. */
 let posted: { op: string; id?: string; text?: string | null }[];
@@ -46,6 +47,8 @@ interface Scenario {
   skills?: { name: string; version: number; config?: Record<string, unknown> }[];
   /** Exactly what the model emits, instead of the one-tool-then-answer default. */
   script?: () => AsyncIterable<TurnEvent>;
+  /** The agent's `showWorkLine` (#699). These tests describe the work line, so it is on unless a test says otherwise. */
+  showWorkLine?: boolean;
 }
 
 function build(sc: Scenario, provenanceStore = new Map<string, string[]>(), kept?: SentFiles, more: Record<string, unknown> = {}) {
@@ -128,7 +131,7 @@ function build(sc: Scenario, provenanceStore = new Map<string, string[]>(), kept
   };
   const acts = makeActivities({
     agent: () => ({
-      cfg: { name: "echo", guid: "g-echo", inference_provider: sc.provider ?? "claude", skills: sc.skills ?? [], principals: [{ kind: "slack_user_id", value: "UANA", label: "Ana" }] } as never,
+      cfg: { name: "echo", guid: "g-echo", showWorkLine: sc.showWorkLine ?? true, inference_provider: sc.provider ?? "claude", skills: sc.skills ?? [], principals: [{ kind: "slack_user_id", value: "UANA", label: "Ana" }] } as never,
       conn: { reply: () => reply } as never,
       run,
     }),
@@ -741,5 +744,44 @@ describe("a tried turn (CONVO-TRY-* in Tonoman Cloud)", () => {
     const { acts } = build({ audience: { kind: "self" }, uses: [], answer: "Hola." });
     expect(await acts.runTurn(turn("T/D1/1"))).toBeUndefined();
     expect(inThread().join("\n")).toContain("Hola.");
+  });
+});
+
+describe("#699: what the person sees when the platform fails a tool, and the work line", () => {
+  it("every tool the turn tried failed on the platform's side: the answer is the fixed line, never the model's account of it", async () => {
+    const { acts } = build({ audience: { kind: "self" }, uses: [], answer: "The platform blocked my store data tools, so here is why..." }, undefined, undefined, {
+      platformFailure: () => ({ cause: "permission", tool: "mcp__store__top_sellers", blocked: true }),
+    });
+    await acts.runTurn(turn("T/D1"));
+    expect(inThread().at(-1)).toBe(PLATFORM_TOOL_FAILURE);
+    expect(JSON.stringify(inThread())).not.toContain("blocked my store data tools");
+  });
+
+  it("one platform failure among tools that answered: the model's answer is posted whole (a transient timeout never blanks a good answer)", async () => {
+    const { acts } = build({ audience: { kind: "self" }, uses: [], answer: "Top seller last week: propane, 412 units." }, undefined, undefined, {
+      platformFailure: () => ({ cause: "unreachable", tool: "mcp__store__refresh", blocked: false }),
+    });
+    await acts.runTurn(turn("T/D1"));
+    expect(inThread().at(-1)).toMatch(/Top seller last week: propane, 412 units\./);
+    expect(inThread()).not.toContain(PLATFORM_TOOL_FAILURE);
+  });
+
+  it("no platform failure: the model's answer, as before", async () => {
+    const { acts } = build({ audience: { kind: "self" }, uses: [], answer: "Nothing sold on Sunday." }, undefined, undefined, { platformFailure: () => undefined });
+    await acts.runTurn(turn("T/D1"));
+    expect(inThread().at(-1)).toMatch(/Nothing sold on Sunday\./);
+  });
+
+  it("an agent that does not show the work line posts no note at all; its status still shows", async () => {
+    const { acts } = build({ audience: { kind: "self" }, uses: [], answer: "done", showWorkLine: false, silentMs: 1200 });
+    await acts.runTurn(turn("T/D1"));
+    expect(posted.filter((p) => p.op === "note")).toEqual([]);
+    expect(posted.some((p) => p.op === "working")).toBe(true);
+  });
+
+  it("an agent set to show it gets the work line", async () => {
+    const { acts } = build({ audience: { kind: "self" }, uses: [], answer: "done", showWorkLine: true, silentMs: 1200 });
+    await acts.runTurn(turn("T/D1"));
+    expect(posted.some((p) => p.op === "note" && p.text)).toBe(true);
   });
 });

@@ -1,5 +1,6 @@
 import type { CloudTool } from "../brains/broker";
 import { ALL_TOOLS } from "./promptblocks";
+import { PLATFORM_TOOL_FAILURE } from "./messages";
 // The turn, as a Temporal activity.
 //
 // It reuses the runtime that already exists rather than reimplementing it: the harness Runner
@@ -208,6 +209,9 @@ export interface TurnDeps {
   turnNote?(cfg: AgentConfig): Promise<string>;
   /** v2: the tools THIS turn allows (promptblocks.ts); a block of the prompt that speaks of another tool is left out. Absent = every tool (v1). */
   promptTools?(): import("./promptblocks").AllowedTools;
+  /** v2: a tool of THIS turn failed on the platform's side (platformfailure.ts). From then on the words are held; at the end, the answer is the
+   *  fixed line only if no MCP call answered at all (`blocked`), else the model's answer is posted whole. */
+  platformFailure?(): { cause: string; tool: string; blocked: boolean } | undefined;
   publishToVault?(agent: string, filing: import("../brains/skillpublish").RecapFiling): Promise<{ published: boolean; path: string; route: string }>;
   skillBrain?: {
     target(agent: string, user: string | undefined, skill: string): Promise<SkillBrainTarget | { error: string } | undefined>;
@@ -1243,7 +1247,7 @@ async function oneTurn(deps: TurnDeps, input: TurnInput, sink?: CaptureSink): Pr
       (rendering = rendering
         .catch(() => {})
         .then(async () => {
-          if (done || text === shown) return;
+          if (done || text === shown || deps.platformFailure?.()) return;
           if (!msgId) msgId = await reply.send(text);
           else await reply.update(msgId, text);
           shown = text;
@@ -1268,6 +1272,8 @@ async function oneTurn(deps: TurnDeps, input: TurnInput, sink?: CaptureSink): Pr
     // that does not move is indistinguishable from being stuck.
     const calls: worklog.ToolCall[] = [];
     if (sink) sink.calls = calls;
+    /** The work line is posted only for an agent set to show it (#699); the status of the turn ("working…") still shows, and the trace stays in the log. */
+    const workLine = found.cfg.showWorkLine === true;
     let current: worklog.ToolCall | undefined;
     let noteId = "";
     let noteText = "";
@@ -1306,7 +1312,7 @@ async function oneTurn(deps: TurnDeps, input: TurnInput, sink?: CaptureSink): Pr
       try {
         const elapsed = now - started;
         const text = worklog.liveNote(held ? [] : calls, elapsed, verb);
-        if (text !== noteText) {
+        if (workLine && text !== noteText) {
           noteText = text;
           noteId = (await reply.note?.(noteId || undefined, text)) ?? "";
         }
@@ -1653,7 +1659,8 @@ async function oneTurn(deps: TurnDeps, input: TurnInput, sink?: CaptureSink): Pr
     }
 
     const footer = await deps.footer?.(input.agent, input.conversation, usage, input.user).catch(() => null);
-    const body = answer.trim() || "_(no answer)_";
+    // A tool the turn needed could not be used, on the platform's side: the person gets the fixed line, not the model's account of it (#699).
+    const body = deps.platformFailure?.()?.blocked ? PLATFORM_TOOL_FAILURE : answer.trim() || "_(no answer)_";
     // ONE blank line. This was three newlines - two blank lines - on the reasoning that the footer
     // is metadata rather than the last paragraph of the answer, and so wanted visible separation.
     // In Slack it reads as detached instead: a stray line floating below the message, far enough
