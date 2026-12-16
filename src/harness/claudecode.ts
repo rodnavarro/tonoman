@@ -10,6 +10,7 @@
 // stdout into normalized TurnEvent values, reading by LINE (readline) so a JSON
 // object split across stdout chunks is never mis-parsed.
 
+import { knownZone } from "../core/timezone";
 import { spawn } from "node:child_process";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { accessSync, constants as fsConstants, promises as fsp } from "node:fs";
@@ -524,6 +525,8 @@ export class Runner implements TurnRunner {
       // The runner's own settings, then the turn's (the v2 worker gives a gateway token per work item; v1 gives none).
       const given = { ...(this.o.harnessEnv ?? {}), ...(currentHarnessEnv() ?? {}) };
       const env = { ...(req.cli && !req.lean ? withCli(base, req.cli) : base), ...given };
+      // The agent's day, not the machine's: Claude Code tells the model today's date from TZ (UTC on the platform's machines).
+      if (knownZone(req.timezone)) env.TZ = req.timezone;
       // The servers of a job are reached through the worker's own proxy on the loopback (cloud#448): never through an HTTP proxy that the worker's environment has.
       if (req.mcpOnly || req.mcpServerNames?.length) Object.assign(env, withLoopbackNoProxy(env));
       // Through the gateway the harness holds no cloud credential, whatever the worker's environment has now: the gateway signs.

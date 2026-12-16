@@ -132,6 +132,8 @@ export interface TurnRequest {
   mcpServerNames?: string[];
   /** optional: the turn's own working folder — its cwd, holding its attachments and nothing else. */
   cwd?: string;
+  /** The agent's time zone (IANA, "America/New_York"): the run's TZ, so the harness's own idea of today is the agent's, not the machine's UTC. */
+  timezone?: string;
 }
 
 /** Drives one harness turn and yields normalized events (A2). The iterable

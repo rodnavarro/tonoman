@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { redact, contextNote } from "./secondbrain";
+import { redact, contextNote, nowLine } from "./secondbrain";
 
 describe("redact", () => {
   it("removes the token from output, because the one place a credential leaks is an error nobody expected to contain one", () => {
@@ -66,8 +66,10 @@ describe("contextNote — whose accounts are whose, and what time it is", () => 
     expect(contextNote(ready, "UTC")).not.toContain("ALWAYS answer in their local time");
   });
 
-  it("is still empty when there is no second brain at all", () => {
-    expect(contextNote([], "America/New_York", [{ kind: "google", alias: "work" }])).toBe("");
+  it("with no second brain at all: no accounts and no brain text, only what time it is (#567: the clock is on every turn)", () => {
+    const now = new Date("2026-12-16T04:35:00Z");
+    expect(contextNote([], "America/New_York", [{ kind: "google", alias: "work" }], "", false, { now })).toBe(nowLine("America/New_York", now));
+    expect(contextNote([], "", [{ kind: "google", alias: "work" }])).toBe("");
   });
 });
 

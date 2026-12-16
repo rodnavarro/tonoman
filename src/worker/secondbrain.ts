@@ -13,6 +13,8 @@
 // tree in this pod and used for one clone, never written into the repository's remote URL on disk,
 // because `.git/config` would then hold it in plain text for anything that later reads the volume.
 
+import { knownZone } from "../core/timezone";
+export { knownZone };
 import { execFile } from "node:child_process";
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
@@ -154,6 +156,20 @@ export interface ConnectionNote {
   status?: string | null;
 }
 
+/** PURE (the moment is given): the line that tells the agent what time it is, in its zone. Without it the agent takes "today" from the
+ *  machine's clock, which is UTC: late in the evening in the Americas it called the next day "today", and that day's figures "yesterday". */
+export function nowLine(zone: string | undefined, now: Date = new Date()): string {
+  if (!knownZone(zone)) return "";
+  const when = new Intl.DateTimeFormat("en-US", { timeZone: zone, weekday: "short", month: "numeric", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }).format(now);
+  let name = zone;
+  try {
+    name = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "longGeneric" }).formatToParts(now).find((p) => p.type === "timeZoneName")?.value ?? zone;
+  } catch {
+    // an older ICU: the zone's own name is enough
+  }
+  return `It is now ${when} ${name}${name === zone ? "" : ` (${zone})`}. "Today" means that date there; give times in that zone.`;
+}
+
 export function contextNote(
   ready: { dir: string; label: string }[],
   timezone = "",
@@ -163,7 +179,7 @@ export function contextNote(
   /** Brains are on: knowledge comes through the brain tool, so no checkout path is given out. */
   viaBrains = false,
   /** v2 only. `unreadable`: the kinds of account whose list could not be read this turn (named as unknown, never as "none"). `zoneOf: "tenant"`: the zone is the organization's, not a fact about this person. */
-  opts: { unreadable?: string[]; zoneOf?: "person" | "tenant"; /** False: a turn with no tool that reaches accounts or brains (promptblocks.ts): only the name and the clock. */ withTools?: boolean } = {},
+  opts: { unreadable?: string[]; zoneOf?: "person" | "tenant"; /** False: a turn with no tool that reaches accounts or brains (promptblocks.ts): only the name and the clock. */ withTools?: boolean; /** The moment of the turn (tests); now when absent. */ now?: Date } = {},
 ): string {
   // WHO THE AGENT CURRENTLY IS. The name lives in the registry and can be changed from the Hub; the
   // identity/instructions prose is written once and goes stale the moment it is. So the live name is
@@ -178,7 +194,9 @@ export function contextNote(
         `and refer to yourself as ${name}.`,
       ].join("\n")
     : "";
-  if (ready.length === 0 && !viaBrains) return naming;
+  // WHAT TIME IT IS, on every turn, with tools or without: the one fact the agent cannot know from its machine.
+  const now = nowLine(timezone, opts.now);
+  if (ready.length === 0 && !viaBrains) return [naming, now].filter(Boolean).join("\n\n");
   const noTools = opts.withTools === false;
   const lines = ready.map((r) => `- ${r.label}: ${r.dir}`).join("\n");
   // WHAT TIME IT IS FOR THIS PERSON. A recap page carries a UTC instant and a local rendering, and
@@ -188,13 +206,16 @@ export function contextNote(
     timezone && timezone !== "UTC"
       ? [
           "",
+          ...(now ? [now] : []),
           opts.zoneOf === "tenant" ? `The organization's time zone is ${timezone}. A recap page carries "datetime" (a UTC instant) and` : `This person is in ${timezone}. A recap page carries "datetime" (a UTC instant) and`,
           '"local_time" (the same moment on their clock). The filename stamp is UTC.',
           ...(opts.zoneOf === "tenant"
             ? ["Answer in that zone, and name it whenever a time could be mistaken. If the person says they are elsewhere, use theirs."]
             : ["ALWAYS answer in their local time, and name the zone whenever a time could be mistaken."]),
         ].join("\n")
-      : "";
+      : now
+        ? ["", now].join("\n")
+        : "";
   // WHOSE ACCOUNTS ARE WHOSE.
   //
   // Without this the agent answers from its own tool inventory, which is a different thing wearing

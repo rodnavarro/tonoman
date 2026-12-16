@@ -333,6 +333,8 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
         if (gw) args = [{ ...args[0], model: gw }, ...args.slice(1)] as typeof args;
         // The operator's MCP servers of this turn (turnmcp.ts): the config file and the servers' names, never a header value.
         args = [withTurnMcpRequest(args[0]), ...args.slice(1)] as typeof args;
+        // The agent's time zone (the roster's): the run's TZ, so the harness's "today" is the agent's day (secondbrain.ts nowLine says it in words).
+        if (a.cfg.timezone) args = [{ ...args[0], timezone: a.cfg.timezone }, ...args.slice(1)] as typeof args;
         const run = aRun(...args);
         return t ? traced(run, t.rec, t.tools, t.state, args[0].prompt, args[0].model) : run;
       } };
