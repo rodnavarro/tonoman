@@ -6,6 +6,7 @@
 //  - for Claude Code, the raw stream lines (`lineTap`), which hold what `TurnEvent` leaves out: the
 //    whole input of a tool call and what the tool answered.
 // Where the lines are there, they make the `tool` events. Where they are not, the `TurnEvent` does.
+import { platformCause, type PlatformCause } from "../../worker/platformfailure";
 import type { TurnEvent, TurnUsage } from "../../core/contracts";
 import type { EventRecorder } from "./events";
 
@@ -32,6 +33,8 @@ export class ToolTracker {
   /** True once a line of the Claude Code stream arrived: the lines then make the tool events. */
   seen = false;
   private pending = new Map<string, { tool: string; input: unknown }>();
+  /** The first tool call of this turn that failed on the platform's side (platformfailure.ts), if any. */
+  platformFailure?: { cause: PlatformCause; tool: string; detail: string };
 
   constructor(private readonly rec: EventRecorder) {}
 
@@ -69,6 +72,8 @@ export class ToolTracker {
   }
 
   private emit(tool: string, input: unknown, output: string | null, isError: boolean, outputCut: boolean): void {
+    const cause = this.platformFailure ? undefined : platformCause(tool, output, isError);
+    if (cause) this.platformFailure = { cause, tool, detail: (output ?? "").replace(/\s+/g, " ").slice(0, 200) };
     const i = cut(JSON.stringify(input ?? null) ?? "null");
     this.rec.emit("tool", { tool, input: i.cut ? i.text : input ?? null, inputCut: i.cut, output, outputCut, isError });
   }

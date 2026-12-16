@@ -244,6 +244,7 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     const b = await buildTurnDeps({
       turnConnections: connections,
       promptTools: turnPromptTools,
+      platformFailure: () => traces.getStore()?.tools.platformFailure,
       // A tool call has the token in its own context; a poll or a run has it in the item's environment.
       // The context note of a turn: made from Cloud's answers for the token of THAT turn (turnnote.ts), because a v2 worker never runs the sync that makes v1's note.
       turnNote: createTurnNote({
@@ -398,6 +399,9 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
         );
       } finally {
         if (login) await logins.save(login.agent, login.person).catch((e) => log(`login: ${login.agent}: ${(e as Error).message}`));
+        // The platform's failure, said in the log once per turn: the cause and the tool, never the person's words (#699).
+        const pf = tools.platformFailure;
+        if (pf) log(`turn: ${input.agent} platform tool failure: ${pf.cause} (${pf.tool}); the person was given the fixed line`);
       }
       return { usage: state.usage };
     },

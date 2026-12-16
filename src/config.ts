@@ -167,6 +167,8 @@ export interface AgentConfig {
   /** HOW a turn reaches a model: `seat` (a Claude login: every agent before routes), `bedrock`, `anthropic_key` or `endpoint`. Only `seat` has a login gate.
    *  Undefined = seat. Cloud's inference route (second-brain#613). */
   inference_route?: "seat" | "bedrock" | "anthropic_key" | "endpoint";
+  /** Post the work line of a turn ("Wrangled for N seconds · tools") in the chat. Off unless set (second-brain#699): the trace stays in the log. */
+  showWorkLine?: boolean;
   /** The route's plain settings: `region` for bedrock, `url` for an endpoint. */
   inference_settings?: Record<string, string>;
   /** The registry refs of the route's keys that are set, by kind. Refs, never values: runtime-api reads them. */

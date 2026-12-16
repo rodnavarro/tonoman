@@ -314,8 +314,12 @@ export function mcpOnlyAllowed(req: TurnRequest): string[] {
  *  (`permissions.disableBypassPermissionsMode`), and Claude then asks for every tool of its servers, which a headless run refuses, so none of them works. */
 export function permissionArgs(req: TurnRequest): string[] {
   if (tonomanOnly(req)) return ["--permission-mode", "default", "--allowedTools", ["Bash(tonoman:*)", ...(req.webSearch === false ? [] : ["WebSearch"]), ...turnMcpAllowed(req)].join(",")];
-  const mcp = mcpOnlyAllowed(req);
-  if (mcp.length) return ["--permission-mode", "default", "--allowedTools", mcp.join(",")];
+  // An MCP-only run never runs with the bypass: with its servers it names their tools; with none left (none given, or every name refused) it fails
+  // closed, under normal permissions with nothing allowed (and `--tools ""` below), so it has no tool at all.
+  if (req.mcpOnly && !req.lean) {
+    const mcp = mcpOnlyAllowed(req);
+    return mcp.length ? ["--permission-mode", "default", "--allowedTools", mcp.join(",")] : ["--permission-mode", "default"];
+  }
   return ["--dangerously-skip-permissions"];
 }
 

@@ -70,6 +70,17 @@ describe("claudecode Runner.podmanArgs — model knob is per-turn (gw-command-mo
     expect(flagValue(odd, "--allowedTools")).toBe("mcp__ok");
   });
 
+  it("an MCP-ONLY run with no server left (none given, or every name refused) fails CLOSED: no bypass, nothing allowed, no built-in tool", () => {
+    const r = new Runner({ container: "cody" });
+    for (const req of [{ prompt: "hi", mcpOnly: true }, { prompt: "hi", mcpOnly: true, mcpConfigFile: "/tmp/j/mcp.json", mcpServerNames: ["bad,Bash", "x y"] }]) {
+      const a = r.podmanArgs(req);
+      expect(a).not.toContain("--dangerously-skip-permissions");
+      expect(flagValue(a, "--permission-mode")).toBe("default");
+      expect(a).not.toContain("--allowedTools");
+      expect(flagValue(a, "--tools")).toBe("");
+    }
+  });
+
   it("mcpOnly without a file gives no servers at all, and a plain turn is unchanged by the new field", () => {
     const r = new Runner({ container: "cody" });
     const a = r.podmanArgs({ prompt: "hi", mcpOnly: true });

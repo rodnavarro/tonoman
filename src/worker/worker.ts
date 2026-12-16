@@ -1278,6 +1278,8 @@ export interface TurnDepsCtx {
   turnNote?: (cfg: AgentConfig) => Promise<string>;
   /** v2: the tools the running turn allows (promptblocks.ts). Absent in v1. */
   promptTools?: () => import("./promptblocks").AllowedTools;
+  /** v2: the platform failure of the running turn's tools, if any (platformfailure.ts). Absent in v1. */
+  platformFailure?: () => { cause: string; tool: string } | undefined;
   /** v2: files a recap into the vault through Tonoman Cloud (no git, no checkout). Absent in v1. */
   recapVault?: {
     publish(setting: { named?: string; secondbrainIds?: string[] }, filing: import("../brains/skillpublish").RecapFiling): Promise<{ published: boolean; path: string; route: string }>;
@@ -1857,6 +1859,7 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
     // v2: whether a recording is filed is asked of the vault, not of a checkout.
     ...(ctx.turnNote ? { turnNote: ctx.turnNote } : {}),
     ...(ctx.promptTools ? { promptTools: ctx.promptTools } : {}),
+    ...(ctx.platformFailure ? { platformFailure: ctx.platformFailure } : {}),
     ...(ctx.recapVault ? { publishToVault: (name: string, filing: import("../brains/skillpublish").RecapFiling) => ctx.recapVault!.publish(recapVaultSetting(name), filing) } : {}),
     ...(ctx.recapVault ? { unpublished: (name: string, recs: recapFloor.Recording[], floorMs: number, journal?: recapFloor.Journal) => ctx.recapVault!.unpublished(recapVaultSetting(name), recs, floorMs, journal) } : {}),
     skillBrain: brainsSys
