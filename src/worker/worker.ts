@@ -861,6 +861,13 @@ export interface TurnUsers {
   handOver(user: { uid: number; home: string }, what: { cwd?: string; cwdIsUsers?: boolean; configHome: string; oldConfigHome?: string; credName?: string }): Promise<void>;
 }
 
+/** PURE: whether a v2 worker tells Cloud a login outcome of this agent: only the AGENT's own (a shared or seat login). Cloud's auth-state route records
+ *  the agent's state and takes no person, so one person's outcome of a per-person agent would be written as the agent's (the badge every one of its
+ *  people sees). Until Cloud keeps a person's state, a per-person outcome stays on the worker. */
+export function reportsAuthStateToCloud(cfg: Pick<AgentConfig, "inference_mode">): boolean {
+  return cfg.inference_mode !== "per_user";
+}
+
 /** The request without the speaker: who speaks picks the login here (configHome); it is not a field of the harness's request. */
 function withoutUser(r: TurnRunReq): Omit<TurnRunReq, "user"> {
   const { user: _user, ...rest } = r;
@@ -1771,7 +1778,7 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       const perPerson = a.cfg.inference_mode === "per_user";
       if (!perPerson) reflectAuthState(a.cfg, state);
       // v2: Cloud is told through runtime-api (with the pool credential), for the Hub's badge. The local state above already decides the gate.
-      if (ctx.reportAuthState && (!perPerson || user)) await ctx.reportAuthState(a.cfg.guid, state, perPerson ? user : undefined, provider);
+      if (ctx.reportAuthState && reportsAuthStateToCloud(a.cfg)) await ctx.reportAuthState(a.cfg.guid, state, undefined, provider);
       return;
     }
 
