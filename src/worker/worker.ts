@@ -1903,7 +1903,8 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
       // agent — an answer must never wait on the usage API to be delivered.
       // A Codex turn read its own login's allowance from its rollout (CONVO-FOOTER-BOTH-PROVIDERS);
       // the account usage API is Anthropic's and would say nothing true about it.
-      const windows = u.accountWindows?.length ? u.accountWindows : await windowsFor(name, speaker).catch(() => [] as UsageWindow[]);
+      // A run through the gateway (Bedrock, a key) used no Claude login: it has no 5h/7d windows, and showing the login's would be untrue (#699).
+      const windows = u.gateway ? [] : u.accountWindows?.length ? u.accountWindows : await windowsFor(name, speaker).catch(() => [] as UsageWindow[]);
       return renderStatus(mode, u, wired.get(name)?.runner.getModel?.(), windows, Date.now());
     },
     say: async (name: string, user: string, text: string) => {
