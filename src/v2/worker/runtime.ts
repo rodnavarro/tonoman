@@ -59,7 +59,8 @@ export function sessionIdOf(key: string): string {
 
 export type { RosterRow } from "./rosterrow";
 import { CLOUD_CHANNELS, canTakeTurns, rosterTag, type RosterRow } from "./rosterrow";
-import { withTurnMcpRequest } from "./turnmcp";
+import { currentTurnMcp, withTurnMcpRequest } from "./turnmcp";
+import type { AllowedTools } from "../../worker/promptblocks";
 import { needsLogin } from "./inferenceroute";
 import { finishSignIn, startSignIn } from "../../worker/authgate";
 import { createSessionBook } from "./sessionbook";
@@ -176,6 +177,12 @@ export function loginOf(cfg: Pick<AgentConfig, "inference_route" | "inference_pr
   return { agent };
 }
 
+/** The tools the running turn allows, for its prompt (promptblocks.ts): an MCP-ONLY turn (the operator's `only`) has its servers and not the `tonoman` command. */
+export function turnPromptTools(): AllowedTools {
+  const only = !!currentTurnMcp()?.only;
+  return (tool) => (tool === "tonoman" ? !only : true);
+}
+
 export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, log: (s: string) => void = () => {}, how: { inference?: string; servesLogins?: boolean } = {}): Promise<TurnRuntime & SkillRuntime> {
   /** The operator set TONOMAN_GATEWAY_SERVES_LOGINS on a gateway: the login gate asks nothing (off by default). */
   const servesLogins = !!how.servesLogins;
@@ -210,6 +217,8 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     // The seat agents' shared logins, asked of Claude Code once per build (not per message): the gate reads this, not Cloud's auth_state.
     const seatShared = servesLogins ? [] : roster.agents.filter((r) => (r.source ?? "file") === "cloud" && sharedSeatRow(r)).map((r) => r.id);
     const signedIn = seatShared.length ? await signedInAgents(seatShared, (id) => configHomeFor(id)) : new Set<string>();
+    // Said once per build, per agent: signed in or not. Never the account (Claude Code's answer names it).
+    for (const id of seatShared) log(`login: ${id} ${signedIn.has(id) ? "is signed in on this worker" : "is not signed in on this worker"}`);
     const cfg = configFromRoster(roster.agents, { identityFile: writeIdentityFile(identityDir, log), log, tokens, servesLogins, signedIn });
     const only = new Set<string>();
     // The Hub chat is a channel of the v2 runtime only. Its replies are events of the turn's recorder.
@@ -234,9 +243,11 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     const connections = createTurnConnections({ connections: createConnections({ apiUrl: () => currentTurnApi() ?? "" }), turnToken: currentTurnToken });
     const b = await buildTurnDeps({
       turnConnections: connections,
+      promptTools: turnPromptTools,
       // A tool call has the token in its own context; a poll or a run has it in the item's environment.
       // The context note of a turn: made from Cloud's answers for the token of THAT turn (turnnote.ts), because a v2 worker never runs the sync that makes v1's note.
       turnNote: createTurnNote({
+        allowed: turnPromptTools,
         token: () => currentTurnToken() ?? currentHarnessEnv()?.TONOMAN_TOKEN,
         connections: createConnections({ apiUrl: () => currentTurnApi() ?? currentHarnessEnv()?.TONOMAN_API_URL ?? "" }),
         vaultNote: createVaultNote({ api: () => currentTurnApi() ?? currentHarnessEnv()?.TONOMAN_API_URL, token: () => currentTurnToken() ?? currentHarnessEnv()?.TONOMAN_TOKEN, log: (s) => log(s) }),

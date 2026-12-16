@@ -163,7 +163,7 @@ export function contextNote(
   /** Brains are on: knowledge comes through the brain tool, so no checkout path is given out. */
   viaBrains = false,
   /** v2 only. `unreadable`: the kinds of account whose list could not be read this turn (named as unknown, never as "none"). `zoneOf: "tenant"`: the zone is the organization's, not a fact about this person. */
-  opts: { unreadable?: string[]; zoneOf?: "person" | "tenant" } = {},
+  opts: { unreadable?: string[]; zoneOf?: "person" | "tenant"; /** False: a turn with no tool that reaches accounts or brains (promptblocks.ts): only the name and the clock. */ withTools?: boolean } = {},
 ): string {
   // WHO THE AGENT CURRENTLY IS. The name lives in the registry and can be changed from the Hub; the
   // identity/instructions prose is written once and goes stale the moment it is. So the live name is
@@ -179,6 +179,7 @@ export function contextNote(
       ].join("\n")
     : "";
   if (ready.length === 0 && !viaBrains) return naming;
+  const noTools = opts.withTools === false;
   const lines = ready.map((r) => `- ${r.label}: ${r.dir}`).join("\n");
   // WHAT TIME IT IS FOR THIS PERSON. A recap page carries a UTC instant and a local rendering, and
   // without being told which is which the agent reads whichever it finds first — asked how many
@@ -243,6 +244,7 @@ export function contextNote(
               "say so and name the connection required.",
             ].join("\n");
 
+  if (noTools) return [naming, clock].join("\n").trim();
   if (viaBrains) {
     return [
       naming,

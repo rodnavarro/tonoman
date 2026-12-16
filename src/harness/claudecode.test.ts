@@ -58,6 +58,18 @@ describe("claudecode Runner.podmanArgs — model knob is per-turn (gw-command-mo
     // The file path is the only thing of the servers on the command line: no header value, no URL.
     expect(a.join(" ")).not.toMatch(/https?:\/\//);
   });
+  it("an MCP-ONLY run names exactly its own servers' tools with permissions ON, and never uses the bypass flag (an organisation policy can switch that mode off)", () => {
+    const r = new Runner({ container: "cody" });
+    const a = r.podmanArgs({ prompt: "hi", mcpOnly: true, mcpConfigFile: "/tmp/j/mcp.json", mcpServerNames: ["store", "crm"] });
+    expect(a).not.toContain("--dangerously-skip-permissions");
+    expect(flagValue(a, "--permission-mode")).toBe("default");
+    expect(flagValue(a, "--allowedTools")).toBe("mcp__store,mcp__crm"); // every tool of those servers, nothing else: no Bash, no file or web tool
+    expect(flagValue(a, "--tools")).toBe("");
+    // A server name that is not a plain name is not granted.
+    const odd = r.podmanArgs({ prompt: "hi", mcpOnly: true, mcpConfigFile: "/tmp/j/mcp.json", mcpServerNames: ["ok", "bad,Bash"] });
+    expect(flagValue(odd, "--allowedTools")).toBe("mcp__ok");
+  });
+
   it("mcpOnly without a file gives no servers at all, and a plain turn is unchanged by the new field", () => {
     const r = new Runner({ container: "cody" });
     const a = r.podmanArgs({ prompt: "hi", mcpOnly: true });

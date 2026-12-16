@@ -7,6 +7,7 @@ import { contextNote, type ConnectionNote } from "../../worker/secondbrain";
 import { skillsNote } from "../../worker/localtools";
 import { classOf } from "../../toolfailure";
 import type { Connection } from "./connections";
+import { promptBlocks, ALL_TOOLS, type AllowedTools } from "../../worker/promptblocks";
 
 /** The kinds of account the connection routes know. In the code, never read from an answer. */
 export const ACCOUNT_KINDS = ["plaud", "google", "ics"] as const;
@@ -21,12 +22,16 @@ export function createTurnNote(o: {
   vaultNote: (secondbrainIds: string[]) => Promise<string>;
   describeSkill: (skill: string) => string | undefined;
   log?: (s: string) => void;
+  /** The tools this turn allows (promptblocks.ts). The accounts, the skills and the vaults speak of `tonoman`: not allowed, they are not asked for nor shown. */
+  allowed?: () => AllowedTools;
 }) {
   return async (cfg: AgentConfig): Promise<string> => {
     // Everything is asked now, at the start, with the token of THIS turn, and in parallel (nothing waits for another).
     const token = o.token();
-    const vaults = o.vaultNote((cfg.secondbrain ?? []).map((s) => s.id));
-    const byKind = await Promise.all(
+    const allowed = o.allowed?.() ?? ALL_TOOLS;
+    const cli = allowed("tonoman");
+    const vaults = cli ? o.vaultNote((cfg.secondbrain ?? []).map((s) => s.id)) : Promise.resolve("");
+    const byKind = !cli ? [] : await Promise.all(
       ACCOUNT_KINDS.map(async (kind): Promise<{ kind: string; list?: ConnectionNote[] }> => {
         if (!token) return { kind };
         try {
@@ -45,8 +50,11 @@ export function createTurnNote(o: {
     );
     const known = byKind.flatMap((k) => k.list ?? []);
     const unreadable = byKind.filter((k) => !k.list).map((k) => k.kind);
-    const head = contextNote([], cfg.timezone ?? "", known, cleanText(cfg.displayName), true, { unreadable, zoneOf: "tenant" });
-    const skills = skillsNote(cfg, o.describeSkill);
-    return [head, skills, await vaults].filter((x) => x && x.trim()).join("\n\n");
+    const head = contextNote([], cfg.timezone ?? "", known, cleanText(cfg.displayName), true, { unreadable, zoneOf: "tenant", withTools: cli });
+    const parts = await promptBlocks(
+      [{ make: () => head }, { needs: "tonoman", make: () => skillsNote(cfg, o.describeSkill) }, { needs: "tonoman", make: () => vaults }],
+      allowed,
+    );
+    return parts.join("\n\n");
   };
 }
