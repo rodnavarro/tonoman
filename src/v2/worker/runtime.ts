@@ -17,6 +17,7 @@ import { buildTurnDeps, wire, startSkillPlane } from "../../worker/worker";
 import { makeActivities, type TurnInput } from "../../worker/activities";
 import { configHomeFor, lineTap } from "../../harness/claudecode";
 import { createLoginSync, type LoginSync } from "./loginsync";
+import { signedInAgents } from "./loginstatus";
 import type { TurnUsage } from "../../core/contracts";
 import { EventRecorder } from "./events";
 import { ToolTracker, traced } from "./trace";
@@ -71,7 +72,13 @@ import { createSessionBook } from "./sessionbook";
  *  - "file": the standalone file. `config.config` is the AgentConfig, and the row id is the agent's name. A file agent with no
  *    `config.config` is job-only and is left out.
  */
-export function configFromRoster(agents: RosterRow[], o: { identityFile?: (name: string, text: string) => string | undefined; log?: (s: string) => void; tokens?: Map<string, { bot: string; app: string }>; servesLogins?: boolean } = {}): Config {
+/** PURE: a Cloud roster row of a seat agent with ONE shared Claude login (the seat route, the Claude harness, not per person). */
+export function sharedSeatRow(row: RosterRow): boolean {
+  const e = row.config as unknown as RegistryAgent;
+  return needsLogin({ inference_route: e.inferenceRoute ?? null, inference_provider: null }) && e.inferenceProvider !== "codex" && e.inferenceMode !== "per_user";
+}
+
+export function configFromRoster(agents: RosterRow[], o: { identityFile?: (name: string, text: string) => string | undefined; log?: (s: string) => void; tokens?: Map<string, { bot: string; app: string }>; servesLogins?: boolean; signedIn?: Set<string> } = {}): Config {
   const out: AgentConfig[] = [];
   for (const row of agents) {
     if ((row.source ?? "file") === "cloud") {
@@ -95,7 +102,10 @@ export function configFromRoster(agents: RosterRow[], o: { identityFile?: (name:
       // is asked nothing, whoever speaks (Cloud's inference route, second-brain#613). The pool-wide switch TONOMAN_GATEWAY_SERVES_LOGINS=1 on a
       // gateway still makes a seat agent ask nothing: the credential is then the gateway's, and a per-person agent bills the platform's
       // gateway credential (the operator's decision; off by default, and then the registry's own login mode and the v1 gate stay).
-      out.push(needsLogin(made, o.servesLogins) ? made : { ...made, inference_mode: "shared", auth_state: "ok" });
+      if (!needsLogin(made, o.servesLogins)) out.push({ ...made, inference_mode: "shared", auth_state: "ok" });
+      // A seat agent's one shared login is the runtime's to know (loginstatus.ts): signed in on this worker means ok, whatever Cloud's row says.
+      else if (o.signedIn?.has(row.id) && made.inference_mode !== "per_user") out.push({ ...made, auth_state: "ok" });
+      else out.push(made);
     } else if (canTakeTurns(row)) {
       out.push({ ...(row.config.config as object), name: row.id } as AgentConfig);
     }
@@ -197,7 +207,10 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     if (!roster) throw new Error("the roster did not answer");
     const identityDir = process.env.TONOMAN_IDENTITY_DIR ?? path.join(process.env.TONOMAN_STATE_ROOT ?? path.join(os.homedir(), ".tonoman"), "identity");
     const tokens = await resolveCloudTokens(roster.agents, { log });
-    const cfg = configFromRoster(roster.agents, { identityFile: writeIdentityFile(identityDir, log), log, tokens, servesLogins });
+    // The seat agents' shared logins, asked of Claude Code once per build (not per message): the gate reads this, not Cloud's auth_state.
+    const seatShared = servesLogins ? [] : roster.agents.filter((r) => (r.source ?? "file") === "cloud" && sharedSeatRow(r)).map((r) => r.id);
+    const signedIn = seatShared.length ? await signedInAgents(seatShared, (id) => configHomeFor(id)) : new Set<string>();
+    const cfg = configFromRoster(roster.agents, { identityFile: writeIdentityFile(identityDir, log), log, tokens, servesLogins, signedIn });
     const only = new Set<string>();
     // The Hub chat is a channel of the v2 runtime only. Its replies are events of the turn's recorder.
     const hub = new HubConnector();

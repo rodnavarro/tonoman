@@ -321,6 +321,11 @@ export async function plaudCredsOf(ref: string | undefined, agent: string, guid:
  *  that has just succeeded, and the tail of a turn that has already failed. `ok` and `status` are
  *  returned instead, so the caller can log what happened — a 404 on the principal route means the
  *  person is not registered with the tenant yet, which is information, not a fault. */
+/** What a login outcome makes the agent's own state, as the gate reads it: `ok` and `expired` as said, anything else `error`. */
+export function reflectAuthState(cfg: { auth_state?: AgentConfig["auth_state"] }, state: "ok" | "error" | "expired" | "unconfigured"): void {
+  cfg.auth_state = state === "ok" ? "ok" : state === "expired" ? "expired" : "error";
+}
+
 export async function postAuthState(o: {
   api: string;
   token: string;
@@ -1754,12 +1759,17 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
   ): Promise<void> => {
     const a = wired.get(name);
     const api = process.env.TONOMANCLOUD_API_URL;
-    if (!a?.cfg.guid || !api) return; // a file roster has no registry to tell
+    if (!a?.cfg.guid) return; // a file roster has no registry to tell
     const provider = providerOf(a.cfg);
     // A login or turn that started on the provider the agent has since been switched away from:
     // its outcome is about a login nobody uses now, and must not move the new badge.
     if (!gate.outcomeIsCurrent(forProvider, provider)) {
       console.log(`worker: ${name} dropped a late ${forProvider} ${state} — the agent now runs on ${provider}`);
+      return;
+    }
+    // A v2 worker has no Cloud address: the outcome is reflected here, so the very next message is not gated again (second-brain#628).
+    if (!api) {
+      if (a.cfg.inference_mode !== "per_user") reflectAuthState(a.cfg, state);
       return;
     }
 
@@ -1781,7 +1791,7 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
     if (!r.ok) throw new Error(`auth-state ${r.error ?? r.status}`);
     // Reflect it locally too, so the very next message is not gated again while the roster
     // cache is still warm.
-    a.cfg.auth_state = state === "ok" ? "ok" : state === "expired" ? "expired" : "error";
+    reflectAuthState(a.cfg, state);
     console.log(`worker: ${name} auth_state -> ${state} (${provider})`);
   };
 
