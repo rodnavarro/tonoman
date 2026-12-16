@@ -411,7 +411,9 @@ export function accountsFromUsers(
   }));
 }
 
-export interface TurnRunReq {
+/** The request of one run, as the turn code makes it. The run closure (worker.ts) hands it ON to the harness WHOLE, adding only what is the
+ *  worker's to decide (whose login, as which user, the shell): a field added here reaches the harness without a second list to keep. */
+export interface TurnRunReq extends Partial<Omit<import("../core/contracts").TurnRequest, "prompt" | "configHome" | "runAs" | "shell">> {
   prompt: string;
   systemPromptFile?: string;
   /** The model for THIS turn. Per conversation, never per process — see `modelFor`. */

@@ -861,7 +861,13 @@ export interface TurnUsers {
   handOver(user: { uid: number; home: string }, what: { cwd?: string; cwdIsUsers?: boolean; configHome: string; oldConfigHome?: string; credName?: string }): Promise<void>;
 }
 
-function runClosure(runner: TurnRunner, cfg: AgentConfig, users?: TurnUsers): Wired["run"] {
+/** The request without the speaker: who speaks picks the login here (configHome); it is not a field of the harness's request. */
+function withoutUser(r: TurnRunReq): Omit<TurnRunReq, "user"> {
+  const { user: _user, ...rest } = r;
+  return rest;
+}
+
+export function runClosure(runner: TurnRunner, cfg: AgentConfig, users?: TurnUsers): Wired["run"] {
   // Wrapped HERE, at the one place every harness run of this agent passes through — a person's
   // turn, a recap's inference, its announcement — because that is exactly the set of processes
   // that race each other for the agent's one credential file. See authrace.ts.
@@ -878,32 +884,19 @@ function runClosure(runner: TurnRunner, cfg: AgentConfig, users?: TurnUsers): Wi
      withAuthRaceRetry(() =>
       runner.run(
         {
-          prompt: r.prompt,
-          systemPromptFile: r.systemPromptFile,
+          // The request goes on WHOLE (#699): rebuilt field by field, it dropped `mcpOnly`, and an MCP-only turn reached the harness as an
+          // ordinary one (no allow-list of its servers, so a managed policy refused every tool). What follows is only what the worker decides.
+          ...withoutUser(r),
           systemPrompt,
-          model: r.model,
-          mediaPaths: r.mediaPaths,
-          sessionId: r.sessionId,
-          sessionNew: r.sessionNew,
-          lean: r.lean,
           // The PROVIDER's own tree, not Claude's. A codex per-person login lives under
           // /root/.codex/agents/<agent>/users/<user>, and pointing a codex turn at Claude's
           // directory would find no credential there and fail while the login sat right beside it.
           // As its turn's user, the login lives in that user's home instead (TURNUSER-HOME-PRIVATE).
           configHome: runAs ? homeIn(runAs, cfg.name, providerOf(cfg)) : perPerson ? configHomeOf(cfg, r.user) : undefined,
           runAs,
-          mcpServers: r.lean ? undefined : r.mcpServers,
-          // The operator's MCP servers of a turn (v2 turnMcpServers): their config file and names. Left out here, Claude Code got neither the
-          // file nor their tools, and the turn ran without them (TURN-MCP).
-          mcpConfigFile: r.lean ? undefined : r.mcpConfigFile,
-          mcpServerNames: r.lean ? undefined : r.mcpServerNames,
-          // `tonoman` and the agent's shell setting. Left out here, no real turn ever had either:
-          // the harness tests passed and the path turns take dropped them (CLI-CLOSED-WHATEVER-FAILS).
-          cli: r.lean ? undefined : r.cli,
+          // A lean run has no tools of any kind, whatever the request carries.
+          ...(r.lean ? { mcpServers: undefined, mcpConfigFile: undefined, mcpServerNames: undefined, mcpOnly: undefined, cli: undefined } : {}),
           shell: cfg.shell === "full" ? "full" : "tonoman",
-          // Carried like `cli`: dropped here, no real turn would ever have it switched off (TOOL-WEB-SEARCH).
-          webSearch: r.webSearch,
-          cwd: r.cwd,
         },
         signal,
       ),
