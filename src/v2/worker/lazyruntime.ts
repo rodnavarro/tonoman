@@ -20,6 +20,15 @@ export function lazyTurnRuntime(lazy: () => Promise<Real>, startSkillRun: SkillR
     skillActs: async () => (await lazy()).skillActs(),
     personPolls: async (a, i) => (await lazy()).personPolls?.(a, i),
     plaudLogin: async (a, p) => (await lazy()).plaudLogin?.(a, p),
+    // A sign-in from the Hub's page (auth_start / auth_code items). Left out, every such item was answered "this runtime cannot sign an agent in".
+    signInStart: async (a, u) => {
+      const rt = await lazy();
+      return rt.signInStart ? rt.signInStart(a, u) : { ok: false, reason: "this runtime cannot sign an agent in" };
+    },
+    signInFinish: async (a, u, s, c) => {
+      const rt = await lazy();
+      return rt.signInFinish ? rt.signInFinish(a, u, s, c) : { ok: false, reason: "this runtime cannot sign an agent in" };
+    },
     refresh: async () => void (await (await lazy()).refresh?.()),
     startSkillRun,
   };
