@@ -23,6 +23,16 @@ const cloud = {
     if (cloud.fail) throw cloud.fail;
     return cloud.kept.get(`${poolId}/${agent}/${person ?? ""}`) ?? null;
   },
+  async authState(poolId: string, agent: string, state: string, provider: string, person?: string) {
+    cloud.calls.push(`auth-state ${poolId} ${agent} ${state} ${provider} ${person ?? ""}`);
+    if (cloud.fail) throw cloud.fail;
+    return !cloud.noCredential;
+  },
+  async alert(poolId: string, agent: string, a: { cause: string; tool: string; detail: string }) {
+    cloud.calls.push(`alert ${poolId} ${agent} ${a.cause} ${a.tool} ${a.detail}`);
+    if (cloud.fail) throw cloud.fail;
+    return !cloud.noCredential;
+  },
   async put(poolId: string, agent: string, person: string | undefined, value: string) {
     cloud.calls.push(`put ${poolId} ${agent} ${person ?? ""}`);
     if (cloud.fail) throw cloud.fail;
@@ -131,7 +141,7 @@ describe("an agent's Claude login, through runtime-api", () => {
   });
 
   it("Cloud failing is 502 with its status only, and the value is not in the answer", async () => {
-    cloud.fail = new CloudError(500, "PUT /v1/system/agents/a1/secrets/x");
+    cloud.fail = new CloudError(500, "PUT /v1/runtime/agents/a1/logins");
     const r = await put("/v1/logins/a1", { value: VALUE });
     expect(r.status).toBe(502);
     const text = await r.text();
@@ -139,5 +149,42 @@ describe("an agent's Claude login, through runtime-api", () => {
     expect(text).not.toContain("secret-");
     cloud.fail = new Error(VALUE); // even an error that carries the value only gives its name
     expect(await (await get("/v1/logins/a1")).text()).not.toContain("secret-");
+  });
+});
+
+const post = (path: string, body: unknown, b = base) => fetch(b + path, { method: "POST", headers: W, body: JSON.stringify(body) });
+
+describe("the login state and a turn's platform failure, told to Cloud through runtime-api (#698, #699)", () => {
+  it("auth-state and alerts for an agent of the worker's pool are passed on with the pool, and answer told", async () => {
+    let r = await post("/v1/auth-state/a1", { state: "ok", provider: "claude" });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ told: true });
+    r = await post("/v1/alerts/a1", { cause: "permission", tool: "mcp__store__x", detail: "refused" });
+    expect(r.status).toBe(200);
+    expect(cloud.calls).toEqual(["auth-state p1 a1 ok claude ", "alert p1 a1 permission mcp__store__x refused"]);
+  });
+
+  it("another pool's agent or an unknown one: 404 unknown_agent, Cloud never asked", async () => {
+    for (const agent of ["other", "nobody"]) {
+      expect((await post(`/v1/auth-state/${agent}`, { state: "ok", provider: "claude" })).status).toBe(404);
+      expect((await post(`/v1/alerts/${agent}`, { cause: "permission", tool: "t" })).status).toBe(404);
+    }
+    expect(cloud.calls).toEqual([]);
+  });
+
+  it("a bad body is 400: an unknown state or provider, a missing cause or tool", async () => {
+    for (const body of [{ state: "fine", provider: "claude" }, { state: "ok", provider: "x" }, { state: "ok", provider: "claude", person: 5 }]) {
+      expect((await post("/v1/auth-state/a1", body)).status).toBe(400);
+    }
+    for (const body of [{ tool: "t" }, { cause: "permission" }, { cause: "permission", tool: "t", detail: 5 }]) expect((await post("/v1/alerts/a1", body)).status).toBe(400);
+    expect(cloud.calls).toEqual([]);
+  });
+
+  it("no Cloud: 404 no_cloud; Cloud failing: 502 with its status only", async () => {
+    expect((await post("/v1/alerts/a1", { cause: "permission", tool: "t" }, bareBase)).status).toBe(404);
+    cloud.fail = new CloudError(404, "POST /v1/runtime/agents/a1/alerts");
+    const r = await post("/v1/alerts/a1", { cause: "permission", tool: "t" });
+    expect(r.status).toBe(502);
+    expect(await r.text()).toContain("404");
   });
 });

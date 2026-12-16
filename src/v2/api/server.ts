@@ -107,7 +107,14 @@ export interface ApiOptions {
   /** The MCP servers of agents' turns (`turnMcpServers` of the config, with their header values): they join the claim of that agent's turn only (turnmcp.ts). */
   turnMcpServers?: Map<string, McpHttpServer[]>;
   /** Agents' Claude logins kept sealed in Cloud (cloud/logins.ts): the worker's `GET`/`PUT /v1/logins/:agent`. Absent: a runtime with no Cloud keeps none. */
-  logins?: { get(poolId: string, agent: string, person?: string): Promise<string | null>; put(poolId: string, agent: string, person: string | undefined, value: string): Promise<boolean> };
+  logins?: {
+    get(poolId: string, agent: string, person?: string): Promise<string | null>;
+    put(poolId: string, agent: string, person: string | undefined, value: string): Promise<boolean>;
+    /** The login gate's outcome for an agent of this pool, told to Cloud (`POST /v1/auth-state/:agent`). */
+    authState?(poolId: string, agent: string, state: string, provider: string, person?: string): Promise<boolean>;
+    /** A platform failure of one of the agent's turns, told to Cloud (`POST /v1/alerts/:agent`, second-brain#699). */
+    alert?(poolId: string, agent: string, alert: { cause: string; tool: string; detail: string }): Promise<boolean>;
+  };
   /** The agents whose turns get ONLY their turn servers (`only` in `turnMcpServers`): their claim says `mcpOnly`. */
   turnMcpOnly?: ReadonlySet<string>;
   /** Signs the gateway token that a claimed work item carries. Without it, no token is added. */
@@ -334,6 +341,38 @@ export function createApi(opts: ApiOptions): http.Server {
         return (await opts.logins.put(poolId, agent, person, value)) ? json(200, { stored: true }) : err(404, "no_logins", "this pool has no Cloud credential to keep the login with");
       } catch (e) {
         return err(502, "cloud_unavailable", `Cloud did not take the login (${e instanceof CloudError ? e.status : (e as Error).name})`);
+      }
+    }
+
+    // The login gate's outcome (a sign-in in the chat), and a platform failure of a turn (#699): runtime-api tells Cloud with the pool credential.
+    // Only for an agent of the worker's own pool (Cloud does not check that the agent is the pool's).
+    const toCloud = /^\/v1\/(auth-state|alerts)\/([^/]+)$/.exec(p);
+    if (toCloud && method === "POST") {
+      const agent = decodeURIComponent(toCloud[2]);
+      const b = (body ?? {}) as Record<string, unknown>;
+      const text = (v: unknown, max: number): string | undefined => (typeof v === "string" && v && v.length <= max ? v : undefined);
+      let send: (() => Promise<boolean>) | undefined;
+      if (toCloud[1] === "auth-state") {
+        if (!opts.logins?.authState) return err(404, "no_cloud", "this runtime tells no Cloud");
+        if (typeof b.state !== "string" || !["ok", "error", "expired", "unconfigured"].includes(b.state)) return err(400, "bad_request", "state must be ok, error, expired or unconfigured");
+        if (b.provider !== "claude" && b.provider !== "codex") return err(400, "bad_request", "provider must be claude or codex");
+        if (b.person !== undefined && !text(b.person, 200)) return err(400, "bad_request", "person must be a name of at most 200 characters");
+        const { state, provider } = b as { state: string; provider: string };
+        const auth = opts.logins.authState;
+        send = () => auth(poolId, agent, state, provider, text(b.person, 200));
+      } else {
+        if (!opts.logins?.alert) return err(404, "no_cloud", "this runtime tells no Cloud");
+        const cause = text(b.cause, 40);
+        const tool = text(b.tool, 200);
+        if (!cause || !tool || (b.detail !== undefined && typeof b.detail !== "string")) return err(400, "bad_request", "cause and tool are required; detail is text");
+        const alert = opts.logins.alert;
+        send = () => alert(poolId, agent, { cause, tool, detail: String(b.detail ?? "").slice(0, 500) });
+      }
+      if (!(await agentIsServed(db, poolId, agent))) return err(404, "unknown_agent", `no agent "${agent}" in this pool`);
+      try {
+        return (await send()) ? json(200, { told: true }) : err(404, "no_cloud", "this pool has no Cloud credential");
+      } catch (e) {
+        return err(502, "cloud_unavailable", `Cloud did not take it (${e instanceof CloudError ? e.status : (e as Error).name})`);
       }
     }
 

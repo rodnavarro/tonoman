@@ -1273,6 +1273,8 @@ export interface TurnDepsCtx {
   promptTools?: () => import("./promptblocks").AllowedTools;
   /** v2: the platform failure of the running turn's tools, if any (platformfailure.ts). Absent in v1. */
   platformFailure?: () => { cause: string; tool: string; blocked: boolean } | undefined;
+  /** v2: where a login outcome is told (runtime-api, which tells Cloud with the pool credential). Absent in v1, which posts to Cloud itself. */
+  reportAuthState?: (agent: string, state: "ok" | "error" | "expired" | "unconfigured", user: string | undefined, provider: InferenceProvider) => Promise<void>;
   /** v2: files a recap into the vault through Tonoman Cloud (no git, no checkout). Absent in v1. */
   recapVault?: {
     publish(setting: { named?: string; secondbrainIds?: string[] }, filing: import("../brains/skillpublish").RecapFiling): Promise<{ published: boolean; path: string; route: string }>;
@@ -1766,7 +1768,10 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
     }
     // A v2 worker has no Cloud address: the outcome is reflected here, so the very next message is not gated again (second-brain#628).
     if (!api) {
-      if (a.cfg.inference_mode !== "per_user") reflectAuthState(a.cfg, state);
+      const perPerson = a.cfg.inference_mode === "per_user";
+      if (!perPerson) reflectAuthState(a.cfg, state);
+      // v2: Cloud is told through runtime-api (with the pool credential), for the Hub's badge. The local state above already decides the gate.
+      if (ctx.reportAuthState && (!perPerson || user)) await ctx.reportAuthState(a.cfg.guid, state, perPerson ? user : undefined, provider);
       return;
     }
 
