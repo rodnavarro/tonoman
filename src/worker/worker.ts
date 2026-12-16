@@ -1276,6 +1276,8 @@ export interface TurnDepsCtx {
   turnConnections?: TurnConnections;
   /** v2: the context note of a turn (a v2 worker has no second-brain sync that makes it). Absent in v1. */
   turnNote?: (cfg: AgentConfig) => Promise<string>;
+  /** v2: the tools the running turn allows (promptblocks.ts). Absent in v1. */
+  promptTools?: () => import("./promptblocks").AllowedTools;
   /** v2: files a recap into the vault through Tonoman Cloud (no git, no checkout). Absent in v1. */
   recapVault?: {
     publish(setting: { named?: string; secondbrainIds?: string[] }, filing: import("../brains/skillpublish").RecapFiling): Promise<{ published: boolean; path: string; route: string }>;
@@ -1854,6 +1856,7 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
     // (BRAIN-MIGRATION). The run must be able to write there, now and again right before the push.
     // v2: whether a recording is filed is asked of the vault, not of a checkout.
     ...(ctx.turnNote ? { turnNote: ctx.turnNote } : {}),
+    ...(ctx.promptTools ? { promptTools: ctx.promptTools } : {}),
     ...(ctx.recapVault ? { publishToVault: (name: string, filing: import("../brains/skillpublish").RecapFiling) => ctx.recapVault!.publish(recapVaultSetting(name), filing) } : {}),
     ...(ctx.recapVault ? { unpublished: (name: string, recs: recapFloor.Recording[], floorMs: number, journal?: recapFloor.Journal) => ctx.recapVault!.unpublished(recapVaultSetting(name), recs, floorMs, journal) } : {}),
     skillBrain: brainsSys

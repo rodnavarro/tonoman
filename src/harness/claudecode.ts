@@ -303,6 +303,22 @@ export function turnMcpAllowed(req: TurnRequest): string[] {
   return (req.mcpServerNames ?? []).filter((n) => /^[A-Za-z0-9_-]{1,40}$/.test(n)).map((n) => `mcp__${n}`);
 }
 
+/** PURE: the tools an MCP-ONLY run may call: every tool of each of its own servers (`mcp__<server>`), and nothing else. */
+export function mcpOnlyAllowed(req: TurnRequest): string[] {
+  if (!req.mcpOnly || req.lean) return [];
+  return (req.mcpServerNames ?? []).filter((n) => /^[A-Za-z0-9_-]{1,40}$/.test(n)).map((n) => `mcp__${n}`);
+}
+
+/** PURE: the permission flags of a run. A `tonoman` turn and an MCP-ONLY run name what they may call, with permissions ON (headless, anything else is
+ *  refused, never asked). An MCP-only run must not lean on `--dangerously-skip-permissions`: an organisation's managed settings can switch that mode off
+ *  (`permissions.disableBypassPermissionsMode`), and Claude then asks for every tool of its servers, which a headless run refuses, so none of them works. */
+export function permissionArgs(req: TurnRequest): string[] {
+  if (tonomanOnly(req)) return ["--permission-mode", "default", "--allowedTools", ["Bash(tonoman:*)", ...(req.webSearch === false ? [] : ["WebSearch"]), ...turnMcpAllowed(req)].join(",")];
+  const mcp = mcpOnlyAllowed(req);
+  if (mcp.length) return ["--permission-mode", "default", "--allowedTools", mcp.join(",")];
+  return ["--dangerously-skip-permissions"];
+}
+
 function tonomanOnly(req: TurnRequest): boolean {
   return !req.lean && !!req.cli && req.shell !== "full";
 }
@@ -356,7 +372,7 @@ export class Runner implements TurnRunner {
       // before it runs — compound commands and substitutions included (CLI-ONLY-THIS-COMMAND). That
       // needs permissions ON: headless, anything not allowed is refused, never asked. A turn that
       // lost `tonoman` has no shell at all (below); only an agent set to a full shell runs unasked.
-      ...(tonomanOnly(req) ? ["--permission-mode", "default", "--allowedTools", ["Bash(tonoman:*)", ...(req.webSearch === false ? [] : ["WebSearch"]), ...turnMcpAllowed(req)].join(",")] : ["--dangerously-skip-permissions"]),
+      ...permissionArgs(req),
       // NO MCP SERVER THIS AGENT WAS NOT EXPLICITLY GIVEN.
       //
       // `--setting-sources user` reads the account's own configuration, and on a claude.ai

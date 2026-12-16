@@ -1,4 +1,5 @@
 import type { CloudTool } from "../brains/broker";
+import { ALL_TOOLS } from "./promptblocks";
 // The turn, as a Temporal activity.
 //
 // It reuses the runtime that already exists rather than reimplementing it: the harness Runner
@@ -205,6 +206,8 @@ export interface TurnDeps {
   /** v2: files a recap into the vault (one commit through Tonoman Cloud). Absent in v1, which files with git. A failure throws a `ToolFailure`. */
   /** v2: the whole context note of the turn (name, zone, accounts, skills, vaults), made from Cloud's answers for this turn. Absent in v1, where the note is made at the sync. */
   turnNote?(cfg: AgentConfig): Promise<string>;
+  /** v2: the tools THIS turn allows (promptblocks.ts); a block of the prompt that speaks of another tool is left out. Absent = every tool (v1). */
+  promptTools?(): import("./promptblocks").AllowedTools;
   publishToVault?(agent: string, filing: import("../brains/skillpublish").RecapFiling): Promise<{ published: boolean; path: string; route: string }>;
   skillBrain?: {
     target(agent: string, user: string | undefined, skill: string): Promise<SkillBrainTarget | { error: string } | undefined>;
@@ -1404,7 +1407,7 @@ async function oneTurn(deps: TurnDeps, input: TurnInput, sink?: CaptureSink): Pr
       found.context ?? "",
       (await turnNote) ?? "",
       // v1 gives it to a turn that has brains; a v2 worker has none and its turn has the same command (turnNote is the v2 worker's), so it is told the same.
-      brainTurn || deps.turnNote ? guidanceFor(provider, receipts, cloudTools, { search: webSearch, fetch: webFetch }, repo.notes) : "",
+      brainTurn || deps.turnNote ? ((deps.promptTools?.() ?? ALL_TOOLS)("tonoman") ? guidanceFor(provider, receipts, cloudTools, { search: webSearch, fetch: webFetch }, repo.notes) : "") : "",
       input.afterInterruption
         ? "(your previous answer was interrupted by a new message; continue from what the user now says)"
         : "",
