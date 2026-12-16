@@ -57,24 +57,36 @@ export class CloudClient {
   endTurn(workId: string): Promise<unknown> {
     return this.call("POST", `/v1/runtime/turns/${encodeURIComponent(workId)}/end`, {});
   }
-  /** One secret of one agent of this pool, sealed by Cloud (an agent's Claude login: `claude.login:<agent>[:<person>]`). Null when none is stored. Pool credential.
-   *  The value never goes into an error: a refusal says only its status. */
-  async agentSecret(agent: string, ref: string): Promise<string | null> {
-    try {
-      const a = await this.call<{ value?: unknown }>("GET", `/v1/system/agents/${encodeURIComponent(agent)}/secrets/${encodeURIComponent(ref)}`);
-      return typeof a.value === "string" ? a.value : null;
-    } catch (e) {
-      if (e instanceof CloudError && e.status === 404) return null;
-      throw e;
+  /** An agent's Claude login, as Cloud keeps it sealed for this pool (`GET /v1/runtime/agents/:id/logins[?person=]`). Null ONLY when Cloud says
+   *  none is stored (404 `{"error":"no_login"}`): any other 404, such as an address the way into Cloud does not serve, is an error, never "none".
+   *  The value never goes into an error. Pool credential. */
+  async getLogin(agent: string, person?: string): Promise<string | null> {
+    const path = `/v1/runtime/agents/${encodeURIComponent(agent)}/logins${person ? `?person=${encodeURIComponent(person)}` : ""}`;
+    const r = await this.fetchFn(this.base.replace(/\/+$/, "") + path, { headers: { authorization: `Bearer ${this.credential}` }, signal: AbortSignal.timeout(15_000) });
+    if (r.status === 404) {
+      const b = (await r.json().catch(() => ({}))) as { error?: unknown };
+      if (b.error === "no_login") return null;
+      throw new CloudError(404, `GET ${path.split("?")[0]}`);
     }
+    if (!r.ok) throw new CloudError(r.status, `GET ${path.split("?")[0]}`);
+    const v = ((await r.json()) as { value?: unknown }).value;
+    return typeof v === "string" ? v : null;
   }
-  /** Stores (or replaces) one secret of one agent of this pool. Cloud seals it and answers without the value. Pool credential. */
-  putAgentSecret(agent: string, ref: string, value: string): Promise<unknown> {
-    return this.call("PUT", `/v1/system/agents/${encodeURIComponent(agent)}/secrets/${encodeURIComponent(ref)}`, { value });
+  /** Stores (or replaces) an agent's Claude login, sealed by Cloud, which answers without the value. Pool credential. */
+  putLogin(agent: string, person: string | undefined, value: string): Promise<unknown> {
+    return this.call("PUT", `/v1/runtime/agents/${encodeURIComponent(agent)}/logins${person ? `?person=${encodeURIComponent(person)}` : ""}`, { value });
+  }
+  /** The outcome of an agent's login (or one person's), as the login gate saw it: the state Cloud's roster then serves. Pool credential. */
+  postAuthState(agent: string, state: string, provider: string, person?: string): Promise<unknown> {
+    return this.call("POST", `/v1/runtime/agents/${encodeURIComponent(agent)}/auth-state`, { authState: state, provider, ...(person ? { person } : {}) });
+  }
+  /** A platform failure of one of an agent's turns (second-brain#699): the team is told. Pool credential. */
+  postAlert(agent: string, alert: { cause: string; tool: string; detail: string }): Promise<unknown> {
+    return this.call("POST", `/v1/runtime/agents/${encodeURIComponent(agent)}/alerts`, alert);
   }
   /** The index of a vault that the refresh worked out (the map, the topics, the graph). Pool credential. */
   putIndex(vaultId: string, index: unknown): Promise<unknown> {
-    return this.call("PUT", `/v1/system/brains/${encodeURIComponent(vaultId)}/index`, index);
+    return this.call("PUT", `/v1/runtime/brains/${encodeURIComponent(vaultId)}/index`, index);
   }
   /** The values of `registry:` refs of this pool's agents. A value is null when Cloud does not resolve it; it never says why. */
   resolveSecrets(refs: Array<{ agent: string; ref: string }>): Promise<{ values: Array<{ agent: string; ref: string; value: string | null }> }> {

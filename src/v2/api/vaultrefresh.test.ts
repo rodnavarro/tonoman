@@ -201,7 +201,7 @@ describe("the index is rebuilt from its known shape: no field of a worker's resu
 });
 
 describe("publishing to Cloud", () => {
-  it("VaultIndex sends PUT /v1/system/brains/:id/index with the pool credential, and a Cloud that is down never throws", async () => {
+  it("VaultIndex sends PUT /v1/runtime/brains/:id/index with the pool credential, and a Cloud that is down never throws", async () => {
     const calls: { url: string; method: string; auth: string; body: string }[] = [];
     const fetchFn = (async (url: string, init: RequestInit) => {
       calls.push({ url, method: String(init.method), auth: String((init.headers as Record<string, string>).authorization), body: String(init.body) });
@@ -211,7 +211,7 @@ describe("publishing to Cloud", () => {
     await t.pool.query("INSERT INTO sealed_credential (pool_id, name, sealed) VALUES ('p1','cloud',$1)", [seal("tpc_pool-credential", KEY)]);
     const idx = new VaultIndex(t.pool, { sealKey: KEY, cloudUrl: "https://cloud.example.test", fetchFn });
     await idx.publish("p1", "v 1", pub());
-    expect(calls[0]).toMatchObject({ url: "https://cloud.example.test/v1/system/brains/v%201/index", method: "PUT", auth: "Bearer tpc_pool-credential" });
+    expect(calls[0]).toMatchObject({ url: "https://cloud.example.test/v1/runtime/brains/v%201/index", method: "PUT", auth: "Bearer tpc_pool-credential" });
     await expect(idx.publish("p1", "v 1", pub())).resolves.toBeUndefined();
     await expect(idx.publish("p2", "v 1", pub())).resolves.toBeUndefined(); // a pool with no credential: nothing sent
     expect(calls).toHaveLength(2);

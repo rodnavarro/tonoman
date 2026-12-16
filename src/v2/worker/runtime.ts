@@ -64,6 +64,7 @@ import type { AllowedTools } from "../../worker/promptblocks";
 import { needsLogin } from "./inferenceroute";
 import { finishSignIn, startSignIn } from "../../worker/authgate";
 import { createSessionBook } from "./sessionbook";
+import { alertLimit } from "./alertlimit";
 
 /**
  * PURE (the identity file is given in): the roster rows that can take turns, as the Config `wire` takes. A row has one of two shapes,
@@ -195,6 +196,7 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
   // An agent's Claude login survives the pod: kept sealed in Cloud through runtime-api, restored when its file is missing (loginsync.ts).
   const logins: LoginSync = createLoginSync({ store: client, home: (agent, person) => configHomeFor(agent, person), log });
   /** The trace of the turn that is running. */
+  const alerts = alertLimit();
   const traces = new AsyncLocalStorage<{ rec: EventRecorder; tools: ToolTracker; state: { usage?: TurnUsage } }>();
   // The connections of a WORK ITEM (a poll or a run of a skill): the item's own turn token and Cloud address are in its harness environment.
   const itemConnections = createTurnConnections({ connections: createConnections({ apiUrl: () => currentHarnessEnv()?.TONOMAN_API_URL ?? "" }), turnToken: () => currentHarnessEnv()?.TONOMAN_TOKEN });
@@ -247,6 +249,14 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       platformFailure: () => {
         const t = traces.getStore()?.tools;
         return t?.platformFailure ? { cause: t.platformFailure.cause, tool: t.platformFailure.tool, blocked: t.platformBlocked } : undefined;
+      },
+      // A login completed in the chat: Cloud is told through runtime-api (the worker has no Cloud address), and the new login is sealed at once.
+      reportAuthState: async (agent, state, user, provider) => {
+        await client.postAuthState(agent, state, provider, user);
+        if (state === "ok" && provider === "claude") {
+          const l = signInLogin(agent, user);
+          await logins.save(l.agent, l.person).catch((e) => log(`login: ${agent}: ${(e as Error).message}`));
+        }
       },
       // A tool call has the token in its own context; a poll or a run has it in the item's environment.
       // The context note of a turn: made from Cloud's answers for the token of THAT turn (turnnote.ts), because a v2 worker never runs the sync that makes v1's note.
@@ -405,6 +415,10 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
         // The platform's failure, said in the log once per turn: the cause and the tool, never the person's words (#699).
         const pf = tools.platformFailure;
         if (pf) log(`turn: ${input.agent} platform tool failure: ${pf.cause} (${pf.tool}); ${tools.platformBlocked ? "no tool answered: the person was given the fixed line" : "other tools answered: the model's answer stands"}`);
+        // The team is told once per agent and cause an hour (Cloud's alert, through runtime-api); a refusal there never touches the turn.
+        if (pf && alerts.due(input.agent, pf.cause)) {
+          client.postAlert(input.agent, { cause: pf.cause, tool: pf.tool, detail: pf.detail }).catch((e) => log(`turn: ${input.agent} alert not sent: ${(e as Error).message}`));
+        }
       }
       return { usage: state.usage };
     },

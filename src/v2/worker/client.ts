@@ -102,6 +102,16 @@ export class ApiClient {
     return typeof v === "string" ? v : null;
   }
 
+  /** Tells Cloud, through runtime-api, how an agent's login went (the login gate's outcome). Throws on a refusal, with the status only. */
+  async postAuthState(agent: string, state: string, provider: string, person?: string): Promise<void> {
+    await this.call("POST", `/v1/auth-state/${encodeURIComponent(agent)}`, { state, provider, ...(person ? { person } : {}) });
+  }
+
+  /** Tells Cloud, through runtime-api, of a platform failure of one of the agent's turns (#699). */
+  async postAlert(agent: string, alert: { cause: string; tool: string; detail: string }): Promise<void> {
+    await this.call("POST", `/v1/alerts/${encodeURIComponent(agent)}`, alert);
+  }
+
   /** Stores an agent's Claude login in Cloud. False when the runtime keeps none (no Cloud). Throws on a failure, with the status only. */
   async putLogin(agent: string, person: string | undefined, value: string): Promise<boolean> {
     const q = person ? `?person=${encodeURIComponent(person)}` : "";

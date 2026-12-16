@@ -861,6 +861,13 @@ export interface TurnUsers {
   handOver(user: { uid: number; home: string }, what: { cwd?: string; cwdIsUsers?: boolean; configHome: string; oldConfigHome?: string; credName?: string }): Promise<void>;
 }
 
+/** PURE: whether a v2 worker tells Cloud a login outcome of this agent: only the AGENT's own (a shared or seat login). Cloud's auth-state route records
+ *  the agent's state and takes no person, so one person's outcome of a per-person agent would be written as the agent's (the badge every one of its
+ *  people sees). Until Cloud keeps a person's state, a per-person outcome stays on the worker. */
+export function reportsAuthStateToCloud(cfg: Pick<AgentConfig, "inference_mode">): boolean {
+  return cfg.inference_mode !== "per_user";
+}
+
 /** The request without the speaker: who speaks picks the login here (configHome); it is not a field of the harness's request. */
 function withoutUser(r: TurnRunReq): Omit<TurnRunReq, "user"> {
   const { user: _user, ...rest } = r;
@@ -1273,6 +1280,8 @@ export interface TurnDepsCtx {
   promptTools?: () => import("./promptblocks").AllowedTools;
   /** v2: the platform failure of the running turn's tools, if any (platformfailure.ts). Absent in v1. */
   platformFailure?: () => { cause: string; tool: string; blocked: boolean } | undefined;
+  /** v2: where a login outcome is told (runtime-api, which tells Cloud with the pool credential). Absent in v1, which posts to Cloud itself. */
+  reportAuthState?: (agent: string, state: "ok" | "error" | "expired" | "unconfigured", user: string | undefined, provider: InferenceProvider) => Promise<void>;
   /** v2: files a recap into the vault through Tonoman Cloud (no git, no checkout). Absent in v1. */
   recapVault?: {
     publish(setting: { named?: string; secondbrainIds?: string[] }, filing: import("../brains/skillpublish").RecapFiling): Promise<{ published: boolean; path: string; route: string }>;
@@ -1766,7 +1775,10 @@ export async function buildTurnDeps(ctx: TurnDepsCtx) {
     }
     // A v2 worker has no Cloud address: the outcome is reflected here, so the very next message is not gated again (second-brain#628).
     if (!api) {
-      if (a.cfg.inference_mode !== "per_user") reflectAuthState(a.cfg, state);
+      const perPerson = a.cfg.inference_mode === "per_user";
+      if (!perPerson) reflectAuthState(a.cfg, state);
+      // v2: Cloud is told through runtime-api (with the pool credential), for the Hub's badge. The local state above already decides the gate.
+      if (ctx.reportAuthState && reportsAuthStateToCloud(a.cfg)) await ctx.reportAuthState(a.cfg.guid, state, undefined, provider);
       return;
     }
 
