@@ -15,7 +15,7 @@ export const VAULT_TMP_PREFIX = "tonoman-vault-";
 
 export interface VaultFile {
   path: string;
-  /** Null for a file Cloud cannot size without fetching it (not a page, an `.order` file or a refresh file). */
+  /** Null for a file Cloud cannot size without fetching it: any file that is not a page, an `.order` file or a refresh file. */
   size: number | null;
   revision: string;
 }
@@ -95,8 +95,9 @@ export function createApiVaultStore(o: ApiVaultStoreOptions) {
       const mine = new Map<string, string>();
       for (const file of files) {
         mine.set(file.path, file.revision);
-        // A file with no size is left out as a larger one is: the refresh reads pages, and fetching every picture of a brain to count it would not do.
-        if (file.size === null || file.size > maxFile) continue;
+        // The copy holds pages, `.order` files and the refresh's own files only. Any other file (a picture, a PDF) is read one at a time, when a turn asks for it.
+        if (!/\.md$/i.test(file.path) && !/(^|\/)\.order$/.test(file.path) && !file.path.split("/").includes(".tonoman")) continue;
+        if (file.size !== null && file.size > maxFile) continue;
         const r = await call("GET", `${vaultPath(b.id)}/files/${file.path.split("/").map(encodeURIComponent).join("/")}`);
         if (r.status !== 200 || typeof r.json?.base64 !== "string") throw new Error(`a file of the vault could not be read (${r.status})`);
         const dest = path.join(dir, ...file.path.split("/"));

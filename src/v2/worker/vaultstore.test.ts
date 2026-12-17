@@ -86,7 +86,7 @@ describe("the checkout", () => {
     expect(seen.every((s) => s.auth === `Bearer ${TOKEN}`)).toBe(true);
     expect(seen.map((s) => s.url + s.body).join(" ")).not.toContain(TOKEN);
   });
-  it("a file that Cloud cannot size (a picture in a big brain) is left out, as a larger file is, and is never asked for", async () => {
+  it("the copy holds pages only: a picture of a big brain (Cloud gives it no size) is not copied, and is never asked for", async () => {
     files["media/photo.png"] = { text: "png bytes", revision: "r9", size: null };
     await store().withCheckout(brain, async (dir) => {
       const { execFileSync } = await import("node:child_process");
