@@ -1,7 +1,7 @@
 // node --test cli/  — the pure parts of the tonoman command.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { docsIndex, docsScore } from "./tonoman.mjs";
+import { docsIndex, docsScore, researchCall } from "./tonoman.mjs";
 
 const llms = `# Tonoman
 
@@ -37,4 +37,12 @@ test("CLI-EXPLAIN: a page that names the words asked ranks first, its title most
   assert.ok(brain > agent);
   assert.equal(agent, 0);
   assert.ok(docsScore(["agent"], "Agent", "") >= 10);
+});
+
+test("RESEARCH-CLI: a request starts research with the agent when one is named; status reads a job; an incomplete command says what is missing", () => {
+  assert.deepEqual(researchCall(["a", "slide", "on", "the", "value", "signal"], undefined), { tool: "research", args: { request: "a slide on the value signal" } });
+  assert.deepEqual(researchCall(["open-source tools"], "Mia"), { tool: "research", args: { request: "open-source tools", agent: "Mia" } });
+  assert.deepEqual(researchCall(["status", "job-1"]), { tool: "research_status", args: { job: "job-1" } });
+  assert.match(researchCall(["status"]).error, /job id/);
+  assert.match(researchCall([]).error, /what to research/);
 });

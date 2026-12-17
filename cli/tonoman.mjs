@@ -270,6 +270,10 @@ Agents and skills
   tonoman delete skill <name> -a <agent>
   tonoman try agent <agent> "<message>" [--conversation <id>]
 
+Research
+  tonoman research "<request>" [-a <agent>]   an agent researches it and saves the page in the best ContextBrain you can write; answers with a job id
+  tonoman research status <id>       running, or the reply with where the page is saved and its links
+
 ContextBrains (your second brain)
   tonoman get contextbrains          the ContextBrains you can reach (also: cb)
   tonoman get pages -c <brain>       a ContextBrain's pages
@@ -289,6 +293,14 @@ Anything else
   tonoman tools                     every tool your Tonoman offers
   tonoman call <tool> --<arg> <value> …
 `;
+
+/** The Tonoman tool a `tonoman research …` command calls, with its arguments; or the words to say when the command is not complete. */
+export function researchCall(rest, agent) {
+  if (rest[0] === "status") return rest[1] ? { tool: "research_status", args: { job: rest[1] } } : { error: "Give the job id: tonoman research status <id>" };
+  const request = rest.join(" ").trim();
+  if (!request) return { error: 'Say what to research: tonoman research "<request>" [-a <agent>]' };
+  return { tool: "research", args: { request, ...(agent ? { agent } : {}) } };
+}
 
 async function main() {
   const [verb, ...more] = process.argv.slice(2);
@@ -344,6 +356,11 @@ async function main() {
         return out(await call("context_write", { vault, path: name, markdown, based_on: based, ...(flags.message ? { message: flags.message } : {}) }));
       }
       break;
+    case "research": {
+      const c = researchCall(rest, a);
+      if (c.error) fail(c.error, 2);
+      return out(await call(c.tool, c.args));
+    }
     case "try":
       if (res === "agents") return out(await call("try_agent", { agent: name, message: rest.slice(2).join(" ") || fail('Say what to send: tonoman try agent <agent> "<message>"', 2), ...(flags.conversation ? { conversation: flags.conversation } : {}) }));
       break;
