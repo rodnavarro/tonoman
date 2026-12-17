@@ -76,6 +76,16 @@ try { RUN = JSON.parse(process.env.TONOMAN_RUN_TOOLS || "[]"); } catch { RUN = [
 const MAX = 6000; // CLI-OUTPUT-BOUNDED
 let LIMIT = MAX;
 
+const FILING_RULES = [
+  "Research and save, in this order:",
+  "1. Research with real sources. Name them on the page.",
+  "2. Choose the place from 'tonoman vault list': only a vault marked write. Use its index.md, or its sections when it has none. Read the section page of the folder you chose.",
+  "3. File the page the way that folder files its pages: name it like the pages beside it. Add one line (a link and a short summary) to the section page's '## Pages' list, and the name to the folder's .order file when it has one. Use 'tonoman vault edit' for those two files and change nothing else in them.",
+  "4. If the person says the material is internal (from an employer or a client), put this line under the page title: **Internal note: <source> material, not for public use.** Never save it in a vault that is shared beyond the person.",
+  "5. If two places fit equally well, ask ONE question that names both, and save nothing until the person answers.",
+  "6. When it is saved, reply in one line: the vault, the folder and the page name, then the hub: and git: links that the save printed.",
+].join("\n");
+
 const GROUPS = {
   // "Context vault" is what people and the model read (D-BRAIN-IS-CONTEXT-VAULT in Tonoman Cloud);
   // the broker's routes keep their old name, which nobody reads. "brain" stays as a hidden alias, so a
@@ -88,6 +98,7 @@ const GROUPS = {
       search: { route: "brain/search", args: ["--query", "[--vault]"], about: "Lines containing all the words, across vaults or in one." },
       read: { route: "brain/read", args: ["--vault", "--path"], about: "Read one page; prints its revision, to pass back when you edit it." },
       edit: { route: "brain/edit", args: ["--vault", "--path", "--find", "--replace | --after", "[--note]"], about: "Change ONE place in a page or any text file, in place: --find the exact words (enough of the line to be found only once), then --replace them or add --after them. Everything else in the file stays as it is. Use this, not write, to correct or add to a long file such as a ledger or a log. Find the exact text first with search or read." },
+      research: { route: "", text: FILING_RULES, args: [], about: "How to research something and save it as a page in the best vault: where to put it and how to file it. Read this before you save researched material." },
       write: { route: "brain/write", args: ["--vault", "--path", "--note", "--content (or the page on stdin)", "[--revision]"], about: "Create or replace one page and commit it. Pass --revision when editing. Also add the page to index.md or its topic's hub." },
     },
   },
@@ -258,6 +269,9 @@ function pagePath(body, base) {
   return { pg, url: base + "/" + parts.map(encodeURIComponent).join("/") };
 }
 
+// Where a saved page is on the web, when Cloud says: its page in the Hub and its file on the git host.
+const savedLinks = (j) => (j && j.hubUrl ? "\nhub: " + j.hubUrl : "") + (j && j.gitUrl ? "\ngit: " + j.gitUrl : "");
+
 // write and edit on Cloud's PUT of a page: the whole page and the revision it was read at. Cloud decides who may write and keeps the history.
 async function cloudWrite(cmd, v, base, body) {
   if (v.mode !== "write") { out(v.name + " is read only for this person. Nothing was changed."); process.exit(1); }
@@ -283,7 +297,7 @@ async function cloudWrite(cmd, v, base, body) {
     if (!md.trim()) fail("Nothing to write: give the page with --content, --content-file, or on standard input.", 2);
     const { r, j } = await put(md, typeof body.revision === "string" ? body.revision : "");
     if (!r.ok) return refused(r, j);
-    return out("Saved " + pg + ".\nrevision: " + (j && j.revision));
+    return out("Saved " + pg + ".\nrevision: " + (j && j.revision) + savedLinks(j));
   }
   // edit: change the ONE place that --find names, on the page as it is now.
   const find = typeof body.find === "string" ? body.find : "";
@@ -302,7 +316,7 @@ async function cloudWrite(cmd, v, base, body) {
     if (n > 1) { out("That text is found " + n + " times in " + pg + "; use more of the line so it is found once. Nothing was changed."); process.exit(1); }
     const at = page.markdown.indexOf(find);
     const { r, j } = await put(page.markdown.slice(0, at) + into + page.markdown.slice(at + find.length), page.revision);
-    if (r.ok) return out("Edited " + pg + ".\nrevision: " + (j && j.revision));
+    if (r.ok) return out("Edited " + pg + ".\nrevision: " + (j && j.revision) + savedLinks(j));
     if (!(r.status === 409 && j && j.error === "revision_changed") || attempt === 1) return refused(r, j);
   }
 }
@@ -387,6 +401,7 @@ async function cloudVault(cmd, body) {
   if (!cmd || cmd === "--help" || cmd === "help") return out(help(group));
   const spec = GROUPS[group].commands[cmd];
   if (!spec) fail("No command '" + group + " " + cmd + "'. See tonoman " + group + " --help.", 2);
+  if (spec.text) return out(spec.text);
   if (CLOUD && (group === "vault" || group === "brain")) {
     if (!API_OK.test(API) || !TT_OK.test(TT)) fail("tonoman is not connected in this turn.", 4);
     return cloudVault(cmd, parse(rest));

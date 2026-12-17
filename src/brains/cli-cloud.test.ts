@@ -276,6 +276,23 @@ describe("writing to a vault from a v2 turn (hub V3: PUT and DELETE of a page, c
     expect(writes()[0]).toMatchObject({ method: "PUT", url: "/v1/turn/vaults/v-ana/pages/notes/a.md", auth: `Bearer ${TOKEN}` });
     expect(JSON.parse(writes()[0].body)).toEqual({ markdown: "# New\nbody\n", basedOn: "r1", message: "Fix the title" }); // one line of the note
   });
+  it("a saved page says where it is on the web: its Hub page and its file on the git host, when Cloud gives them", async () => {
+    answers[PUT] = { body: { path: "notes/a.md", revision: "r2", hubUrl: "https://hub.example/acme/context/v-ana?path=notes%2Fa.md", gitUrl: "https://git.example/acme/brain/blob/r2/notes/a.md" } };
+    const r = await runIn("# New\n", "vault", "write", "--vault", "v-ana", "--path", "notes/a.md", "--note", "x");
+    expect(r.out).toContain("hub: https://hub.example/acme/context/v-ana?path=notes%2Fa.md");
+    expect(r.out).toContain("git: https://git.example/acme/brain/blob/r2/notes/a.md");
+    answers[PUT] = { body: { path: "notes/a.md", revision: "r3" } };
+    expect((await runIn("# New\n", "vault", "write", "--vault", "v-ana", "--path", "notes/a.md", "--note", "x")).out).not.toContain("hub:");
+  });
+  it("vault research prints the filing rules, and asks Cloud for nothing", async () => {
+    const before = seen.length;
+    const r = await runIn("", "vault", "research");
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("section page");
+    expect(r.out).toContain("Internal note: <source> material, not for public use.");
+    expect(r.out).toContain("ask ONE question");
+    expect(seen.length).toBe(before);
+  });
   it("a new page has no revision: basedOn is not sent; --content works as well as standard input", async () => {
     answers[PUT] = { body: { path: "notes/a.md", revision: "r1" } };
     const r = await runIn("", "vault", "write", "--vault", "v-ana", "--path", "notes/a.md", "--content", "hello");
