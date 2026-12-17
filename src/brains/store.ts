@@ -135,7 +135,17 @@ interface GitResult {
   out: string;
 }
 
+/** The credential of each clone, in memory only, set by every fetch. A blobless clone fetches a file's content from the host the first
+ *  time it is read, so any git command in a clone (or in a worktree under it) may need it. */
+const cloneTokens = new Map<string, string>();
+function tokenOfClone(cwd: string | undefined): string | undefined {
+  if (!cwd) return undefined;
+  for (const [dir, token] of cloneTokens) if (cwd === dir || cwd.startsWith(dir + path.sep)) return token;
+  return undefined;
+}
+
 function git(args: string[], cwd?: string, input?: string, token?: string): Promise<GitResult> {
+  token ??= tokenOfClone(cwd);
   // The credential rides in git's ENVIRONMENT config, never in a URL or an argument: arguments are
   // readable by every user on the machine through /proc, and a URL is written into .git/config by a
   // clone. A process's environment is readable only by its own user.
@@ -166,6 +176,26 @@ function git(args: string[], cwd?: string, input?: string, token?: string): Prom
     );
     if (input !== undefined) child.stdin?.end(input);
   });
+}
+
+/** The kinds of file a search opens: pages and the text data a brain keeps (a ledger is a csv file). */
+const SEARCHED = ["md", "txt", "csv", "tsv", "json", "yaml", "yml"];
+
+/** What a temporary worktree holds: pages and `.order` files. Any other file (a picture, a video) is never written to disk. */
+const PAGES_ONLY = ["/**/*.[mM][dD]", "/**/.order"];
+/** PURE: one path as a line of the sparse set: fixed to the root, with no wildcard of its own. */
+export const sparseLine = (rel: string) => `/${rel.replace(/[\\*?[\]]/g, "\\$&")}`;
+
+/** A temporary worktree on `revision` that holds only `patterns` on disk. The index still lists every file, so a commit made in it
+ *  keeps the whole tree. Its files come from the clone, which fetches the ones it lacks. */
+async function addWorktree(dir: string, wt: string, revision: string, patterns: string[]): Promise<GitResult> {
+  const add = await git(["worktree", "add", "--detach", "--no-checkout", wt, revision], dir);
+  if (add.code !== 0) return add;
+  const set = await git(["sparse-checkout", "set", "--no-cone", ...patterns], wt);
+  if (set.code !== 0) return set;
+  // `--no-checkout` leaves the index empty, and a commit from an empty index would delete every file: fill it from the revision.
+  // The files outside the sparse set are listed in it and are not written to disk.
+  return git(["read-tree", "-m", "-u", "HEAD"], wt);
 }
 
 /** PURE: never let a token reach a log. */
@@ -241,10 +271,11 @@ export function createStore(o: StoreOptions) {
       lastFetch.delete(b.id);
     }
     await fs.mkdir(path.dirname(dir), { recursive: true, mode: 0o700 });
-    const r = await git(["clone", "--no-checkout", "--branch", branchOf(b), b.repoUrl, dir], undefined, undefined, token);
+    // Blobless: every commit and tree comes, and a file's content only when something reads it. The worker reads at revisions.
+    const r = await git(["clone", "--filter=blob:none", "--no-checkout", "--branch", branchOf(b), b.repoUrl, dir], undefined, undefined, token);
     if (r.code !== 0) {
       // An empty repo has no branch to check out; clone it plain and let the first write create the branch.
-      const r2 = await git(["clone", "--no-checkout", b.repoUrl, dir], undefined, undefined, token);
+      const r2 = await git(["clone", "--filter=blob:none", "--no-checkout", b.repoUrl, dir], undefined, undefined, token);
       if (r2.code !== 0) throw new Error(`clone failed: ${redact(r2.out, token).slice(0, 300)}`);
     }
     await git(["config", "user.name", "Tonoman"], dir);
@@ -257,6 +288,7 @@ export function createStore(o: StoreOptions) {
   async function fetchNow(b: BrainRef): Promise<string> {
     const token = await o.token(b);
     const dir = await ensureClone(b, token);
+    cloneTokens.set(dir, token);
     const r = await git(["fetch", "--prune", "origin", `+refs/heads/${branchOf(b)}:${remoteRef(b)}`], dir, undefined, token);
     if (r.code !== 0 && !/couldn't find remote ref/.test(r.out)) {
       throw new Error(`fetch failed: ${redact(r.out, token).slice(0, 300)}`);
@@ -328,6 +360,18 @@ export function createStore(o: StoreOptions) {
       .slice(0, limit);
   }
 
+  /** Fetch the text files of the brain that the clone lacks in ONE request. Without it, grep fetches them one by one (a request for each page: 66 s for 300 pages on this machine, 0.7 s with it). */
+  async function prefetch(dir: string, ref: string, sub: string): Promise<void> {
+    const tree = await git(["ls-tree", "-r", "-z", ref, ...(sub ? ["--", sub] : [])], dir);
+    if (tree.code !== 0) return;
+    const wanted = tree.out.split("\0").map((r) => new RegExp(`^\\d{6} blob ([0-9a-f]{40,64})\\t.*\\.(${SEARCHED.join("|")})$`, "i").exec(r)?.[1]).filter((x): x is string => !!x);
+    if (!wanted.length) return;
+    // Which of them this clone lacks: `rev-list` names a missing object and does not fetch it.
+    const missing = await git(["rev-list", "--objects", "--no-walk", "--missing=print", "--stdin"], dir, `${wanted.join("\n")}\n`);
+    const ids = missing.out.split("\n").filter((l) => /^\?[0-9a-f]{40,64}$/.test(l)).map((l) => l.slice(1));
+    if (ids.length) await git(["fetch", "--no-tags", "--no-write-fetch-head", "origin", "--stdin"], dir, `${ids.join("\n")}\n`);
+  }
+
   async function search(b: BrainRef, query: string, limit = 40): Promise<SearchHit[]> {
     const q = query.trim();
     if (!q) return [];
@@ -339,7 +383,10 @@ export function createStore(o: StoreOptions) {
     const args = ["grep", "-n", "-I", "-i", "-F", "--full-name", "-z"];
     words.forEach((w, i) => args.push(...(i === 0 ? ["-e", w] : ["--and", "-e", w])));
     args.push(remoteRef(b));
-    if (sub) args.push("--", sub);
+    // Only text files: a blobless clone fetches every file that grep opens, and a brain may hold gigabytes of pictures and video.
+    const specs = SEARCHED.map((ext) => (sub ? `${sub}/*.${ext}` : `*.${ext}`));
+    args.push("--", ...specs);
+    await prefetch(dir, remoteRef(b), sub);
     const r = await git(args, dir);
     if (r.code === 1) return []; // no match
     if (r.code !== 0) throw new Error("the search could not be run");
@@ -384,13 +431,14 @@ export function createStore(o: StoreOptions) {
     await fs.rm(wt, { recursive: true, force: true });
     // Provisioning always seeds a first commit, so a brain with no branch is one that was never set up.
     if (!tipExists) return { ok: false, reason: "push-failed", detail: "this brain has not been set up yet" };
-    const add = await git(["worktree", "add", "--detach", wt, remoteRef(b)], dir);
+    // A brain kept as it is gets no log.md line (BRAIN-AS-IS) — the same as writeFiles.
+    const logs = !b.asIs;
+    const logRel = safePagePath("log.md", b.subpath)!;
+    // Only the page and the log are written to disk: a brain may hold gigabytes of pictures and video.
+    const add = await addWorktree(dir, wt, remoteRef(b), [sparseLine(rel), ...(logs ? [sparseLine(logRel)] : [])]);
     if (add.code !== 0) return { ok: false, reason: "push-failed", detail: redact(add.out, token).slice(0, 300) };
     try {
       // First, before anything else looks at the path: no link or submodule anywhere along it.
-      // A brain kept as it is gets no log.md line (BRAIN-AS-IS) — the same as writeFiles.
-      const logs = !b.asIs;
-      const logRel = safePagePath("log.md", b.subpath)!;
       if (!(await plainPath(dir, remoteRef(b), rel)) || (logs && !(await plainPath(dir, remoteRef(b), logRel)))) {
         return { ok: false, reason: "bad-path", detail: "that page sits behind a link in the brain, so it cannot be written" };
       }
@@ -611,7 +659,8 @@ export function createStore(o: StoreOptions) {
     const wt = path.join(dir, `.tonoman-wt-${opId.slice(0, 8)}`);
     await git(["worktree", "remove", "--force", wt], dir);
     await fs.rm(wt, { recursive: true, force: true });
-    const add = await git(["worktree", "add", "--detach", wt, remoteRef(b)], dir);
+    // Only what is written, the log and the refresh's own folder are on disk.
+    const add = await addWorktree(dir, wt, remoteRef(b), [...rels.map(sparseLine), ...(logs ? [sparseLine(logRel)] : []), ...(ownRel ? [`${sparseLine(ownRel)}/`] : [])]);
     if (add.code !== 0) return { ok: false, reason: "push-failed", detail: redact(add.out, token).slice(0, 300) };
     try {
       const root = await fs.realpath(wt);
@@ -716,7 +765,8 @@ export function createStore(o: StoreOptions) {
     if (!(await hasRemoteBranch(dir, b))) throw new Error("this brain has not been set up yet");
     const revision = (await git(["rev-parse", remoteRef(b)], dir)).out.trim();
     const wt = path.join(dir, `.tonoman-wt-read-${randomUUID().slice(0, 8)}`);
-    const add = await git(["worktree", "add", "--detach", wt, revision], dir);
+    // Pages, `.order` files and the refresh's own files: the refresh reads other content by its id in git, and never a picture.
+    const add = await addWorktree(dir, wt, revision, [...PAGES_ONLY, "/**/.tonoman/**"]);
     if (add.code !== 0) throw new Error(`could not check out the brain: ${add.out.slice(0, 200)}`);
     try {
       return await fn(wt, revision);
