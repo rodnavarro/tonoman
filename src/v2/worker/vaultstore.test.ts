@@ -11,7 +11,7 @@ import { createApiVaultStore, safeVaultPath, VAULT_TMP_PREFIX } from "./vaultsto
 const TOKEN = "tt1.eyJ2IjoxfQ.c2lnbmF0dXJl";
 let cloud: Server;
 let api = "";
-let files: Record<string, { text: string; revision: string }> = {};
+let files: Record<string, { text: string; revision: string; size?: number | null }> = {};
 let seen: { method: string; url: string; auth: string; body: string }[] = [];
 let commitAnswer: { status: number; body: unknown } | null = null;
 let head = "h0";
@@ -27,7 +27,7 @@ beforeAll(async () => {
       seen.push({ method: req.method ?? "", url: req.url ?? "", auth: String(req.headers.authorization), body: b });
       const send = (status: number, body: unknown) => (res.writeHead(status, { "content-type": "application/json" }), res.end(JSON.stringify(body)));
       const u = req.url ?? "";
-      if (req.method === "GET" && u === "/v1/turn/vaults/v1/files") return send(200, { ...(withRevision ? { revision: head } : {}), files: Object.entries(files).map(([p, f]) => ({ path: p, size: f.text.length, revision: f.revision })) });
+      if (req.method === "GET" && u === "/v1/turn/vaults/v1/files") return send(200, { ...(withRevision ? { revision: head } : {}), files: Object.entries(files).map(([p, f]) => ({ path: p, size: f.size === undefined ? f.text.length : f.size, revision: f.revision })) });
       const m = /^\/v1\/turn\/vaults\/v1\/files\/(.+)$/.exec(u);
       if (req.method === "GET" && m) {
         const p = m[1].split("/").map(decodeURIComponent).join("/");
@@ -85,6 +85,14 @@ describe("the checkout", () => {
     // the token is only in the header
     expect(seen.every((s) => s.auth === `Bearer ${TOKEN}`)).toBe(true);
     expect(seen.map((s) => s.url + s.body).join(" ")).not.toContain(TOKEN);
+  });
+  it("a file that Cloud cannot size (a picture in a big brain) is left out, as a larger file is, and is never asked for", async () => {
+    files["media/photo.png"] = { text: "png bytes", revision: "r9", size: null };
+    await store().withCheckout(brain, async (dir) => {
+      const { execFileSync } = await import("node:child_process");
+      expect(execFileSync("git", ["ls-tree", "-r", "--name-only", "HEAD"], { cwd: dir, encoding: "utf8" })).not.toContain("photo.png");
+    });
+    expect(seen.some((s) => s.url.includes("photo.png"))).toBe(false);
   });
   it("the folder is deleted also when the refresh throws, and when a file cannot be read", async () => {
     await expect(store().withCheckout(brain, async () => { throw new Error("boom"); })).rejects.toThrow("boom");

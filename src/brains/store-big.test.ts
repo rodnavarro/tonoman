@@ -72,6 +72,15 @@ describe("a big brain", () => {
     expect(size(s.dirOf(brain))).toBeLessThan(30 * MB);
   });
 
+  it("BRAIN-WORKSPACE list, pages and search fetch no picture or video: the clone stays small", async () => {
+    const s = storeAt("w4");
+    expect((await s.list(brain)).length).toBeGreaterThan(0);
+    expect((await s.pages(brain, "notes")).total).toBeGreaterThan(0);
+    const hits = await s.search(brain, "text 42");
+    expect(hits.some((h) => h.path === "notes/page-42.md")).toBe(true);
+    expect(size(s.dirOf(brain))).toBeLessThan(30 * MB);
+  });
+
   it("a path with a wildcard is one name in the sparse set", () => {
     expect(sparseLine("a/b*c[1].md")).toBe("/a/b\\*c\\[1\\].md");
   });

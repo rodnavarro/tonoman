@@ -178,6 +178,9 @@ function git(args: string[], cwd?: string, input?: string, token?: string): Prom
   });
 }
 
+/** The kinds of file a search opens: pages and the text data a brain keeps (a ledger is a csv file). */
+const SEARCHED = ["md", "txt", "csv", "tsv", "json", "yaml", "yml"];
+
 /** What a temporary worktree holds: pages and `.order` files. Any other file (a picture, a video) is never written to disk. */
 const PAGES_ONLY = ["/**/*.[mM][dD]", "/**/.order"];
 /** PURE: one path as a line of the sparse set: fixed to the root, with no wildcard of its own. */
@@ -368,7 +371,8 @@ export function createStore(o: StoreOptions) {
     const args = ["grep", "-n", "-I", "-i", "-F", "--full-name", "-z"];
     words.forEach((w, i) => args.push(...(i === 0 ? ["-e", w] : ["--and", "-e", w])));
     args.push(remoteRef(b));
-    if (sub) args.push("--", sub);
+    // Only text files: a blobless clone fetches every file that grep opens, and a brain may hold gigabytes of pictures and video.
+    args.push("--", ...SEARCHED.map((ext) => (sub ? `${sub}/*.${ext}` : `*.${ext}`)));
     const r = await git(args, dir);
     if (r.code === 1) return []; // no match
     if (r.code !== 0) throw new Error("the search could not be run");
