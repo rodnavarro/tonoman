@@ -1736,6 +1736,7 @@ export function guidanceFor(
     "- Read only what the question needs. Name the vault and page each fact came from.",
     "- To remember something: if you do not know what it is or where it belongs, ask — or research it when asked — and never file a guess.",
     "  Prefer an existing page (read it first and pass its revision); add a new page to the index or its topic's hub. Say which vault and page, and only once the write says it is saved.",
+    "- To research something and save it, run `tonoman vault research` first: it says how to choose the place and file the page.",
     "- If a vault is read only, say so. If something was cut or could not be reached, say what you could not look at.",
     ...(receiptsOn ? ["", RECEIPTS_NOTE, receipts?.entities?.length ? `This tenant's legal entities, one of which every receipt names: ${receipts.entities.join(", ")}. If it is not clear which, ask — naming these.` : ""] : []),
     // Each tool the Cloud serves says, in a few lines, how to use it (D-CLOUD-TOOLS).
