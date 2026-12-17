@@ -81,7 +81,7 @@ const FILING_RULES = [
   "1. Research with real sources. Name them on the page.",
   "2. Choose the place from 'tonoman vault list': only a vault marked write. Use its index.md, or its sections when it has none. Read the section page of the folder you chose.",
   "3. File the page the way that folder files its pages: name it like the pages beside it. Add one line (a link and a short summary) to the section page's '## Pages' list, and the name to the folder's .order file when it has one. Use 'tonoman vault edit' for those two files and change nothing else in them.",
-  "4. If the person says the material is internal (from an employer or a client), put this line under the page title: **Internal note: <source> material, not for public use.** Never save it in a vault that is shared beyond the person.",
+  "4. If the person says the material is internal (from an employer or a client), put this line under the page title: **Internal note: <source> material, not for public use.** Say in the reply that the page is marked internal.",
   "5. If two places fit equally well, ask ONE question that names both, and save nothing until the person answers.",
   "6. When it is saved, reply in one line: the vault, the folder and the page name, then the hub: and git: links that the save printed.",
 ].join("\n");

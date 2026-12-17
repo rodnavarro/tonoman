@@ -291,6 +291,8 @@ describe("writing to a vault from a v2 turn (hub V3: PUT and DELETE of a page, c
     expect(r.out).toContain("section page");
     expect(r.out).toContain("Internal note: <source> material, not for public use.");
     expect(r.out).toContain("ask ONE question");
+    expect(r.out).toContain("marked internal");
+    expect(r.out).not.toContain("Never save it");
     expect(seen.length).toBe(before);
   });
   it("a new page has no revision: basedOn is not sent; --content works as well as standard input", async () => {
