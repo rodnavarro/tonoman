@@ -360,6 +360,18 @@ export function createStore(o: StoreOptions) {
       .slice(0, limit);
   }
 
+  /** Fetch the text files of the brain that the clone lacks in ONE request. Without it, grep fetches them one by one (a request for each page: 66 s for 300 pages on this machine, 0.7 s with it). */
+  async function prefetch(dir: string, ref: string, sub: string): Promise<void> {
+    const tree = await git(["ls-tree", "-r", "-z", ref, ...(sub ? ["--", sub] : [])], dir);
+    if (tree.code !== 0) return;
+    const wanted = tree.out.split("\0").map((r) => new RegExp(`^\\d{6} blob ([0-9a-f]{40,64})\\t.*\\.(${SEARCHED.join("|")})$`, "i").exec(r)?.[1]).filter((x): x is string => !!x);
+    if (!wanted.length) return;
+    // Which of them this clone lacks: `rev-list` names a missing object and does not fetch it.
+    const missing = await git(["rev-list", "--objects", "--no-walk", "--missing=print", "--stdin"], dir, `${wanted.join("\n")}\n`);
+    const ids = missing.out.split("\n").filter((l) => /^\?[0-9a-f]{40,64}$/.test(l)).map((l) => l.slice(1));
+    if (ids.length) await git(["fetch", "--no-tags", "--no-write-fetch-head", "origin", "--stdin"], dir, `${ids.join("\n")}\n`);
+  }
+
   async function search(b: BrainRef, query: string, limit = 40): Promise<SearchHit[]> {
     const q = query.trim();
     if (!q) return [];
@@ -372,7 +384,9 @@ export function createStore(o: StoreOptions) {
     words.forEach((w, i) => args.push(...(i === 0 ? ["-e", w] : ["--and", "-e", w])));
     args.push(remoteRef(b));
     // Only text files: a blobless clone fetches every file that grep opens, and a brain may hold gigabytes of pictures and video.
-    args.push("--", ...SEARCHED.map((ext) => (sub ? `${sub}/*.${ext}` : `*.${ext}`)));
+    const specs = SEARCHED.map((ext) => (sub ? `${sub}/*.${ext}` : `*.${ext}`));
+    args.push("--", ...specs);
+    await prefetch(dir, remoteRef(b), sub);
     const r = await git(args, dir);
     if (r.code === 1) return []; // no match
     if (r.code !== 0) throw new Error("the search could not be run");

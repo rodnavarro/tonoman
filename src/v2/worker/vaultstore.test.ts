@@ -124,7 +124,7 @@ describe("the checkout", () => {
     for (const where of [tmp, path.dirname(tmp), path.join(tmp, "..", "..")]) expect((await fs.readdir(where).catch(() => [] as string[])).filter((x) => /evil/.test(x))).toEqual([]);
   });
   it("a file and a folder of the same name in the list fail the checkout in plain words, with no path in the message, and the folder is deleted", async () => {
-    files["notes"] = { text: "i am a file", revision: "rf" }; // and notes/a.md is under it
+    files["notes/a.md/b.md"] = { text: "i am under a file", revision: "rf" }; // and notes/a.md is a file
     const e = await store().withCheckout(brain, async () => 1).catch((x) => x as Error);
     expect(e).toBeInstanceOf(Error);
     expect(String(e.message)).toMatch(/same name/);
