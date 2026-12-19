@@ -22,11 +22,21 @@ export interface LoginSync {
   restore(agent: string, person?: string): Promise<void>;
   /** After a sign-in or a turn: the file changed since it was last kept, so keep it. */
   save(agent: string, person?: string): Promise<void>;
-  /** At start: a file with no copy in Cloud is kept; a missing file is restored. */
+  /** At start: a file with no copy in Cloud is kept; a missing file is restored; when both exist, the one with the later expiry wins. */
   adopt(agent: string, person?: string): Promise<void>;
 }
 
 const hash = (s: string): string => createHash("sha256").update(s).digest("hex");
+
+/** PURE: when a login stops working, as the file itself says it (`claudeAiOauth.expiresAt`, in milliseconds). Undefined when the text has none. */
+export function expiryOf(value: string): number | undefined {
+  try {
+    const t = (JSON.parse(value) as { claudeAiOauth?: { expiresAt?: unknown } })?.claudeAiOauth?.expiresAt;
+    return typeof t === "number" && Number.isFinite(t) ? t : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export function createLoginSync(o: { store: LoginStore; home: (agent: string, person?: string) => string; log?: (line: string) => void }): LoginSync {
   /** The hash of what Cloud holds, as far as this worker knows, by agent and person. */
@@ -79,8 +89,17 @@ export function createLoginSync(o: { store: LoginStore; home: (agent: string, pe
       if (!local) return restore(agent, person);
       const there = await o.store.getLogin(agent, person);
       if (there === null) return save(agent, person);
-      // Both there: the local file wins. It is the one in use, and with one worker per pool nothing else refreshes this login, so a file that differs
-      // from Cloud's copy is the newer one (Claude Code refreshed it). Several workers sharing a login would need a newer-wins rule instead.
+      // Both there: the copy that stops working later is the newer one (a refresh gives a later expiry), so it wins. An old copy that a pool kept
+      // (an agent that moved away and came back) must never overwrite Cloud's. With no expiry to compare, or the same one, the local file wins:
+      // it is the one in use.
+      const l = expiryOf(local);
+      const c = expiryOf(there);
+      if (c !== undefined && (l === undefined || c > l)) {
+        await write(fileOf(agent, person), there);
+        kept.set(keyOf(agent, person), hash(there));
+        o.log?.(`login: took the newer Claude login of ${who(agent, person)} from Cloud`);
+        return;
+      }
       kept.set(keyOf(agent, person), hash(there));
       return save(agent, person);
     },
