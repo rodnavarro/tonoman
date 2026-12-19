@@ -159,3 +159,56 @@ describe("which login a turn answers on", () => {
     expect(loginOf({ inference_route: "bedrock" }, "a1", "u")).toBeUndefined();
   });
 });
+
+describe("the newer login wins when both copies exist (Cloud #573)", () => {
+  const home = (agent: string, person?: string) => path.join(root, "agents", agent, ...(person ? ["users", person] : []));
+  const file = (agent: string) => path.join(home(agent), LOGIN_FILE);
+  const at = (n: number) => JSON.stringify({ claudeAiOauth: { accessToken: `a${n}`, refreshToken: `r${n}`, expiresAt: n } });
+  const put = async (agent: string, text: string) => {
+    await fs.mkdir(home(agent), { recursive: true });
+    await fs.writeFile(file(agent), text);
+  };
+
+  it("an old local copy does not overwrite Cloud's newer one: Cloud's copy is written to the file", async () => {
+    await put("a1", at(1000));
+    const store = fakeStore({ "a1:": at(2000) });
+    await createLoginSync({ store, home }).adopt("a1");
+    expect(store.kept.get("a1:")).toBe(at(2000));
+    expect(store.puts).toBe(0);
+    expect(await fs.readFile(file("a1"), "utf8")).toBe(at(2000));
+  });
+
+  it("a newer local copy (Claude Code refreshed it) goes to Cloud", async () => {
+    await put("a1", at(3000));
+    const store = fakeStore({ "a1:": at(2000) });
+    await createLoginSync({ store, home }).adopt("a1");
+    expect(store.kept.get("a1:")).toBe(at(3000));
+    expect(await fs.readFile(file("a1"), "utf8")).toBe(at(3000));
+  });
+
+  it("no expiry to compare: the local file wins, as before", async () => {
+    await put("a1", LOGIN);
+    const store = fakeStore({ "a1:": REFRESHED });
+    await createLoginSync({ store, home }).adopt("a1");
+    expect(store.kept.get("a1:")).toBe(LOGIN);
+  });
+
+  it("an agent that moves A -> B -> A keeps one working login", async () => {
+    const cloud = fakeStore();
+    const homeA = path.join(root, "A");
+    const homeB = path.join(root, "B");
+    const fileOf = (h: string) => path.join(h, "agents", "a1", LOGIN_FILE);
+    const syncA = createLoginSync({ store: cloud, home: (a) => path.join(homeA, "agents", a) });
+    const syncB = createLoginSync({ store: cloud, home: (a) => path.join(homeB, "agents", a) });
+    await fs.mkdir(path.dirname(fileOf(homeA)), { recursive: true });
+    await fs.writeFile(fileOf(homeA), at(1000)); // signed in on A
+    await syncA.adopt("a1");
+    await syncB.adopt("a1"); // the move to B: the login comes from Cloud
+    expect(await fs.readFile(fileOf(homeB), "utf8")).toBe(at(1000));
+    await fs.writeFile(fileOf(homeB), at(2000)); // Claude Code refreshed it on B (the refresh token rotated)
+    await syncB.save("a1");
+    await syncA.adopt("a1"); // the move back to A, which kept its old copy
+    expect(await fs.readFile(fileOf(homeA), "utf8")).toBe(at(2000));
+    expect(cloud.kept.get("a1:")).toBe(at(2000));
+  });
+});
