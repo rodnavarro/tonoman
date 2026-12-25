@@ -129,6 +129,13 @@ describe("receipts file", () => {
     }
     expect(vault.commits).toHaveLength(0);
   });
+  it("a name with a folder is refused, and the refusal says to pass the name only (#526)", async () => {
+    const r = await file(tool(), { file: path.join(dir, "lunch.jpg") });
+    expect(r.status).toBe(403);
+    expect(r.text).toMatch(/name only/i);
+    expect(r.text).toContain("lunch.jpg");
+    expect(r.text).not.toContain(dir);
+  });
   it.skipIf(!posix)("a link in the turn's list is not followed (the file must be a regular file)", async () => {
     await fs.writeFile(path.join(dir, "real.jpg"), PHOTO);
     await fs.symlink(path.join(dir, "real.jpg"), path.join(dir, "link.jpg"));

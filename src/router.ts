@@ -237,7 +237,8 @@ export function buildPrompt(agentName: string, role: string, window: Message[], 
   if (env.text.trim() !== "") b += env.text + "\n";
   if (env.mediaPaths.length > 0) {
     b += "\nAttached image(s) on the shared mount — read them:\n";
-    for (const p of env.mediaPaths) b += `- ${p}\n`;
+    for (const p of env.mediaPaths) b += `- ${p} (name: ${p.split(/[\\/]/).pop()})\n`;
+    b += "To file one with `tonoman receipts file`, pass the name only, no folder: --file <name>.\n";
   }
   return b;
 }
