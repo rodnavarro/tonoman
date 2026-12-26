@@ -218,6 +218,8 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     const tokens = await resolveCloudTokens(roster.agents, { log });
     // The seat agents' shared logins, asked of Claude Code once per build (not per message): the gate reads this, not Cloud's auth_state.
     const seatShared = servesLogins ? [] : roster.agents.filter((r) => (r.source ?? "file") === "cloud" && sharedSeatRow(r)).map((r) => r.id);
+    // The logins come back from Cloud FIRST: a fresh worker has no file yet, and the check below must see the restored one (#573).
+    await Promise.all(seatShared.map((id) => logins.adopt(id).catch((e) => log(`login: ${id}: ${(e as Error).message}`))));
     const signedIn = seatShared.length ? await signedInAgents(seatShared, (id) => configHomeFor(id)) : new Set<string>();
     // Said once per build, per agent: signed in or not. Never the account (Claude Code's answer names it).
     for (const id of seatShared) log(`login: ${id} ${signedIn.has(id) ? "is signed in on this worker" : "is not signed in on this worker"}`);
@@ -357,7 +359,7 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
     }
     log(`roster ${roster.version}: ${wired.size} agent(s) can take turns`);
     // Each agent that answers on its own Claude login: a login already here is kept in Cloud once, a missing one comes back. Never delays the build.
-    for (const [name, a] of wired) if (claudeSeat(a.cfg)) void logins.adopt(name).catch((e) => log(`login: ${name}: ${(e as Error).message}`));
+    for (const [name, a] of wired) if (claudeSeat(a.cfg) && !seatShared.includes(name)) void logins.adopt(name).catch((e) => log(`login: ${name}: ${(e as Error).message}`));
     const skipped = roster.agents.filter((row) => (row.source ?? "file") === "cloud" && canTakeTurns(row) && tokens.has(row.id) && tokensMissing(row, tokens.get(row.id)!));
     return { version: roster.version, tag: rosterTag(roster.agents), skipped, wired, admitDeps: b.admitDeps, authDeps: b.authDeps, activities: makeActivities(deps as typeof b.deps), plane };
   };
@@ -395,6 +397,11 @@ export async function createTurnRuntime(client: ApiClient, signal: AbortSignal, 
       const b = await current();
       const a = b.wired.get(agent);
       if (!a) return null;
+      // The gate must never start a sign-in for a login that is here: look again, after a restore, before it decides (#573).
+      if (!servesLogins && a.cfg.auth_state !== "ok" && a.cfg.inference_mode !== "per_user" && claudeSeat(a.cfg)) {
+        await logins.restore(agent).catch((e) => log(`login: ${agent}: ${(e as Error).message}`));
+        if ((await signedInAgents([agent], (id) => configHomeFor(id))).has(agent)) a.cfg.auth_state = "ok";
+      }
       // POLICY-AGENT-GATE (#401): with Cloud's token for this turn, the policy check asks Cloud's turn route, for Slack, Teams and the runtime's own messages.
       const deps = cloud ? { ...b.admitDeps, policies: { check: async (_name: string, who: { slackUserId: string }) => policyGate(cloud, agent, who.slackUserId) } } : b.admitDeps;
       return admit(deps, agent, a, env);
