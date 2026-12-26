@@ -34,10 +34,15 @@ describe("the headers of one turn (callerid.ts)", () => {
     }
   });
 
-  it("a value that fails its check is left out: a bad tid leaves the oid alone, an unknown channel has no channel header", () => {
-    expect(callerHeaders({ channel: "teams", user: OID_A, tenant: "x" })).toEqual({ "X-Tonoman-Caller-Channel": "teams", "X-Tonoman-Caller-Oid": OID_A });
-    expect(callerHeaders({ channel: "carrier-pigeon", user: OID_A })).toEqual({});
-    expect(callerHeaders({ channel: "teams", user: `${OID_A}\r\nX-Evil: 1` })["X-Tonoman-Caller-Oid"]).toBeUndefined();
+  it("the oid and the tid go together or not at all (Cloud #577): no valid tenant means no oid and no tid", () => {
+    for (const tenant of [undefined, null, "", "x", `${TID}x`, 42]) {
+      expect(callerHeaders({ channel: "teams", user: OID_A, tenant })).toEqual({ "X-Tonoman-Caller-Channel": "teams" });
+    }
+  });
+
+  it("a value that fails its check is left out: an unknown channel has no channel header", () => {
+    expect(callerHeaders({ channel: "carrier-pigeon", user: OID_A, tenant: TID })).toEqual({});
+    expect(callerHeaders({ channel: "teams", user: `${OID_A}\r\nX-Evil: 1`, tenant: TID })["X-Tonoman-Caller-Oid"]).toBeUndefined();
   });
 
   it("knows its family in any case, and drops it from a header set", () => {
@@ -111,7 +116,7 @@ async function turn(p: { user: string | null; channel: string; channelRef?: unkn
     ],
     mcpCallerIdentity: p.opted ?? ["tools"],
     user: p.user,
-    channel: p.channel,
+    messageChannel: p.channel,
     channelRef: p.channelRef,
   };
   let answer = { status: 0, body: undefined as unknown };
@@ -156,6 +161,14 @@ describe("a stub MCP server sees who asked (the worker)", () => {
     expect(await turn({ user: "29:1AbCdEf", channel: "teams", channelRef: ref })).toEqual({ status: 403, body: { error: "no_caller" } });
     expect(await turn({ user: "-", channel: "teams", channelRef: ref })).toEqual({ status: 403, body: { error: "no_caller" } });
     expect(s.seen.filter((h) => h["x-tonoman-caller-oid"] !== undefined)).toHaveLength(0);
+  });
+
+  it("no valid tenant means no oid, and the log says none (Cloud #577)", async () => {
+    const log: string[] = [];
+    expect(await turn({ user: OID_A, channel: "teams" }, log)).toEqual({ status: 403, body: { error: "no_caller" } });
+    expect(await turn({ user: OID_A, channel: "teams", channelRef: { tenantId: "x" } }, log)).toEqual({ status: 403, body: { error: "no_caller" } });
+    expect(log).toEqual(["caller identity: none", "caller identity: none"]);
+    expect(s.seen.filter((h) => h["x-tonoman-caller-oid"] !== undefined || h["x-tonoman-caller-tid"] !== undefined)).toHaveLength(0);
   });
 
   it("a person the server does not list gets not_listed; a tenant it does not allow gets tenant_not_allowed", async () => {

@@ -165,7 +165,7 @@ describe("a turn item with MCP servers (turns.ts)", () => {
         session.rec.emit("done", { text: "The answer.", capped: false });
       },
     });
-    const it1 = item({ mcpServers: servers, mcpAllowedHosts: [HOST], mcpCallerIdentity: ["tools"], channel: "teams", user: OID, channelRef: { tenantId: TID } });
+    const it1 = item({ mcpServers: servers, mcpAllowedHosts: [HOST], mcpCallerIdentity: ["tools"], messageChannel: "teams", channel: "teams", user: OID, channelRef: { tenantId: TID } });
     const r = await runTurnItem(rt, it1 as never, ctx, { inference: "subscription", apiUrl: "http://api.test", mcp: { lookup, tmpRoot: root } });
     expect(r.state).toBe("done");
     expect(headers).toMatchObject({ Authorization: `Bearer ${SECRET}`, "X-Tonoman-Caller-Oid": OID, "X-Tonoman-Caller-Tid": TID, "X-Tonoman-Caller-Channel": "teams" });

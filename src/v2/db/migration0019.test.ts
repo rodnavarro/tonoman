@@ -51,7 +51,7 @@ describe("0019 run_event.txid", () => {
       c.release();
     }
     await seed(p, "old");
-    expect(await migrate(p)).toEqual(["0019_run_event_txid"]);
+    expect((await migrate(p))[0]).toBe("0019_run_event_txid"); // later migrations may run after it
     await seed(p, "new");
     const rows = (await p.query("SELECT work_id, txid::text FROM run_event ORDER BY id")).rows;
     expect(rows[0]).toEqual({ work_id: "old", txid: null });

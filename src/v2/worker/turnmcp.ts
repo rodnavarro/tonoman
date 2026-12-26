@@ -33,7 +33,7 @@ export const TURN_MCP_DIR_PREFIX = "tonoman-job-turnmcp-";
 
 /** Runs `fn` with the turn's MCP servers in place, when its claim has any. Throws (names only) when a server is refused or cannot be reached. */
 export async function withTurnMcpServers<R>(
-  p: { mcpServers?: unknown; mcpAllowedHosts?: unknown; mcpOnly?: unknown; mcpCallerIdentity?: unknown; channel?: unknown; user?: unknown; channelRef?: unknown },
+  p: { mcpServers?: unknown; mcpAllowedHosts?: unknown; mcpOnly?: unknown; mcpCallerIdentity?: unknown; messageChannel?: unknown; user?: unknown; channelRef?: unknown },
   fn: () => Promise<R>,
   o: { lookup?: (host: string) => Promise<{ address: string }[]>; tmpRoot?: string; log?: (line: string) => void } = {},
 ): Promise<R> {
@@ -63,14 +63,14 @@ export async function withTurnMcpServers<R>(
  */
 async function withCallerIdentity<S extends { name: string; headers: Record<string, string> }>(
   servers: S[],
-  p: { mcpCallerIdentity?: unknown; channel?: unknown; user?: unknown; channelRef?: unknown },
+  p: { mcpCallerIdentity?: unknown; messageChannel?: unknown; user?: unknown; channelRef?: unknown },
   o: { log?: (line: string) => void },
 ): Promise<S[]> {
   const asked = new Set(Array.isArray(p.mcpCallerIdentity) ? p.mcpCallerIdentity.filter((n): n is string => typeof n === "string") : []);
   const clean = servers.map((s) => ({ ...s, headers: withoutCallerHeaders(s.headers) }));
   if (!clean.some((s) => asked.has(s.name))) return clean;
   const ref = (p.channelRef && typeof p.channelRef === "object" ? p.channelRef : {}) as { tenantId?: unknown };
-  const headers = callerHeaders({ channel: p.channel, user: p.user, tenant: ref.tenantId });
+  const headers = callerHeaders({ channel: p.messageChannel, user: p.user, tenant: ref.tenantId });
   o.log?.(`caller identity: ${headers["X-Tonoman-Caller-Oid"] ? "sent" : "none"}`);
   return clean.map((s) => (asked.has(s.name) ? { ...s, headers: { ...s.headers, ...headers } } : s));
 }

@@ -73,6 +73,8 @@ interface TurnPayload {
   mcpAllowedHosts?: unknown;
   /** The names of the servers that asked for the caller identity (runtime-api): the worker builds the headers for the turn (callerid.ts). */
   mcpCallerIdentity?: unknown;
+  /** The channel of the messages of this turn (runtime-api, from the message rows); the conversation's `channel` can differ. The caller identity follows this one. */
+  messageChannel?: string;
 }
 
 /** How the worker reaches the model: `subscription` is the Claude login of v1; the others go through runtime-api's gateway. */

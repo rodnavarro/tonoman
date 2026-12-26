@@ -105,8 +105,8 @@ export async function enqueueMessage(db: Pool, m: NewMessage): Promise<Enqueued>
     }
 
     const messageId = m.id ?? randomUUID();
-    await c.query("INSERT INTO message (id, conversation_id, user_id, text, media, from_system, drew_on) VALUES ($1,$2,$3,$4,$5,$6,$7)", [
-      messageId, m.conversationId, m.userId ?? null, m.text, m.media?.length ? JSON.stringify(m.media) : null, m.fromSystem ?? false, m.drewOn?.length ? JSON.stringify(m.drewOn) : null,
+    await c.query("INSERT INTO message (id, conversation_id, user_id, text, media, from_system, drew_on, channel) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", [
+      messageId, m.conversationId, m.userId ?? null, m.text, m.media?.length ? JSON.stringify(m.media) : null, m.fromSystem ?? false, m.drewOn?.length ? JSON.stringify(m.drewOn) : null, m.channel,
     ]);
     // Steer: the same person's running turn is cancelled. Another person's message waits.
     const steered = (await cancelRunning(c, m.conversationId, "steered", m.userId ?? null)) > 0;
@@ -149,7 +149,7 @@ async function prepareTurn(db: Pool, w: Claimed, workerId: string): Promise<Reco
       return null;
     }
     const user: string | null = first.user_id;
-    const msgs = (await c.query("SELECT id, text, media, from_system, drew_on FROM message WHERE conversation_id = $1 AND turn_id IS NULL AND user_id IS NOT DISTINCT FROM $2 ORDER BY received_at, id", [w.refId, user])).rows;
+    const msgs = (await c.query("SELECT id, text, media, from_system, drew_on, channel FROM message WHERE conversation_id = $1 AND turn_id IS NULL AND user_id IS NOT DISTINCT FROM $2 ORDER BY received_at, id", [w.refId, user])).rows;
     const sessionKey = sessionKeyBase(conv.id, user ?? undefined) + (conv.session_epoch > 0 ? `~${conv.session_epoch}` : "");
     const resume = (await c.query("SELECT 1 FROM turn WHERE session_key = $1 AND id <> $2 AND state IN ('done','cancelled') LIMIT 1", [sessionKey, w.id])).rowCount! > 0;
     const last = (await c.query("SELECT state, error FROM turn WHERE conversation_id = $1 AND id <> $2 AND state <> 'running' ORDER BY ended_at DESC NULLS LAST, created_at DESC LIMIT 1", [conv.id, w.id])).rows[0];
@@ -159,6 +159,9 @@ async function prepareTurn(db: Pool, w: Claimed, workerId: string): Promise<Reco
       agent: conv.agent_id,
       channel: conv.channel,
       channelRef: conv.channel_ref ?? undefined,
+      // The channel the messages of THIS turn came through, when they all came through one. The conversation's `channel` is the first message's. The caller identity
+      // of the turn follows this one (Cloud #576): a Hub message in a Teams conversation is not a Teams message. Absent for an old row or a mix: no identity.
+      ...(msgs.length && msgs.every((x) => x.channel && x.channel === msgs[0].channel) ? { messageChannel: msgs[0].channel as string } : {}),
       user,
       text: msgs.map((x) => x.text).join("\n"),
       fromSystem: msgs.every((x) => x.from_system),

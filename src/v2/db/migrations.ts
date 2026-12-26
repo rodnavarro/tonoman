@@ -322,6 +322,13 @@ ALTER TABLE run_event ADD COLUMN txid xid8;
 ALTER TABLE run_event ALTER COLUMN txid SET DEFAULT pg_current_xact_id();
 CREATE INDEX run_event_txid_idx ON run_event (txid) WHERE txid IS NOT NULL;`,
   },
+  {
+    id: "0020_message_channel",
+    sql: `
+-- The channel a message itself came through. A conversation has ONE channel (the first one), and messages of other channels can join it (a Hub message in a Teams conversation).
+-- The caller identity of a turn (Cloud #574, #576) follows the channel of the messages of the turn, not of the conversation. Old rows have none (NULL): they never give an identity.
+ALTER TABLE message ADD COLUMN channel text;`,
+  },
 ];
 
 /** Runs the migrations that have not run yet. Safe to call from several processes. */
