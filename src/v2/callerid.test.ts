@@ -71,12 +71,20 @@ describe("the operator's config and the claim (api/turnmcp.ts)", () => {
   });
 });
 
-/** A stub MCP server: it records the headers of each request. */
+/** A stub MCP server that answers as the real one does (Cloud #574): it reads the caller headers only next to the service bearer, keys the person by the oid
+ *  (case-insensitive), and fails closed with 403 and {error: no_caller | tenant_not_allowed | not_listed}. It records the headers of each request. */
 function stub() {
   const seen: Record<string, string | string[] | undefined>[] = [];
+  const known = new Set([OID_A, OID_B]);
   const srv = http.createServer((req, res) => {
     seen.push({ ...req.headers });
-    res.end("{}");
+    const say = (code: number, body: unknown) => (res.writeHead(code, { "content-type": "application/json" }), res.end(JSON.stringify(body)));
+    if (req.headers.authorization !== `Bearer ${BEARER}`) return say(401, { error: "no_bearer" });
+    const oid = String(req.headers["x-tonoman-caller-oid"] ?? "").toLowerCase();
+    if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(oid)) return say(403, { error: "no_caller" });
+    if (String(req.headers["x-tonoman-caller-tid"] ?? "").toLowerCase() !== TID) return say(403, { error: "tenant_not_allowed" });
+    if (!known.has(oid)) return say(403, { error: "not_listed" });
+    say(200, { tools: ["lookup"] });
   });
   return { seen, srv, listen: () => new Promise<number>((ok) => srv.listen(0, "127.0.0.1", () => ok((srv.address() as { port: number }).port))) };
 }
@@ -95,7 +103,7 @@ afterEach(async () => {
 });
 
 /** One turn, as the worker runs it: the claim's servers, then the call that the harness makes with the written config. */
-async function turn(p: { user: string | null; channel: string; channelRef?: unknown; opted?: string[]; extraHeaders?: Record<string, string> }, log: string[] = []): Promise<void> {
+async function turn(p: { user: string | null; channel: string; channelRef?: unknown; opted?: string[]; extraHeaders?: Record<string, string> }, log: string[] = []): Promise<{ status: number; body: unknown }> {
   const claim = {
     mcpServers: [
       { name: "tools", url: `http://127.0.0.1:${port}/mcp`, headers: { Authorization: `Bearer ${BEARER}`, ...(p.extraHeaders ?? {}) } },
@@ -106,22 +114,29 @@ async function turn(p: { user: string | null; channel: string; channelRef?: unkn
     channel: p.channel,
     channelRef: p.channelRef,
   };
+  let answer = { status: 0, body: undefined as unknown };
   await withTurnMcpServers(
     claim,
     async () => {
       const cfg = JSON.parse(await fs.readFile(currentTurnMcp()!.file, "utf8")) as { mcpServers: Record<string, { url: string; headers: Record<string, string> }> };
-      for (const name of ["tools", "plain"]) await fetch(cfg.mcpServers[name]!.url, { headers: cfg.mcpServers[name]!.headers });
+      for (const name of ["tools", "plain"]) {
+        const r = await fetch(cfg.mcpServers[name]!.url, { headers: cfg.mcpServers[name]!.headers });
+        if (name === "tools") answer = { status: r.status, body: await r.json() };
+      }
     },
     { tmpRoot: root, mcpAllowedHosts: undefined, log: (l) => log.push(l) } as never,
   );
+  return answer;
 }
 
 describe("a stub MCP server sees who asked (the worker)", () => {
   it("two turns by two people: each oid is the person's own; a job turn has no oid; a server that did not opt in gets nothing new", async () => {
     const log: string[] = [];
-    await turn({ user: OID_A, channel: "teams", channelRef: ref }, log);
-    await turn({ user: OID_B, channel: "teams", channelRef: { ...ref, fromAad: OID_B } }, log);
-    await turn({ user: "-", channel: "job" }, log);
+    const a = await turn({ user: OID_A, channel: "teams", channelRef: ref }, log);
+    const b = await turn({ user: OID_B, channel: "teams", channelRef: { ...ref, fromAad: OID_B } }, log);
+    const j = await turn({ user: "-", channel: "job" }, log);
+    expect([a, b]).toEqual([{ status: 200, body: { tools: ["lookup"] } }, { status: 200, body: { tools: ["lookup"] } }]);
+    expect(j).toEqual({ status: 403, body: { error: "no_caller" } });
     const toolsCalls = s.seen.filter((h) => h["x-tonoman-caller-channel"] !== undefined || h["x-tonoman-caller-oid"] !== undefined);
     // 3 calls to `tools` (they carry the channel); the 3 calls to `plain` carry none of the family.
     expect(toolsCalls).toHaveLength(3);
@@ -137,10 +152,16 @@ describe("a stub MCP server sees who asked (the worker)", () => {
     expect(log.join(" ")).not.toMatch(new RegExp(`${OID_A}|${OID_B}|${TID}`));
   });
 
-  it("the Teams fallback id and a user `-` on Teams send no oid", async () => {
-    await turn({ user: "29:1AbCdEf", channel: "teams", channelRef: ref });
-    await turn({ user: "-", channel: "teams", channelRef: ref });
+  it("the Teams fallback id and a user `-` on Teams send no oid: the server answers no_caller", async () => {
+    expect(await turn({ user: "29:1AbCdEf", channel: "teams", channelRef: ref })).toEqual({ status: 403, body: { error: "no_caller" } });
+    expect(await turn({ user: "-", channel: "teams", channelRef: ref })).toEqual({ status: 403, body: { error: "no_caller" } });
     expect(s.seen.filter((h) => h["x-tonoman-caller-oid"] !== undefined)).toHaveLength(0);
+  });
+
+  it("a person the server does not list gets not_listed; a tenant it does not allow gets tenant_not_allowed", async () => {
+    const stranger = "cccccccc-dddd-4eee-8fff-000000000000";
+    expect(await turn({ user: stranger, channel: "teams", channelRef: { tenantId: TID } })).toEqual({ status: 403, body: { error: "not_listed" } });
+    expect(await turn({ user: OID_A, channel: "teams", channelRef: { tenantId: "dddddddd-eeee-4fff-8000-111111111111" } })).toEqual({ status: 403, body: { error: "tenant_not_allowed" } });
   });
 
   it("the runtime's value wins: a caller header that came in the claim is dropped, for every server, and replaced for an opted-in one", async () => {
