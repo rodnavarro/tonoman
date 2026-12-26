@@ -117,6 +117,8 @@ export interface ApiOptions {
   };
   /** The agents whose turns get ONLY their turn servers (`only` in `turnMcpServers`): their claim says `mcpOnly`. */
   turnMcpOnly?: ReadonlySet<string>;
+  /** The servers of each agent that opted in to the caller identity (`callerIdentity` in `turnMcpServers`): their names go in the claim, never a value (Cloud #574). */
+  turnMcpCallerIdentity?: ReadonlyMap<string, string[]>;
   /** Signs the gateway token that a claimed work item carries. Without it, no token is added. */
   gatewaySecret?: string;
   /** The model the gateway forwards by default (TONOMAN_DEFAULT_MODEL). A turn item carries it: the agent's own model may be an alias. */
@@ -200,7 +202,7 @@ export function createApi(opts: ApiOptions): http.Server {
             payload = { ...(payload as object), ...(opts.mcpAllowedHosts?.length ? { mcpAllowedHosts: opts.mcpAllowedHosts } : {}), mcpServers: await withHeaders(db, w.id, (w.payload as { mcpServers: { name: string; url: string }[] }).mcpServers, opts.sealKey) };
           }
           // The operator's MCP servers of this agent's turns: in this claim only, like a job's (never the work row, never a log).
-          payload = withTurnMcp(w.kind, payload, opts.turnMcpServers, opts.mcpAllowedHosts, opts.turnMcpOnly);
+          payload = withTurnMcp(w.kind, payload, opts.turnMcpServers, opts.mcpAllowedHosts, opts.turnMcpOnly, opts.turnMcpCallerIdentity);
           // How this agent thinks (Cloud's inference route): the worker picks the gateway family and the model from it. Never a key: the gateway reads those.
           if (w.kind === "turn") {
             const r = await turnRouteOf(db, w.id);
