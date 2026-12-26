@@ -153,6 +153,27 @@ describe("a turn item with MCP servers (turns.ts)", () => {
     expect(await fs.readdir(root)).toEqual([]);
   });
 
+  it("caller identity (Cloud #574): a Teams turn's user and tenant reach the config file of the servers that asked, and nothing else holds them", async () => {
+    const OID = "11111111-2222-4333-8444-555555555555";
+    const TID = "99999999-8888-4777-8666-555555555555";
+    let headers: Record<string, string> = {};
+    const { rt, ctx, posted } = setup({
+      runTurn: async (_input, session) => {
+        const cfg = JSON.parse(await fs.readFile(currentTurnMcp()!.file, "utf8")) as { mcpServers: Record<string, { headers: Record<string, string> }> };
+        headers = cfg.mcpServers.tools!.headers;
+        session.rec.text("The answer.");
+        session.rec.emit("done", { text: "The answer.", capped: false });
+      },
+    });
+    const it1 = item({ mcpServers: servers, mcpAllowedHosts: [HOST], mcpCallerIdentity: ["tools"], messageChannel: "teams", channel: "teams", user: OID, channelRef: { tenantId: TID } });
+    const r = await runTurnItem(rt, it1 as never, ctx, { inference: "subscription", apiUrl: "http://api.test", mcp: { lookup, tmpRoot: root } });
+    expect(r.state).toBe("done");
+    expect(headers).toMatchObject({ Authorization: `Bearer ${SECRET}`, "X-Tonoman-Caller-Oid": OID, "X-Tonoman-Caller-Tid": TID, "X-Tonoman-Caller-Channel": "teams" });
+    expect(JSON.stringify(posted)).not.toContain(OID);
+    expect(JSON.stringify(posted)).not.toContain(TID);
+    expect(await fs.readdir(root)).toEqual([]);
+  });
+
   it("a refused server fails the turn, and the person is told which server (never a header value)", async () => {
     let ran = false;
     const { rt, ctx, posted, notices } = setup({ runTurn: async () => void (ran = true) });

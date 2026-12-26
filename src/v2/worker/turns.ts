@@ -71,6 +71,10 @@ interface TurnPayload {
   /** Set by runtime-api when the operator gives this agent's turns MCP servers (api/turnmcp.ts): in this claim only. Header values are credentials. */
   mcpServers?: unknown;
   mcpAllowedHosts?: unknown;
+  /** The names of the servers that asked for the caller identity (runtime-api): the worker builds the headers for the turn (callerid.ts). */
+  mcpCallerIdentity?: unknown;
+  /** The channel of the messages of this turn (runtime-api, from the message rows); the conversation's `channel` can differ. The caller identity follows this one. */
+  messageChannel?: string;
 }
 
 /** How the worker reaches the model: `subscription` is the Claude login of v1; the others go through runtime-api's gateway. */
@@ -175,7 +179,7 @@ async function turnItem(rt: TurnRuntime, item: WorkItem, ctx: HandlerContext, re
   };
   try {
     // The operator's MCP servers of this agent, for this turn only (turnmcp.ts). A refused server fails the turn here, and the person is told below.
-    const ran = await withTurnMcpServers(p, () => withHarnessEnv(harnessEnv, () => runInTurn(turnCtx, () => rt.runTurn(input, { key: p.sessionKey, resume: p.resume, rec }))), how?.mcp);
+    const ran = await withTurnMcpServers(p, () => withHarnessEnv(harnessEnv, () => runInTurn(turnCtx, () => rt.runTurn(input, { key: p.sessionKey, resume: p.resume, rec }))), { ...how?.mcp, log: (l) => console.log(`worker: ${p.agent} ${l}`) });
     const usage = ran && ran.usage ? toRunUsage(ran.usage) : undefined;
     // The turn code may end quietly after a cancel (it leaves the partial answer in the channel). It was still cancelled.
     return ctx.signal.aborted ? { state: "cancelled", usage } : { state: "done", usage };
