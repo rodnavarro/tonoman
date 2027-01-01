@@ -1,0 +1,11 @@
+{
+  "name": "tonoman",
+  "version": "0.1.0",
+  "description": "Drive your Tonoman from your coding agent (Claude Code, Codex) or your terminal: agents, skills, ContextBrains.",
+  "type": "module",
+  "bin": { "tonoman": "tonoman.mjs" },
+  "files": ["tonoman.mjs", "README.md"],
+  "engines": { "node": ">=18" },
+  "license": "MIT",
+  "dependencies": { "@modelcontextprotocol/sdk": "^1.32.2" }
+}
